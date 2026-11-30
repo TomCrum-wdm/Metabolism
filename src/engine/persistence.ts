@@ -1,5 +1,6 @@
 import { CoordSystemId } from './coordinates';
 import { FluidSnapshot } from './fluidSim';
+import { PlayerLocomotionMode, UiLayoutMode } from './locomotion';
 import { encodeSeedCode, PlanetSeedConfig, VoxelPlanetSnapshot } from './voxelPlanet';
 
 const DB_NAME = 'TerraSphereDB';
@@ -55,6 +56,8 @@ export interface StoredUserPrefs {
   leftDockOpen?: boolean;
   bottomDockOpen?: boolean;
   workspaceDensity?: 'compact' | 'standard';
+  uiLayoutMode?: UiLayoutMode;
+  locomotionMode?: PlayerLocomotionMode;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -189,6 +192,8 @@ export function loadStoredPrefs(): StoredUserPrefs {
       leftDockOpen: parsed.leftDockOpen,
       bottomDockOpen: parsed.bottomDockOpen,
       workspaceDensity: parsed.workspaceDensity,
+      uiLayoutMode: parsed.uiLayoutMode,
+      locomotionMode: parsed.locomotionMode,
     };
   } catch {
     return { autoSaveEnabled: true };

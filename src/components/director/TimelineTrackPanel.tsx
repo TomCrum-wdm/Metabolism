@@ -17,6 +17,7 @@ import {
   VISUAL_FILTER_META,
   WORLD_EVENT_META,
 } from '../../engine/director';
+import { SmartRangeSlider } from '../SmartRangeSlider';
 
 export type SelectedTimelineItem =
   | { track: 'camera'; id: string }
@@ -190,15 +191,17 @@ export const TimelineTrackPanel: React.FC<TimelineTrackPanelProps> = ({
           )}
           <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
             <ZoomIn className="w-3.5 h-3.5 text-slate-400" />
-            <input
-              type="range"
+            <SmartRangeSlider
               min={32}
               max={240}
               step={4}
+              integer
               value={pxPerSec}
-              onChange={(e) => setPxPerSec(Number(e.target.value))}
-              className="studio-slider w-20"
-              aria-label="时间轴缩放"
+              title="时间轴缩放"
+              unit="px/s"
+              ariaLabel="时间轴缩放"
+              className="w-24"
+              onChangeValue={setPxPerSec}
             />
           </div>
         </div>

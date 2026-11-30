@@ -30,6 +30,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { SmartRangeSlider } from './SmartRangeSlider';
 import {
   bakeShotActionIntoProject,
   computeProjectFrameRange,
@@ -1628,24 +1629,30 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                               {selectedCamKf.fovDeg.toFixed(1)}°
                             </span>
                           </div>
-                          <input
-                            type="range"
-                            min={10}
-                            max={105}
-                            step={0.5}
-                            value={selectedCamKf.fovDeg}
-                            onChange={(e) =>
-                              onUpdateProject((prev) => ({
-                                ...prev,
-                                cameraTrack: prev.cameraTrack.map((k) =>
-                                  k.id === selectedCamKf.id
-                                    ? { ...k, fovDeg: Number(e.target.value) }
-                                    : k,
-                                ),
-                              }))
-                            }
-                            className="studio-slider mt-2"
-                          />
+                          <div className="pt-1">
+                            <SmartRangeSlider
+                              min={10}
+                              max={105}
+                              step={0.5}
+                              value={selectedCamKf.fovDeg}
+                              title="视角 FOV"
+                              unit="°"
+                              presets={[
+                                { value: 24, label: '24°' },
+                                { value: 35, label: '35°' },
+                                { value: 50, label: '50°' },
+                                { value: 85, label: '85°' },
+                              ]}
+                              onChangeValue={(v) =>
+                                onUpdateProject((prev) => ({
+                                  ...prev,
+                                  cameraTrack: prev.cameraTrack.map((k) =>
+                                    k.id === selectedCamKf.id ? { ...k, fovDeg: v } : k,
+                                  ),
+                                }))
+                              }
+                            />
+                          </div>
                         </label>
                       </div>
 
@@ -1657,23 +1664,26 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                               {selectedCamKf.rollDeg.toFixed(1)}°
                             </span>
                           </div>
-                          <input
-                            type="range"
+                          <SmartRangeSlider
                             min={-45}
                             max={45}
                             step={0.5}
                             value={selectedCamKf.rollDeg}
-                            onChange={(e) =>
+                            title="荷兰倾角 Roll"
+                            unit="°"
+                            presets={[
+                              { value: -15, label: '-15°' },
+                              { value: 0, label: '0°' },
+                              { value: 15, label: '+15°' },
+                            ]}
+                            onChangeValue={(v) =>
                               onUpdateProject((prev) => ({
                                 ...prev,
                                 cameraTrack: prev.cameraTrack.map((k) =>
-                                  k.id === selectedCamKf.id
-                                    ? { ...k, rollDeg: Number(e.target.value) }
-                                    : k,
+                                  k.id === selectedCamKf.id ? { ...k, rollDeg: v } : k,
                                 ),
                               }))
                             }
-                            className="studio-slider"
                           />
                         </label>
 
@@ -1684,23 +1694,21 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                               {selectedCamKf.shakeAmp.toFixed(2)}
                             </span>
                           </div>
-                          <input
-                            type="range"
+                          <SmartRangeSlider
                             min={0}
                             max={3}
                             step={0.05}
                             value={selectedCamKf.shakeAmp}
-                            onChange={(e) =>
+                            title="手持震动强度"
+                            accentColor="#f59e0b"
+                            onChangeValue={(v) =>
                               onUpdateProject((prev) => ({
                                 ...prev,
                                 cameraTrack: prev.cameraTrack.map((k) =>
-                                  k.id === selectedCamKf.id
-                                    ? { ...k, shakeAmp: Number(e.target.value) }
-                                    : k,
+                                  k.id === selectedCamKf.id ? { ...k, shakeAmp: v } : k,
                                 ),
                               }))
                             }
-                            className="studio-slider"
                           />
                         </label>
                       </div>
@@ -1951,23 +1959,21 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                               {selectedEvent.radiusMult.toFixed(1)}×
                             </span>
                           </div>
-                          <input
-                            type="range"
+                          <SmartRangeSlider
                             min={0.4}
                             max={4.5}
                             step={0.1}
                             value={selectedEvent.radiusMult}
-                            onChange={(e) =>
+                            title="影响半径倍率"
+                            unit="×"
+                            onChangeValue={(v) =>
                               onUpdateProject((prev) => ({
                                 ...prev,
                                 eventTrack: prev.eventTrack.map((ev) =>
-                                  ev.id === selectedEvent.id
-                                    ? { ...ev, radiusMult: Number(e.target.value) }
-                                    : ev,
+                                  ev.id === selectedEvent.id ? { ...ev, radiusMult: v } : ev,
                                 ),
                               }))
                             }
-                            className="studio-slider"
                           />
                         </label>
                         <label className="space-y-0.5 block">
@@ -1977,23 +1983,22 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                               {selectedEvent.strength.toFixed(1)}×
                             </span>
                           </div>
-                          <input
-                            type="range"
+                          <SmartRangeSlider
                             min={0.3}
                             max={4.0}
                             step={0.1}
                             value={selectedEvent.strength}
-                            onChange={(e) =>
+                            title="能量强度"
+                            unit="×"
+                            accentColor="#fb7185"
+                            onChangeValue={(v) =>
                               onUpdateProject((prev) => ({
                                 ...prev,
                                 eventTrack: prev.eventTrack.map((ev) =>
-                                  ev.id === selectedEvent.id
-                                    ? { ...ev, strength: Number(e.target.value) }
-                                    : ev,
+                                  ev.id === selectedEvent.id ? { ...ev, strength: v } : ev,
                                 ),
                               }))
                             }
-                            className="studio-slider"
                           />
                         </label>
                       </div>
@@ -2119,14 +2124,15 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                             {selectedParamMeta.unit}
                           </span>
                         </div>
-                        <input
-                          type="range"
+                        <SmartRangeSlider
                           min={selectedParamMeta.min}
                           max={selectedParamMeta.max}
                           step={selectedParamMeta.step}
                           value={selectedParamKf.value}
-                          onChange={(e) => {
-                            const nextVal = Number(e.target.value);
+                          title={selectedParamMeta.label}
+                          unit={selectedParamMeta.unit}
+                          accentColor="#c084fc"
+                          onChangeValue={(nextVal) => {
                             onUpdateProject((prev) => ({
                               ...prev,
                               paramTracks: {
@@ -2137,7 +2143,6 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                               },
                             }));
                           }}
-                          className="studio-slider"
                         />
                       </label>
 
@@ -2331,14 +2336,15 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                                   </button>
                                 </div>
                               </div>
-                              <input
-                                type="range"
+                              <SmartRangeSlider
                                 min={min}
                                 max={max}
                                 step={step}
                                 value={curVal}
-                                onChange={(e) => {
-                                  const val = Number(e.target.value);
+                                title={lbl}
+                                unit={unit}
+                                accentColor="#fbbf24"
+                                onChangeValue={(val) => {
                                   if (key === 'waterVolume' || hasParamTrack) {
                                     handleAddParamKeyframeAtPlayhead(key as DirectorParamId, val);
                                   } else {
@@ -2350,7 +2356,6 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                                     }));
                                   }
                                 }}
-                                className="studio-slider"
                               />
                             </label>
                           );
@@ -2500,14 +2505,14 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                                   </button>
                                 </div>
                               </div>
-                              <input
-                                type="range"
+                              <SmartRangeSlider
                                 min={min}
                                 max={max}
                                 step={step}
                                 value={curVal}
-                                onChange={(e) => {
-                                  const v = Number(e.target.value);
+                                title={lbl}
+                                accentColor="#34d399"
+                                onChangeValue={(v) => {
                                   if (hasParamTrack) {
                                     handleAddParamKeyframeAtPlayhead(key as DirectorParamId, v);
                                   } else {
@@ -2519,7 +2524,6 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                                     }));
                                   }
                                 }}
-                                className="studio-slider"
                               />
                             </label>
                           );

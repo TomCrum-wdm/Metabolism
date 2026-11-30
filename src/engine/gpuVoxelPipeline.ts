@@ -16,6 +16,7 @@ import {
   atomicAdd,
   atomicMax,
   atomicStore,
+  attribute,
   clamp as tslClamp,
   color,
   dot,
@@ -41,6 +42,7 @@ import {
   uint,
   uniform,
   uv,
+  varying,
   vec2,
   vec3,
   vec4,
@@ -178,9 +180,9 @@ export class GpuVoxelPipeline {
   // vec4(fluidPorePressAtm, fluidHeatK, fluidShearRate, unused) - written by GpuMultiphaseFluid or CPU sync
   public readonly fluidCouplingAttr: THREE.StorageBufferAttribute;
 
-  // Compacted GPU Surface Instance Output Buffers
-  public readonly instPosScaleAttr: THREE.StorageBufferAttribute;
-  public readonly instMetaAttr: THREE.StorageBufferAttribute;
+  // Compacted GPU Surface Instance Output Buffers (usable as both Compute STORAGE & Render VERTEX stepMode='instance')
+  public readonly instPosScaleAttr: THREE.StorageInstancedBufferAttribute;
+  public readonly instMetaAttr: THREE.StorageInstancedBufferAttribute;
   // [0]=visibleSurfaceCount, [1]=magmaVoxelCount, [2]=peakPressureAtm*100, [3]=solidVoxelCount
   public readonly countersAtomicAttr: THREE.StorageBufferAttribute;
 
@@ -189,8 +191,6 @@ export class GpuVoxelPipeline {
   public readonly materialReadNode;
   public readonly thermoStressReadNode;
   public readonly fluidCouplingReadNode;
-  public readonly instPosScaleReadNode;
-  public readonly instMetaReadNode;
 
   // Uniforms
   private readonly uDt = uniform(0.016);
@@ -250,8 +250,8 @@ export class GpuVoxelPipeline {
     this.thermoStressAttr = new THREE.StorageBufferAttribute(new Float32Array(this.totalVoxels * 4), 4);
     this.fluidCouplingAttr = new THREE.StorageBufferAttribute(new Float32Array(this.totalVoxels * 4), 4);
 
-    this.instPosScaleAttr = new THREE.StorageBufferAttribute(new Float32Array(maxInstances * 4), 4);
-    this.instMetaAttr = new THREE.StorageBufferAttribute(new Float32Array(maxInstances * 4), 4);
+    this.instPosScaleAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxInstances * 4), 4);
+    this.instMetaAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxInstances * 4), 4);
     this.countersAtomicAttr = new THREE.StorageBufferAttribute(new Uint32Array(4), 1);
 
     const N = this.totalVoxels;
@@ -263,9 +263,7 @@ export class GpuVoxelPipeline {
     const thermoStressWrite = storage(this.thermoStressAttr, 'vec4', N);
     this.fluidCouplingReadNode = storage(this.fluidCouplingAttr, 'vec4', N).toReadOnly();
 
-    this.instPosScaleReadNode = storage(this.instPosScaleAttr, 'vec4', maxInstances).toReadOnly();
     const instPosScaleWrite = storage(this.instPosScaleAttr, 'vec4', maxInstances);
-    this.instMetaReadNode = storage(this.instMetaAttr, 'vec4', maxInstances).toReadOnly();
     const instMetaWrite = storage(this.instMetaAttr, 'vec4', maxInstances);
     const countersAtomic = storage(this.countersAtomicAttr, 'uint', 4).toAtomic();
 
@@ -467,12 +465,19 @@ export class GpuVoxelPipeline {
           );
         };
 
-        const pxS = select(ix.lessThan(axisMaxU), sampleSolid(ix.add(uint(1)), iy, iz), float(0.0));
-        const nxS = select(ix.greaterThan(uint(0)), sampleSolid(ix.sub(uint(1)), iy, iz), float(0.0));
-        const pyS = select(iy.lessThan(axisMaxU), sampleSolid(ix, iy.add(uint(1)), iz), float(0.0));
-        const nyS = select(iy.greaterThan(uint(0)), sampleSolid(ix, iy.sub(uint(1)), iz), float(0.0));
-        const pzS = select(iz.lessThan(axisMaxU), sampleSolid(ix, iy, iz.add(uint(1))), float(0.0));
-        const nzS = select(iz.greaterThan(uint(0)), sampleSolid(ix, iy, iz.sub(uint(1))), float(0.0));
+        const ixPrev = select(ix.greaterThan(uint(0)), ix.sub(uint(1)), uint(0));
+        const iyPrev = select(iy.greaterThan(uint(0)), iy.sub(uint(1)), uint(0));
+        const izPrev = select(iz.greaterThan(uint(0)), iz.sub(uint(1)), uint(0));
+        const ixNext = select(ix.lessThan(axisMaxU), ix.add(uint(1)), axisMaxU);
+        const iyNext = select(iy.lessThan(axisMaxU), iy.add(uint(1)), axisMaxU);
+        const izNext = select(iz.lessThan(axisMaxU), iz.add(uint(1)), axisMaxU);
+
+        const pxS = select(ix.lessThan(axisMaxU), sampleSolid(ixNext, iy, iz), float(0.0));
+        const nxS = select(ix.greaterThan(uint(0)), sampleSolid(ixPrev, iy, iz), float(0.0));
+        const pyS = select(iy.lessThan(axisMaxU), sampleSolid(ix, iyNext, iz), float(0.0));
+        const nyS = select(iy.greaterThan(uint(0)), sampleSolid(ix, iyPrev, iz), float(0.0));
+        const pzS = select(iz.lessThan(axisMaxU), sampleSolid(ix, iy, izNext), float(0.0));
+        const nzS = select(iz.greaterThan(uint(0)), sampleSolid(ix, iy, izPrev), float(0.0));
 
         const neighborSum = pxS.add(nxS).add(pyS).add(nyS).add(pzS).add(nzS);
         // Surface voxel if at least one of 6 neighbors is air/cutaway
@@ -491,19 +496,32 @@ export class GpuVoxelPipeline {
     })().compute(N, [64]).setName('GpuVoxelSurfaceCullPass');
 
     // Zero-Readback GPU Instanced Voxel Mesh & TSL NodeMaterial
+    // Bind instPosScaleAttr & instMetaAttr directly as StorageInstancedBufferAttributes (stepMode='instance')
+    // and bridge via explicit vertex->fragment varyings so fragment stage uses 0 instancing storage buffers
+    // and zero fragment instanceIndex lookups.
     const cubeGeo = new THREE.BoxGeometry(1, 1, 1);
+    cubeGeo.setAttribute('aInstPosScale', this.instPosScaleAttr);
+    cubeGeo.setAttribute('aInstMeta', this.instMetaAttr);
+
+    const instPosScaleAttrNode = attribute('aInstPosScale', 'vec4');
+    const instMetaAttrNode = attribute('aInstMeta', 'vec4');
+    const vInstPosScale = varying(instPosScaleAttrNode, 'vGpuVoxelPosScale');
+    const vInstMeta = varying(instMetaAttrNode, 'vGpuVoxelMeta');
+
     const mat = new THREE.MeshPhysicalNodeMaterial();
 
     mat.positionNode = Fn(() => {
-      const alive = float(instanceIndex).lessThan(this.uLiveInstanceCount);
-      const posScale = this.instPosScaleReadNode.element(instanceIndex);
+      const posScale = instPosScaleAttrNode;
+      const alive = float(instanceIndex)
+        .lessThan(this.uLiveInstanceCount)
+        .and(posScale.w.greaterThan(0.0001));
       const sc = select(alive, posScale.w, float(0.0));
-      return positionLocal.mul(sc).add(posScale.xyz);
+      return attribute('position', 'vec3').mul(sc).add(posScale.xyz);
     })();
 
     const evaluateVoxelColor = (includeBevelAndFvm: boolean): Node<'vec3'> => {
-      const instPos = this.instPosScaleReadNode.element(instanceIndex).xyz;
-      const meta = this.instMetaReadNode.element(instanceIndex);
+      const instPos = vInstPosScale.xyz;
+      const meta = vInstMeta;
       const matF = meta.x;
       const tempK = meta.y;
       const pressAtm = meta.z;
@@ -586,19 +604,19 @@ export class GpuVoxelPipeline {
 
     mat.colorNode = Fn(() => evaluateVoxelColor(true))();
     mat.roughnessNode = Fn(() => {
-      const meta = this.instMetaReadNode.element(instanceIndex);
+      const meta = vInstMeta;
       const matF = meta.x;
       const isGlass = smoothstep(3.5, 4.0, matF).mul(float(1.0).sub(smoothstep(5.5, 6.0, matF)));
       const isMagma = smoothstep(6.5, 7.0, matF);
       return tslClamp(float(0.84).sub(isGlass.mul(0.62)).sub(isMagma.mul(0.55)), 0.16, 0.94);
     })();
     mat.metalnessNode = Fn(() => {
-      const matF = this.instMetaReadNode.element(instanceIndex).x;
+      const matF = vInstMeta.x;
       const isCrystal = smoothstep(3.5, 4.0, matF).mul(float(1.0).sub(smoothstep(4.5, 5.0, matF)));
       return float(0.05).add(isCrystal.mul(0.2));
     })();
     mat.emissiveNode = Fn(() => {
-      const meta = this.instMetaReadNode.element(instanceIndex);
+      const meta = vInstMeta;
       const matF = meta.x;
       const tempK = meta.y;
       const pressAtm = meta.z;
@@ -617,6 +635,16 @@ export class GpuVoxelPipeline {
 
     this.instancedMaterial = mat;
     this.instancedMesh = new THREE.InstancedMesh(cubeGeo, mat, maxInstances);
+    // Initialize identity instance matrices so Three.js default transformInstance leaves unit normals uncorrupted
+    const imArr = this.instancedMesh.instanceMatrix.array as Float32Array;
+    for (let i = 0; i < maxInstances; i++) {
+      const b = i * 16;
+      imArr[b] = 1;
+      imArr[b + 5] = 1;
+      imArr[b + 10] = 1;
+      imArr[b + 15] = 1;
+    }
+    this.instancedMesh.instanceMatrix.needsUpdate = true;
     this.instancedMesh.frustumCulled = false;
     this.instancedMesh.castShadow = true;
     this.instancedMesh.receiveShadow = true;

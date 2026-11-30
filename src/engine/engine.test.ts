@@ -165,6 +165,14 @@ import {
   evaluateMagmaBlackbodyColor,
   FluidPhase,
 } from './gpuMultiphaseFluid';
+import {
+  computeFlightTelemetryAttitude,
+  computeVectorFlightVelocityStep,
+  computeXyzOrthoFlightStep,
+  formatSpeedMetric,
+  NEXT_LOCOMOTION_MODE,
+} from './locomotion';
+import { loadStoredPrefs, saveStoredPrefs } from './persistence';
 
 const GRAVITY_PARAMS = {
   referenceRadius: DEFAULT_PLANET_RADIUS,
@@ -498,6 +506,27 @@ import {
   renderPlanarMapImageData,
   unprojectUVToLonLat,
 } from './cartography';
+import {
+  applySliderSnap,
+  computeAdaptiveDragStep,
+  computeShuttleAccelerationRate,
+  computeZoomedWindow,
+  DEFAULT_GLOBAL_SLIDER_PREFS,
+  evaluateLfoWaveform,
+  evaluateSmartMathInput,
+  formatPrecisionSmartNumber,
+  formatSliderDeltaReadout,
+  generateSmartFixedDetents,
+  generateZoomableRulerTicks,
+  getGlobalSliderPrefs,
+  nudgeByMagnitudePlace,
+  pushRecentSliderValue,
+  sliderNormToValue,
+  stepInertiaMomentum,
+  stepRotaryVernierAngle,
+  updateGlobalSliderPrefs,
+  valueToSliderNorm,
+} from './smartSlider';
 
 test('Blocky voxel cube extraction emits outward faces, UVs [0..1], and scales monotonically with LOD', () => {
   const planet = new VoxelPlanet(202611);
@@ -3631,6 +3660,12 @@ test('GpuVoxelPipeline uploadFromPlanet synchronously populates blocky surface i
   const meta = pipeline.instMetaAttr.array as Float32Array;
   assert.ok(posScale[3] > 0, 'First surface voxel must have positive cube scale');
   assert.ok(meta[1] >= 200 && meta[2] >= 0.02, 'Surface voxel meta must carry valid temperature and pressure');
+  assert.equal((pipeline.instPosScaleAttr as unknown as { isStorageInstancedBufferAttribute?: boolean }).isStorageInstancedBufferAttribute, true);
+  assert.equal((pipeline.instMetaAttr as unknown as { isStorageInstancedBufferAttribute?: boolean }).isStorageInstancedBufferAttribute, true);
+  assert.equal(pipeline.instancedMesh.geometry.getAttribute('aInstPosScale'), pipeline.instPosScaleAttr);
+  assert.equal(pipeline.instancedMesh.geometry.getAttribute('aInstMeta'), pipeline.instMetaAttr);
+  const im = pipeline.instancedMesh.instanceMatrix.array as Float32Array;
+  assert.deepEqual(Array.from(im.slice(0, 16)), [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
   // Interior cutaway removes (+x, +y, +z) octant and exposes inner cross-section faces
   const cutCount = pipeline.rebuildSurfaceCpu(true);
@@ -3649,6 +3684,322 @@ test('GpuVoxelPipeline uploadFromPlanet synchronously populates blocky surface i
   assert.equal(foundInCutOctant, false, 'Cutaway (+x,+y,+z) octant must have no emitted cubes');
   pipeline.dispose();
 });
+
+test('SmartSlider physics: velocity-adaptive acceleration, vertical microscope downshift, and inertia coasting', () => {
+  // 1. Slow careful drag (<48 px/s) damps sensitivity (<1.0) for precision without jitter
+  const slowStep = computeAdaptiveDragStep({
+    currentNorm: 0.5,
+    dxPx: 1,
+    dyPx: 0,
+    trackWidthPx: 200,
+    dtSec: 0.05, // 20 px/s
+    speedMult: 1.0,
+    adaptiveAccel: true,
+    accelSensitivity: 1.2,
+    verticalFineGear: true,
+  });
+  assert.ok(slowStep.velocityPxPerSec < 48);
+  assert.ok(slowStep.effectiveGain < 0.72, `Expected slow drag micro damping <0.72, got ${slowStep.effectiveGain}`);
+  assert.ok(slowStep.gearTag.startsWith('精调'));
+
+  // 2. Rapid flick (>260 px/s) triggers nonlinear ballistic boost (>1.5×, capped <=6.5×)
+  const fastStep = computeAdaptiveDragStep({
+    currentNorm: 0.2,
+    dxPx: 24,
+    dyPx: 0,
+    trackWidthPx: 200,
+    dtSec: 0.02, // 1200 px/s
+    speedMult: 1.0,
+    adaptiveAccel: true,
+    accelSensitivity: 1.4,
+    verticalFineGear: true,
+  });
+  assert.ok(fastStep.velocityPxPerSec > 1000);
+  assert.ok(fastStep.effectiveGain > 2.0 && fastStep.effectiveGain <= 6.5, `Expected ballistic boost, got ${fastStep.effectiveGain}`);
+  assert.ok(fastStep.gearTag.startsWith('加速'));
+
+  // 3. Pulling cursor/touch vertically off-axis (|dy| = 90px) engages microscope downshift (<< 1.0)
+  const microStep = computeAdaptiveDragStep({
+    currentNorm: 0.5,
+    dxPx: 4,
+    dyPx: 90,
+    trackWidthPx: 200,
+    dtSec: 0.03,
+    speedMult: 1.0,
+    adaptiveAccel: true,
+    accelSensitivity: 1.2,
+    verticalFineGear: true,
+  });
+  assert.ok(microStep.effectiveGain < 0.15, `Expected vertical microscope gear <0.15×, got ${microStep.effectiveGain}`);
+  assert.ok(microStep.gearTag.startsWith('显微'));
+
+  // 4. Exponential inertia momentum coasting decays cleanly & stops on wall clamp
+  let norm = 0.5;
+  let vel = 1.8;
+  for (let i = 0; i < 60; i++) {
+    const res = stepInertiaMomentum(norm, vel, 0.02, 6.2);
+    norm = res.nextNorm;
+    vel = res.nextVelocity;
+    if (!res.active) break;
+  }
+  assert.ok(norm > 0.65 && norm <= 1.0);
+  const wallHit = stepInertiaMomentum(0.99, 3.0, 0.02, 6.2);
+  assert.equal(wallHit.nextNorm, 1);
+  assert.equal(wallHit.active, false);
+});
+
+test('SmartSlider multi-order number line: linear/log/scurve round-trip, zooming, ruler ticks & 4 snap modes', () => {
+  // 1. Scale round-trips across huge log span (1e-7 .. 1e6) and centered S-curve
+  const curves: Array<'linear' | 'log' | 'scurve'> = ['linear', 'log', 'scurve'];
+  for (const curve of curves) {
+    const lo = curve === 'log' ? 1e-7 : -100;
+    const hi = curve === 'log' ? 1e6 : 100;
+    for (const norm of [0, 0.18, 0.5, 0.77, 1]) {
+      const val = sliderNormToValue(norm, lo, hi, curve);
+      const back = valueToSliderNorm(val, lo, hi, curve);
+      assert.ok(Math.abs(back - norm) < 1e-6, `Curve ${curve} round-trip failed at norm=${norm} -> ${back}`);
+    }
+  }
+
+  // 2. Zoomable window magnifies around target center & respects bounds
+  const zoomed = computeZoomedWindow(100, 1e-7, 1e6, 1e-7, 1e6, 0.2, 'log');
+  assert.ok(zoomed.winMin > 1e-5 && zoomed.winMax < 1e6);
+  assert.ok(zoomed.winMin < 100 && zoomed.winMax > 100);
+  const ticks = generateZoomableRulerTicks(zoomed.winMin, zoomed.winMax, 'log', false);
+  assert.ok(ticks.length >= 2);
+
+  // 3. Fixed detents & 4 snap modes (free / integer / detents / 1-2-5 engineering grid)
+  const detents = generateSmartFixedDetents(1e-7, 1e6, 'log', false, [
+    { value: 0.35, label: '微缩' },
+    { value: 1, label: '1×' },
+  ]);
+  assert.ok(detents.some((d) => Math.abs(d.value - 0.35) < 1e-4));
+  assert.ok(detents.some((d) => Math.abs(d.value - 1) < 1e-4));
+
+  const intSnapped = applySliderSnap(14.68, 'integer', {
+    winMin: 0,
+    winMax: 100,
+    curve: 'linear',
+  });
+  assert.equal(intSnapped, 15);
+
+  const detentSnapped = applySliderSnap(0.92, 'detents', {
+    winMin: 1e-7,
+    winMax: 1e6,
+    curve: 'log',
+    detents,
+  });
+  assert.equal(detentSnapped, 1);
+
+  const eng125 = applySliderSnap(2.14, '125', {
+    winMin: 0,
+    winMax: 100,
+    curve: 'linear',
+  });
+  assert.equal(eng125, 2);
+  const eng125Large = applySliderSnap(4800, '125', {
+    winMin: 0,
+    winMax: 10000,
+    curve: 'linear',
+  });
+  assert.equal(eng125Large, 5000);
+});
+
+test('SmartSlider extended controls: math/SI evaluator, shuttle, rotary vernier, decade stepper, LFO & history trail', () => {
+  // 1. Safe recursive math & SI prefix evaluator (no eval)
+  assert.equal(evaluateSmartMathInput('2^10', 1), 1024);
+  assert.equal(evaluateSmartMathInput('*2.5', 4), 10);
+  assert.equal(evaluateSmartMathInput('+25%', 200), 250);
+  assert.equal(evaluateSmartMathInput('2.5k + 500', 0), 3000);
+  assert.ok(Math.abs((evaluateSmartMathInput('40m', 0) ?? 0) - 0.04) < 1e-9);
+  assert.ok(Math.abs((evaluateSmartMathInput('sqrt(144) / 3', 0) ?? 0) - 4) < 1e-9);
+  assert.ok(Math.abs((evaluateSmartMathInput('pi * 2', 0) ?? 0) - Math.PI * 2) < 1e-9);
+  assert.equal(evaluateSmartMathInput('invalid_token()', 5), null);
+  assert.equal(evaluateSmartMathInput('1 / 0', 5), null);
+
+  // 2. Spring-loaded shuttle grows nonlinearly with hold duration
+  const shortHold = computeShuttleAccelerationRate(0.8, 0.05, 1.0);
+  const longHold = computeShuttleAccelerationRate(0.8, 1.8, 1.0);
+  assert.ok(longHold > shortHold * 3);
+  assert.equal(computeShuttleAccelerationRate(0.01, 2.0, 1.0), 0);
+
+  // 3. Rotary Vernier micrometer: outer rim (r=0.95) yields finer increment than inner hub (r=0.2)
+  const innerDelta = stepRotaryVernierAngle(Math.PI, 0.2, 1.0);
+  const outerDelta = stepRotaryVernierAngle(Math.PI, 0.95, 1.0);
+  assert.ok(innerDelta > outerDelta * 3.5);
+
+  // 4. Magnitude / decade stepper
+  assert.equal(nudgeByMagnitudePlace(10, 1, 'decade', 0.1), 100);
+  assert.equal(nudgeByMagnitudePlace(10, -1, 'decade', 0.1), 1);
+  assert.equal(nudgeByMagnitudePlace(10, 1, 'half_double', 0.1), 20);
+  assert.equal(nudgeByMagnitudePlace(12.34, 1, 'fine_unit', 0.1, { integer: true }), 13);
+
+  // 5. Harmonic LFO generator stays within [minBound, maxBound]
+  const sPeak = evaluateLfoWaveform(10, 8, 0.25, 'sine', 0, 20);
+  const sTrough = evaluateLfoWaveform(10, 8, 0.75, 'sine', 0, 20);
+  assert.equal(sPeak, 14);
+  assert.equal(sTrough, 6);
+  const triZero = evaluateLfoWaveform(50, 20, 0.5, 'triangle', 0, 100);
+  assert.equal(triZero, 50);
+
+  // 6. Deduplicated circular recent history trail
+  let trail: number[] = [];
+  trail = pushRecentSliderValue(trail, 10, 4);
+  trail = pushRecentSliderValue(trail, 20, 4);
+  trail = pushRecentSliderValue(trail, 10.0001, 4); // ~duplicate moves 10.0001 to front
+  trail = pushRecentSliderValue(trail, 30, 4);
+  assert.deepEqual(trail, [30, 10.0001, 20]);
+
+  // 7. Transparent live-preview overlay high-precision readout, delta & panel mode preferences
+  assert.equal(formatPrecisionSmartNumber(12.34567, false), '12.34567');
+  assert.equal(formatPrecisionSmartNumber(1e-6, false), '1e-6');
+  assert.equal(formatPrecisionSmartNumber(42.7, true), '43');
+  assert.equal(formatSliderDeltaReadout(125, 100, false), 'Δ +25 (+25.0%)');
+  assert.equal(formatSliderDeltaReadout(100, 100, false), 'Δ 0');
+
+  updateGlobalSliderPrefs({ defaultPanelMode: 'transparent' });
+  assert.equal(getGlobalSliderPrefs().defaultPanelMode, 'transparent');
+  updateGlobalSliderPrefs({ defaultPanelMode: DEFAULT_GLOBAL_SLIDER_PREFS.defaultPanelMode });
+  assert.equal(getGlobalSliderPrefs().defaultPanelMode, 'workbench');
+});
+
+test('Locomotion physics: vector 6DoF flight, XYZ Cartesian ortho axes, attitude telemetry & pref round-trip', () => {
+  // 1. Cycle sequence walk_jetpack -> vector_flight -> xyz_ortho -> walk_jetpack
+  assert.equal(NEXT_LOCOMOTION_MODE.walk_jetpack, 'vector_flight');
+  assert.equal(NEXT_LOCOMOTION_MODE.vector_flight, 'xyz_ortho');
+  assert.equal(NEXT_LOCOMOTION_MODE.xyz_ortho, 'walk_jetpack');
+
+  // 2. Vector flight: projects forward lookDir, strafe rightDir, climb upDir, boosts 2.4x & damps cleanly
+  const vecStep = computeVectorFlightVelocityStep({
+    prevVel: [0, 0, 0],
+    lookDir: [0, 0.6, -0.8],
+    rightDir: [1, 0, 0],
+    upDir: [0, 0.8, 0.6],
+    moveForward: 1,
+    moveRight: 0,
+    moveUp: 0,
+    boost: false,
+    baseSpeed: 10,
+    dt: 2.0, // near steady-state
+  });
+  assert.equal(vecStep.thrusting, true);
+  assert.ok(Math.abs(vecStep.speedMs - 10) < 0.05);
+  assert.ok(vecStep.vel[1] > 5.9 && vecStep.vel[2] < -7.9);
+
+  const vecBoost = computeVectorFlightVelocityStep({
+    prevVel: [0, 0, 0],
+    lookDir: [0, 0, -1],
+    rightDir: [1, 0, 0],
+    upDir: [0, 1, 0],
+    moveForward: 1,
+    moveRight: 0,
+    moveUp: 0,
+    boost: true,
+    baseSpeed: 10,
+    dt: 2.0,
+  });
+  assert.ok(Math.abs(vecBoost.speedMs - 24) < 0.1, `Expected 2.4x boost speed ~24, got ${vecBoost.speedMs}`);
+
+  const vecBrake = computeVectorFlightVelocityStep({
+    prevVel: vecBoost.vel,
+    lookDir: [0, 0, -1],
+    rightDir: [1, 0, 0],
+    upDir: [0, 1, 0],
+    moveForward: 0,
+    moveRight: 0,
+    moveUp: 0,
+    boost: false,
+    baseSpeed: 10,
+    dt: 0.5,
+  });
+  assert.equal(vecBrake.thrusting, false);
+  assert.ok(vecBrake.speedMs < 2.0, 'Idle vector flight must exponentially hover-brake');
+
+  // 3. XYZ Orthogonal CAD flight: strict global axis isolation with zero cross-axis bleed
+  const orthoX = computeXyzOrthoFlightStep({
+    prevVel: [0, 0, 0],
+    inputX: 1,
+    inputY: 0,
+    inputZ: 0,
+    boost: false,
+    baseSpeed: 15,
+    dt: 2.0,
+  });
+  assert.equal(orthoX.dominantAxis, 'X');
+  assert.ok(orthoX.vel[0] > 14.9);
+  assert.equal(orthoX.vel[1], 0);
+  assert.equal(orthoX.vel[2], 0);
+
+  const orthoY = computeXyzOrthoFlightStep({
+    prevVel: [0, 0, 0],
+    inputX: 0,
+    inputY: -1,
+    inputZ: 0,
+    boost: true,
+    baseSpeed: 10,
+    dt: 2.0,
+  });
+  assert.equal(orthoY.dominantAxis, 'Y');
+  assert.ok(orthoY.vel[1] < -23.9);
+  assert.equal(orthoY.vel[0], 0);
+  assert.equal(orthoY.vel[2], 0);
+
+  const orthoZ = computeXyzOrthoFlightStep({
+    prevVel: [0, 0, 0],
+    inputX: 0,
+    inputY: 0,
+    inputZ: 1,
+    boost: false,
+    baseSpeed: 12,
+    dt: 2.0,
+  });
+  assert.equal(orthoZ.dominantAxis, 'Z');
+  assert.ok(orthoZ.vel[2] > 11.9);
+
+  // 4. Flight attitude telemetry: local geographic heading & radial pitch angle
+  // At equatorial +X (lat=0, lon=0): up=(1,0,0), East=(0,0,1), North=(0,1,0)
+  const northHeading = computeFlightTelemetryAttitude([13, 0, 0], [0, 5, 0], [0, 1, 0]);
+  assert.ok(northHeading.headingDeg < 1 || northHeading.headingDeg > 359, `Expected North ~0°, got ${northHeading.headingDeg}`);
+  assert.ok(Math.abs(northHeading.pitchDeg) < 0.5);
+
+  const eastClimb = computeFlightTelemetryAttitude([13, 0, 0], [5, 0, 5], [0.7, 0, 0.7]);
+  assert.ok(Math.abs(eastClimb.headingDeg - 90) < 1.0, `Expected East ~90°, got ${eastClimb.headingDeg}`);
+  assert.ok(Math.abs(eastClimb.pitchDeg - 45) < 1.0, `Expected +45° climb pitch, got ${eastClimb.pitchDeg}`);
+
+  assert.equal(formatSpeedMetric(0.005), '5.0 mm/s');
+  assert.equal(formatSpeedMetric(1250), '1.25 km/s');
+
+  // 5. Persistence round-trip for uiLayoutMode & locomotionMode
+  const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const memMap = new Map<string, string>();
+  (globalThis as { localStorage?: Storage }).localStorage = {
+    get length() {
+      return memMap.size;
+    },
+    clear: () => memMap.clear(),
+    getItem: (k: string) => memMap.get(k) ?? null,
+    key: (i: number) => Array.from(memMap.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      memMap.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      memMap.set(k, v);
+    },
+  };
+  try {
+    saveStoredPrefs({ autoSaveEnabled: true, uiLayoutMode: 'spore', locomotionMode: 'xyz_ortho' });
+    const loaded = loadStoredPrefs();
+    assert.equal(loaded.uiLayoutMode, 'spore');
+    assert.equal(loaded.locomotionMode, 'xyz_ortho');
+  } finally {
+    if (prevStorage) {
+      (globalThis as { localStorage?: Storage }).localStorage = prevStorage;
+    } else {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    }
+  }
+});
+
 
 
 

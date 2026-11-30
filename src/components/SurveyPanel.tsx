@@ -36,6 +36,7 @@ import {
 } from '../engine/geologySurvey';
 import { MaterialId } from '../engine/voxelPlanet';
 import { SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
+import { SmartRangeSlider } from './SmartRangeSlider';
 
 export type SurveyPanelTab = 'pins' | 'transect' | 'borehole' | 'attitude' | 'crs';
 
@@ -803,17 +804,25 @@ export const SurveyPanel: React.FC<SurveyPanelProps> = ({
             </div>
 
             <div className="flex items-center justify-between gap-2 text-[10.5px]">
-              <span className="text-slate-400">钻探目标深度</span>
-              <input
-                type="range"
+              <span className="text-slate-400 shrink-0">钻探目标深度</span>
+              <SmartRangeSlider
+                value={boreholeDepthRatio}
                 min={0.15}
                 max={0.85}
                 step={0.05}
-                value={boreholeDepthRatio}
-                onChange={(e) => onChangeBoreholeDepthRatio(Number(e.target.value))}
-                className="flex-1 accent-violet-400"
+                title="钻探目标深度比"
+                unit="R₀"
+                accentColor="#a78bfa"
+                className="flex-1"
+                presets={[
+                  { label: '表层0.15', value: 0.15 },
+                  { label: '地壳0.30', value: 0.30 },
+                  { label: '上幔0.50', value: 0.50 },
+                  { label: '深核0.85', value: 0.85 },
+                ]}
+                onChangeValue={onChangeBoreholeDepthRatio}
               />
-              <span className="font-mono-tabular text-violet-300 w-16 text-right">
+              <span className="font-mono-tabular text-violet-300 w-16 text-right shrink-0">
                 {(boreholeDepthRatio * datum.planetRadius).toFixed(1)}m
               </span>
             </div>

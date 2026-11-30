@@ -40,6 +40,7 @@ import {
 import { MetabolismCycleDiagram } from './MetabolismCycleDiagram';
 import { PeriodicTableView } from './PeriodicTableView';
 import { FormulaVisualizerView } from './FormulaVisualizerView';
+import { SmartRangeSlider } from './SmartRangeSlider';
 
 export type MetabolismPanelTab = 'cycle' | 'geology' | 'formulas' | 'cell' | 'periodic' | 'compute';
 
@@ -953,63 +954,74 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
 
               {snapshot.boundaryMode === 'open' && (
                 <div className="grid grid-cols-2 gap-2">
-                  <label className="space-y-0.5">
+                  <div className="space-y-1">
                     <div className="flex justify-between text-[10px] text-slate-400 font-mono-tabular">
                       <span>进料率 F</span>
                       <span className="text-emerald-300">{feedRateUi.toFixed(2)} /s</span>
                     </div>
-                    <input
-                      type="range"
+                    <SmartRangeSlider
+                      value={feedRateUi}
                       min={0.02}
                       max={1.2}
                       step={0.02}
-                      value={feedRateUi}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
+                      title="进料率 F"
+                      unit="/s"
+                      accentColor="#34d399"
+                      presets={[{ value: 0.05 }, { value: 0.25 }, { value: 0.5 }, { value: 1.0 }]}
+                      onChangeValue={(v) => {
                         setFeedRateUi(v);
                         onSetParams({ feedRatePerSec: v });
                       }}
-                      className="w-full accent-emerald-400 h-1.5 cursor-pointer"
                     />
-                  </label>
+                  </div>
 
-                  <label className="space-y-0.5">
+                  <div className="space-y-1">
                     <div className="flex justify-between text-[10px] text-slate-400 font-mono-tabular">
                       <span>排废率 D</span>
                       <span className="text-amber-300">{exhaustRateUi.toFixed(2)} /s</span>
                     </div>
-                    <input
-                      type="range"
+                    <SmartRangeSlider
+                      value={exhaustRateUi}
                       min={0.05}
                       max={1.0}
                       step={0.02}
-                      value={exhaustRateUi}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
+                      title="排废率 D"
+                      unit="/s"
+                      accentColor="#fbbf24"
+                      presets={[{ value: 0.05 }, { value: 0.2 }, { value: 0.5 }, { value: 1.0 }]}
+                      onChangeValue={(v) => {
                         setExhaustRateUi(v);
                         onSetParams({ exhaustRatePerSec: v });
                       }}
-                      className="w-full accent-amber-400 h-1.5 cursor-pointer"
                     />
-                  </label>
+                  </div>
                 </div>
               )}
 
-              <label className="block space-y-0.5">
+              <div className="block space-y-1">
                 <div className="flex justify-between text-[10px] text-slate-400 font-mono-tabular">
                   <span>反应温度 T (阿伦尼乌斯与水圈相态驱动)</span>
                   <span className="text-sky-300">{telemetry.meanTempK.toFixed(0)} K ({(telemetry.meanTempK - 273.15).toFixed(0)}°C)</span>
                 </div>
-                <input
-                  type="range"
+                <SmartRangeSlider
+                  value={Math.round(telemetry.meanTempK)}
                   min={180}
                   max={760}
                   step={5}
-                  value={Math.round(telemetry.meanTempK)}
-                  onChange={(e) => onSetParams({ ambientTempK: Number(e.target.value) })}
-                  className="w-full accent-sky-400 h-1.5 cursor-pointer"
+                  integer
+                  title="反应温度 T"
+                  unit="K"
+                  accentColor="#38bdf8"
+                  presets={[
+                    { label: '250K冰', value: 250 },
+                    { label: '295K液', value: 295 },
+                    { label: '373K沸', value: 373 },
+                    { label: '550K热', value: 550 },
+                    { label: '760K极热', value: 760 },
+                  ]}
+                  onChangeValue={(v) => onSetParams({ ambientTempK: v })}
                 />
-              </label>
+              </div>
             </div>
 
             {/* PIC Local Micro-Calibrator (AABB) */}
@@ -1186,36 +1198,40 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <label className="space-y-0.5">
+                <div className="space-y-1">
                   <div className="flex justify-between text-[10px] text-slate-400 font-mono-tabular">
                     <span>放热增益</span>
                     <span className="text-amber-300">{feedbackConfig.thermalGain.toFixed(1)}x</span>
                   </div>
-                  <input
-                    type="range"
+                  <SmartRangeSlider
+                    value={feedbackConfig.thermalGain}
                     min={0}
                     max={3}
                     step={0.1}
-                    value={feedbackConfig.thermalGain}
-                    onChange={(e) => onSetFeedbackConfig({ thermalGain: Number(e.target.value) })}
-                    className="w-full accent-amber-400 h-1.5 cursor-pointer"
+                    title="放热增益"
+                    unit="×"
+                    accentColor="#fbbf24"
+                    presets={[{ value: 0 }, { value: 1 }, { value: 2 }, { value: 3 }]}
+                    onChangeValue={(v) => onSetFeedbackConfig({ thermalGain: v })}
                   />
-                </label>
-                <label className="space-y-0.5">
+                </div>
+                <div className="space-y-1">
                   <div className="flex justify-between text-[10px] text-slate-400 font-mono-tabular">
                     <span>矿化速率</span>
                     <span className="text-emerald-300">{feedbackConfig.mineralizationRate.toFixed(1)}x</span>
                   </div>
-                  <input
-                    type="range"
+                  <SmartRangeSlider
+                    value={feedbackConfig.mineralizationRate}
                     min={0}
                     max={3}
                     step={0.1}
-                    value={feedbackConfig.mineralizationRate}
-                    onChange={(e) => onSetFeedbackConfig({ mineralizationRate: Number(e.target.value) })}
-                    className="w-full accent-emerald-400 h-1.5 cursor-pointer"
+                    title="矿化速率"
+                    unit="×"
+                    accentColor="#34d399"
+                    presets={[{ value: 0 }, { value: 1 }, { value: 2 }, { value: 3 }]}
+                    onChangeValue={(v) => onSetFeedbackConfig({ mineralizationRate: v })}
                   />
-                </label>
+                </div>
               </div>
 
               {feedbackStats.eventLogs.length > 0 && (

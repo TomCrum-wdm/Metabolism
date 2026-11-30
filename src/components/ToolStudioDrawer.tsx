@@ -10,6 +10,7 @@ import {
   ToolIconName,
 } from '../engine/toolRegistry';
 import { TOOL_ICON_OPTIONS, ToolIcon } from './ToolIcon';
+import { SmartRangeSlider } from './SmartRangeSlider';
 
 interface ToolStudioDrawerProps {
   activeTool: PlanetToolDef;
@@ -323,149 +324,166 @@ export const ToolStudioDrawer: React.FC<ToolStudioDrawerProps> = ({
             物理与破坏属性配置
           </div>
 
-          <label className="block space-y-0.5">
+          <div className="block space-y-1">
             <div className="flex justify-between text-[10px]">
               <span className="text-slate-300">影响半径倍率</span>
               <span className="font-mono-tabular text-sky-300">
                 {curAttrs.radiusMult.toFixed(2)}×
               </span>
             </div>
-            <input
-              type="range"
+            <SmartRangeSlider
+              value={curAttrs.radiusMult}
               min={0.2}
               max={6.0}
               step={0.05}
-              data-testid="attr-radius-mult"
-              value={curAttrs.radiusMult}
-              onChange={(e) => setAttr({ radiusMult: Number(e.target.value) })}
-              className="w-full accent-sky-400 cursor-pointer"
+              testId="attr-radius-mult"
+              title="影响半径倍率"
+              unit="×"
+              accentColor="#38bdf8"
+              presets={[{ value: 0.5 }, { value: 1.0 }, { value: 2.0 }, { value: 4.0 }, { value: 6.0 }]}
+              onChangeValue={(v) => setAttr({ radiusMult: v })}
             />
-          </label>
+          </div>
 
-          <label className="block space-y-0.5">
+          <div className="block space-y-1">
             <div className="flex justify-between text-[10px]">
               <span className="text-slate-300">破坏 / 塑形强度倍率</span>
               <span className="font-mono-tabular text-amber-300">
                 {curAttrs.strengthMult.toFixed(2)}×
               </span>
             </div>
-            <input
-              type="range"
+            <SmartRangeSlider
+              value={curAttrs.strengthMult}
               min={0.1}
               max={6.0}
               step={0.05}
-              data-testid="attr-strength-mult"
-              value={curAttrs.strengthMult}
-              onChange={(e) => setAttr({ strengthMult: Number(e.target.value) })}
-              className="w-full accent-amber-400 cursor-pointer"
+              testId="attr-strength-mult"
+              title="破坏 / 塑形强度倍率"
+              unit="×"
+              accentColor="#fbbf24"
+              presets={[{ value: 0.5 }, { value: 1.0 }, { value: 2.5 }, { value: 4.5 }, { value: 6.0 }]}
+              onChangeValue={(v) => setAttr({ strengthMult: v })}
             />
-          </label>
+          </div>
 
-          <label className="block space-y-0.5">
+          <div className="block space-y-1">
             <div className="flex justify-between text-[10px]">
               <span className="text-slate-300">触发冷却间隔 (连射频率)</span>
               <span className="font-mono-tabular text-emerald-300">
                 {Math.round(curAttrs.cooldownSec * 1000)} ms
               </span>
             </div>
-            <input
-              type="range"
+            <SmartRangeSlider
+              value={curAttrs.cooldownSec}
               min={0.02}
               max={0.8}
               step={0.01}
-              value={curAttrs.cooldownSec}
-              onChange={(e) => setAttr({ cooldownSec: Number(e.target.value) })}
-              className="w-full accent-emerald-400 cursor-pointer"
+              title="触发冷却间隔 (s)"
+              unit="s"
+              accentColor="#34d399"
+              presets={[{ label: '20ms', value: 0.02 }, { label: '100ms', value: 0.1 }, { label: '250ms', value: 0.25 }, { label: '500ms', value: 0.5 }]}
+              onChangeValue={(v) => setAttr({ cooldownSec: v })}
             />
-          </label>
+          </div>
 
-          <label className="block space-y-0.5">
+          <div className="block space-y-1">
             <div className="flex justify-between text-[10px]">
               <span className="text-slate-300">射线贯穿深度 (×R₀)</span>
               <span className="font-mono-tabular text-rose-300">
                 {curAttrs.pierceDepthRatio.toFixed(2)} R₀
               </span>
             </div>
-            <input
-              type="range"
+            <SmartRangeSlider
+              value={curAttrs.pierceDepthRatio}
               min={0}
               max={3.5}
               step={0.05}
-              value={curAttrs.pierceDepthRatio}
-              onChange={(e) => setAttr({ pierceDepthRatio: Number(e.target.value) })}
-              className="w-full accent-rose-400 cursor-pointer"
+              title="射线贯穿深度"
+              unit="R₀"
+              accentColor="#fb7185"
+              presets={[{ value: 0 }, { value: 0.5 }, { value: 1.0 }, { value: 2.0 }, { value: 3.5 }]}
+              onChangeValue={(v) => setAttr({ pierceDepthRatio: v })}
             />
-          </label>
+          </div>
 
-          <label className="block space-y-0.5">
+          <div className="block space-y-1">
             <div className="flex justify-between text-[10px]">
               <span className="text-slate-300">温度冲击 (热核加热 / 极冰急冻)</span>
               <span className="font-mono-tabular text-orange-300">
                 {curAttrs.thermalDeltaC >= 0 ? `+${curAttrs.thermalDeltaC}` : curAttrs.thermalDeltaC} °C
               </span>
             </div>
-            <input
-              type="range"
+            <SmartRangeSlider
+              value={curAttrs.thermalDeltaC}
               min={-350}
               max={2500}
               step={10}
-              value={curAttrs.thermalDeltaC}
-              onChange={(e) => setAttr({ thermalDeltaC: Number(e.target.value) })}
-              className="w-full accent-orange-400 cursor-pointer"
+              integer
+              title="温度冲击"
+              unit="°C"
+              accentColor="#fb923c"
+              presets={[{ label: '-250°C', value: -250 }, { label: '0°C', value: 0 }, { label: '+800°C', value: 800 }, { label: '+1600°C', value: 1600 }, { label: '+2500°C', value: 2500 }]}
+              onChangeValue={(v) => setAttr({ thermalDeltaC: v })}
             />
-          </label>
+          </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <label className="block space-y-0.5">
+            <div className="block space-y-1">
               <div className="flex justify-between text-[10px]">
                 <span className="text-slate-300">碎石飞溅</span>
                 <span className="font-mono-tabular text-slate-200">{curAttrs.debrisCount}</span>
               </div>
-              <input
-                type="range"
+              <SmartRangeSlider
+                value={curAttrs.debrisCount}
                 min={0}
                 max={64}
                 step={2}
-                value={curAttrs.debrisCount}
-                onChange={(e) => setAttr({ debrisCount: Number(e.target.value) })}
-                className="w-full accent-slate-300 cursor-pointer"
+                integer
+                title="碎石飞溅数量"
+                accentColor="#cbd5e1"
+                presets={[{ value: 0 }, { value: 12 }, { value: 24 }, { value: 48 }, { value: 64 }]}
+                onChangeValue={(v) => setAttr({ debrisCount: v })}
               />
-            </label>
+            </div>
 
-            <label className="block space-y-0.5">
+            <div className="block space-y-1">
               <div className="flex justify-between text-[10px]">
                 <span className="text-slate-300">生成数量/节数</span>
                 <span className="font-mono-tabular text-slate-200">{curAttrs.entityCount}</span>
               </div>
-              <input
-                type="range"
+              <SmartRangeSlider
+                value={curAttrs.entityCount}
                 min={1}
                 max={16}
                 step={1}
-                value={curAttrs.entityCount}
-                onChange={(e) => setAttr({ entityCount: Number(e.target.value) })}
-                className="w-full accent-lime-400 cursor-pointer"
+                integer
+                title="生成数量/节数"
+                accentColor="#a3e635"
+                presets={[{ value: 1 }, { value: 4 }, { value: 8 }, { value: 12 }, { value: 16 }]}
+                onChangeValue={(v) => setAttr({ entityCount: v })}
               />
-            </label>
+            </div>
           </div>
 
-          <label className="block space-y-0.5">
+          <div className="block space-y-1">
             <div className="flex justify-between text-[10px]">
               <span className="text-slate-300">实体运动速度 (陨石/蠕虫/喷泉)</span>
               <span className="font-mono-tabular text-cyan-300">
                 {curAttrs.entitySpeed.toFixed(1)}×
               </span>
             </div>
-            <input
-              type="range"
+            <SmartRangeSlider
+              value={curAttrs.entitySpeed}
               min={0.3}
               max={4.0}
               step={0.1}
-              value={curAttrs.entitySpeed}
-              onChange={(e) => setAttr({ entitySpeed: Number(e.target.value) })}
-              className="w-full accent-cyan-400 cursor-pointer"
+              title="实体运动速度"
+              unit="×"
+              accentColor="#22d3ee"
+              presets={[{ value: 0.5 }, { value: 1.0 }, { value: 2.0 }, { value: 3.0 }, { value: 4.0 }]}
+              onChangeValue={(v) => setAttr({ entitySpeed: v })}
             />
-          </label>
+          </div>
 
           <div className="grid grid-cols-2 gap-2">
             <label className="block space-y-1">

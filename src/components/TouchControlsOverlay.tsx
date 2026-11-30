@@ -1,14 +1,18 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Compass, Hammer, Hand } from 'lucide-react';
+import { PlayerLocomotionMode, UiLayoutMode } from '../engine/locomotion';
 import { CameraMode } from '../engine/webgpuScene';
 
 interface TouchControlsOverlayProps {
   cameraMode: CameraMode;
+  locomotionMode: PlayerLocomotionMode;
+  uiLayoutMode?: UiLayoutMode;
   touchActionMode: 'sculpt' | 'look';
   dockOpen: boolean;
   onChangeTouchActionMode: (mode: 'sculpt' | 'look') => void;
   onJoystickMove: (x: number, y: number) => void;
   onVerticalChange: (up: boolean, down: boolean) => void;
+  onOrthoMove?: (x: number, y: number, z: number) => void;
   onJump: () => void;
 }
 
@@ -16,11 +20,14 @@ const JOYSTICK_RADIUS = 44;
 
 export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   cameraMode,
+  locomotionMode,
+  uiLayoutMode = 'workstation',
   touchActionMode,
   dockOpen,
   onChangeTouchActionMode,
   onJoystickMove,
   onVerticalChange,
+  onOrthoMove,
   onJump,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
@@ -31,6 +38,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   });
   const [upHeld, setUpHeld] = useState(false);
   const [downHeld, setDownHeld] = useState(false);
+  const [activeOrtho, setActiveOrtho] = useState<string | null>(null);
 
   const updateStickFromClient = useCallback(
     (clientX: number, clientY: number) => {
@@ -60,7 +68,26 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     onJoystickMove(0, 0);
   }, [onJoystickMove]);
 
-  const bottomOffset = dockOpen ? 'bottom-36 sm:bottom-28' : 'bottom-10';
+  const bottomOffset =
+    uiLayoutMode === 'spore'
+      ? 'bottom-56 sm:bottom-52'
+      : dockOpen
+        ? 'bottom-36 sm:bottom-28'
+        : 'bottom-10';
+
+  const isFreeFlight =
+    cameraMode === 'fps' ||
+    locomotionMode === 'vector_flight' ||
+    locomotionMode === 'xyz_ortho';
+
+  const triggerOrtho = (label: string, x: number, y: number, z: number) => {
+    setActiveOrtho(label);
+    onOrthoMove?.(x, y, z);
+  };
+  const clearOrtho = () => {
+    setActiveOrtho(null);
+    onOrthoMove?.(0, 0, 0);
+  };
 
   return (
     <div
@@ -112,7 +139,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
         />
       </div>
 
-      {/* Bottom-Right: Touch Action Mode & Jump / Altitude Buttons */}
+      {/* Bottom-Right: Touch Action Mode & Locomotion Flight / Jump Controls */}
       <div
         className={`pointer-events-auto fixed right-4 ${bottomOffset} flex flex-col items-end gap-2 transition-all`}
         style={{ touchAction: 'none' }}
@@ -149,115 +176,153 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
-          {cameraMode === 'fps' ? (
-            <>
+        {locomotionMode === 'xyz_ortho' && cameraMode !== 'fps' ? (
+          <div className="grid grid-cols-3 gap-1.5" data-testid="touch-xyz-ortho-pad">
+            {[
+              { id: '+X', x: 1, y: 0, z: 0, color: 'text-rose-200 border-rose-500/50' },
+              { id: '+Y', x: 0, y: 1, z: 0, color: 'text-emerald-200 border-emerald-500/50' },
+              { id: '+Z', x: 0, y: 0, z: 1, color: 'text-sky-200 border-sky-500/50' },
+              { id: '-X', x: -1, y: 0, z: 0, color: 'text-rose-200 border-rose-500/50' },
+              { id: '-Y', x: 0, y: -1, z: 0, color: 'text-emerald-200 border-emerald-500/50' },
+              { id: '-Z', x: 0, y: 0, z: -1, color: 'text-sky-200 border-sky-500/50' },
+            ].map((axis) => (
               <button
+                key={axis.id}
                 type="button"
                 tabIndex={-1}
-                data-testid="touch-descend-btn"
                 onPointerDown={(e) => {
                   e.stopPropagation();
-                  setDownHeld(true);
-                  onVerticalChange(upHeld, true);
+                  triggerOrtho(axis.id, axis.x, axis.y, axis.z);
                 }}
                 onPointerUp={(e) => {
                   e.stopPropagation();
-                  setDownHeld(false);
-                  onVerticalChange(upHeld, false);
+                  clearOrtho();
                 }}
+                onPointerCancel={clearOrtho}
                 onPointerLeave={() => {
-                  if (downHeld) {
+                  if (activeOrtho === axis.id) clearOrtho();
+                }}
+                className={`w-12 h-10 rounded-sm border font-mono-tabular text-xs font-semibold cursor-pointer ${
+                  activeOrtho === axis.id
+                    ? 'bg-amber-600/80 text-white border-amber-300'
+                    : `bg-[#090d18]/85 ${axis.color}`
+                }`}
+              >
+                {axis.id}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            {isFreeFlight ? (
+              <>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="touch-descend-btn"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setDownHeld(true);
+                    onVerticalChange(upHeld, true);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
                     setDownHeld(false);
                     onVerticalChange(upHeld, false);
-                  }
-                }}
-                className={`w-14 h-12 rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
-                  downHeld
-                    ? 'border-sky-400 bg-sky-900/70 text-white'
-                    : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
-                }`}
-              >
-                <ArrowDown className="w-4 h-4" />
-                <span>下降</span>
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="touch-ascend-btn"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  setUpHeld(true);
-                  onVerticalChange(true, downHeld);
-                }}
-                onPointerUp={(e) => {
-                  e.stopPropagation();
-                  setUpHeld(false);
-                  onVerticalChange(false, downHeld);
-                }}
-                onPointerLeave={() => {
-                  if (upHeld) {
+                  }}
+                  onPointerLeave={() => {
+                    if (downHeld) {
+                      setDownHeld(false);
+                      onVerticalChange(upHeld, false);
+                    }
+                  }}
+                  className={`w-14 h-12 rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
+                    downHeld
+                      ? 'border-sky-400 bg-sky-900/70 text-white'
+                      : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
+                  }`}
+                >
+                  <ArrowDown className="w-4 h-4" />
+                  <span>{locomotionMode === 'vector_flight' ? '俯冲' : '下降'}</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="touch-ascend-btn"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setUpHeld(true);
+                    onVerticalChange(true, downHeld);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
                     setUpHeld(false);
                     onVerticalChange(false, downHeld);
-                  }
-                }}
-                className={`w-14 h-12 rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
-                  upHeld
-                    ? 'border-emerald-400 bg-emerald-900/70 text-white'
-                    : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
-                }`}
-              >
-                <ArrowUp className="w-4 h-4" />
-                <span>上升</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="touch-jetpack-btn"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  setUpHeld(true);
-                  onVerticalChange(true, false);
-                }}
-                onPointerUp={(e) => {
-                  e.stopPropagation();
-                  setUpHeld(false);
-                  onVerticalChange(false, false);
-                }}
-                onPointerLeave={() => {
-                  if (upHeld) {
+                  }}
+                  onPointerLeave={() => {
+                    if (upHeld) {
+                      setUpHeld(false);
+                      onVerticalChange(false, downHeld);
+                    }
+                  }}
+                  className={`w-14 h-12 rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
+                    upHeld
+                      ? 'border-emerald-400 bg-emerald-900/70 text-white'
+                      : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
+                  }`}
+                >
+                  <ArrowUp className="w-4 h-4" />
+                  <span>{locomotionMode === 'vector_flight' ? '矢量升' : '上升'}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="touch-jetpack-btn"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setUpHeld(true);
+                    onVerticalChange(true, false);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
                     setUpHeld(false);
                     onVerticalChange(false, false);
-                  }
-                }}
-                className={`w-14 h-12 rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
-                  upHeld
-                    ? 'border-amber-400 bg-amber-900/70 text-white'
-                    : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
-                }`}
-              >
-                <ArrowUp className="w-4 h-4" />
-                <span>喷气</span>
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="touch-jump-btn"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onJump();
-                }}
-                className="w-14 h-12 rounded-sm border border-sky-500/70 bg-sky-950/80 active:bg-sky-800/80 text-sky-100 flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer"
-              >
-                <Hand className="w-4 h-4" />
-                <span>跳跃</span>
-              </button>
-            </>
-          )}
-        </div>
+                  }}
+                  onPointerLeave={() => {
+                    if (upHeld) {
+                      setUpHeld(false);
+                      onVerticalChange(false, false);
+                    }
+                  }}
+                  className={`w-14 h-12 rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
+                    upHeld
+                      ? 'border-amber-400 bg-amber-900/70 text-white'
+                      : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
+                  }`}
+                >
+                  <ArrowUp className="w-4 h-4" />
+                  <span>喷气</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="touch-jump-btn"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onJump();
+                  }}
+                  className="w-14 h-12 rounded-sm border border-sky-500/70 bg-sky-950/80 active:bg-sky-800/80 text-sky-100 flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer"
+                >
+                  <Hand className="w-4 h-4" />
+                  <span>跳跃</span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

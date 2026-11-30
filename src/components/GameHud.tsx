@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   Aperture,
+  Axis3d,
   Box,
   Camera,
   ChevronDown,
@@ -12,8 +13,10 @@ import {
   Crosshair,
   ExternalLink,
   FlaskConical,
+  Footprints,
   Globe2,
   Hand,
+  LayoutGrid,
   Magnet,
   Map as MapIcon,
   Navigation,
@@ -29,9 +32,16 @@ import {
   Undo2,
   Volume2,
   VolumeX,
+  Wind,
   X,
 } from 'lucide-react';
 import { COORD_SYSTEM_SPECS, CoordSystemId } from '../engine/coordinates';
+import {
+  formatSpeedMetric,
+  LOCOMOTION_MODES,
+  PlayerLocomotionMode,
+  UiLayoutMode,
+} from '../engine/locomotion';
 import { TerrainOverlayMode } from '../engine/voxelPlanet';
 import { PlanetToolDef } from '../engine/toolRegistry';
 import {
@@ -48,6 +58,7 @@ import {
 import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { ToolIcon } from './ToolIcon';
 import { NumericCadInput } from './NumericCadInput';
+import { SmartRangeSlider } from './SmartRangeSlider';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -130,12 +141,14 @@ export interface TopCommandBarProps {
   atmosPanelOpen: boolean;
   metabolismOpen: boolean;
   touchEnabled: boolean;
+  uiLayoutMode: UiLayoutMode;
   newTabUrl: string;
   onToggleSystem: () => void;
   onToggleDirector: () => void;
   onQuickScreenshot: () => void;
   onPrepareNewTab: () => void;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
+  onChangeUiLayoutMode: (mode: UiLayoutMode) => void;
   onOpenSeedModal: () => void;
   onToggleMaps: () => void;
   onToggleSurvey: () => void;
@@ -160,12 +173,14 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   atmosPanelOpen,
   metabolismOpen,
   touchEnabled,
+  uiLayoutMode,
   newTabUrl,
   onToggleSystem,
   onToggleDirector,
   onQuickScreenshot,
   onPrepareNewTab,
   onUpdateConfig,
+  onChangeUiLayoutMode,
   onOpenSeedModal,
   onToggleMaps,
   onToggleSurvey,
@@ -442,6 +457,25 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="hud-ui-layout-toggle-btn"
+          title="切换界面主题：工程工作台 ↔ Spore 探索HUD (F4)"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onChangeUiLayoutMode(uiLayoutMode === 'spore' ? 'workstation' : 'spore');
+          }}
+          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+            uiLayoutMode === 'spore'
+              ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-cyan-200 hover:border-cyan-400/80'
+          }`}
+        >
+          <LayoutGrid className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <span>{uiLayoutMode === 'spore' ? '工作台 [F4]' : 'Spore 视图 [F4]'}</span>
+        </button>
 
         <div className="flex items-center">
           <button
@@ -846,6 +880,8 @@ export interface ViewportContextStripProps {
   debugOpen: boolean;
   directorPreviewing: boolean;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
+  onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
+  onVirtualOrthoChange: (x: number, y: number, z: number) => void;
   onToggleDebug: () => void;
   onReselectLanding: () => void;
   onFocusCamera: () => void;
@@ -859,6 +895,8 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
   debugOpen,
   directorPreviewing,
   onUpdateConfig,
+  onChangeLocomotionMode,
+  onVirtualOrthoChange,
   onToggleDebug,
   onReselectLanding,
   onFocusCamera,
@@ -953,6 +991,76 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
             >
               三维经纬网
             </button>
+
+            {/* Locomotion Mode Selector (Walk+Jetpack / Vector Flight / XYZ Ortho) */}
+            <div
+              data-testid="hud-locomotion-switcher"
+              className="flex items-center gap-0.5 border-l border-slate-800 pl-2"
+            >
+              {LOCOMOTION_MODES.map((m) => {
+                const active = (config.locomotionMode ?? 'walk_jetpack') === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    tabIndex={-1}
+                    data-testid={`hud-loco-${m.id}`}
+                    aria-pressed={active}
+                    title={`${m.label} [${m.keyHint}] · ${m.controlsHint}`}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onChangeLocomotionMode(m.id);
+                    }}
+                    className={`h-5 px-1.5 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      active
+                        ? 'border-cyan-400 bg-cyan-950/80 text-white'
+                        : 'border-slate-800 bg-slate-900/75 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {m.id === 'walk_jetpack' ? (
+                      <Footprints className="w-2.5 h-2.5 shrink-0" />
+                    ) : m.id === 'vector_flight' ? (
+                      <Wind className="w-2.5 h-2.5 shrink-0" />
+                    ) : (
+                      <Axis3d className="w-2.5 h-2.5 shrink-0" />
+                    )}
+                    <span>{m.shortLabel}</span>
+                  </button>
+                );
+              })}
+              <span className="ml-1 text-[10px] text-emerald-300 font-mono-tabular whitespace-nowrap">
+                {formatSpeedMetric(telemetry.playerSpeedMs)}
+              </span>
+              {(config.locomotionMode ?? 'walk_jetpack') === 'xyz_ortho' && (
+                <div className="hidden xl:flex items-center gap-0.5 pl-1">
+                  {(
+                    [
+                      { label: '-X', v: [-1, 0, 0] },
+                      { label: '+X', v: [1, 0, 0] },
+                      { label: '-Y', v: [0, -1, 0] },
+                      { label: '+Y', v: [0, 1, 0] },
+                      { label: '-Z', v: [0, 0, -1] },
+                      { label: '+Z', v: [0, 0, 1] },
+                    ] as const
+                  ).map((ax) => (
+                    <button
+                      key={ax.label}
+                      type="button"
+                      tabIndex={-1}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onVirtualOrthoChange(ax.v[0], ax.v[1], ax.v[2]);
+                      }}
+                      onPointerUp={() => onVirtualOrthoChange(0, 0, 0)}
+                      onPointerLeave={() => onVirtualOrthoChange(0, 0, 0)}
+                      className="h-5 px-1 rounded-xs border border-amber-500/45 bg-amber-950/35 text-[9px] text-amber-200 hover:bg-amber-900/60 cursor-pointer"
+                    >
+                      {ax.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1061,25 +1169,31 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 <span className="text-indigo-300 font-medium whitespace-nowrap">
                   透视视角
                 </span>
-                <label className="flex items-center gap-1.5 text-[10px] text-slate-300 whitespace-nowrap">
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-300 whitespace-nowrap">
                   <span>FOV</span>
-                  <input
-                    type="range"
+                  <SmartRangeSlider
+                    value={config.perspectiveFov}
                     min={18}
                     max={115}
                     step={1}
-                    value={config.perspectiveFov}
-                    onChange={(e) =>
-                      onUpdateConfig({
-                        perspectiveFov: Number(e.target.value),
-                      })
-                    }
-                    className="w-20 accent-indigo-400 cursor-pointer"
+                    integer
+                    title="透视视场角 FOV"
+                    unit="°"
+                    accentColor="#818cf8"
+                    className="w-24"
+                    presets={[
+                      { label: '24°长焦', value: 24 },
+                      { label: '35°电影', value: 35 },
+                      { label: '52°默认', value: 52 },
+                      { label: '75°广角', value: 75 },
+                      { label: '105°超广', value: 105 },
+                    ]}
+                    onChangeValue={(v) => onUpdateConfig({ perspectiveFov: v })}
                   />
                   <span className="font-mono-tabular text-indigo-200 w-7 text-right">
                     {Math.round(config.perspectiveFov)}°
                   </span>
-                </label>
+                </div>
                 <button
                   type="button"
                   tabIndex={-1}
@@ -1356,6 +1470,13 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                     Number((telemetry.nativeVoxelSize * 1.5).toPrecision(2)),
                   )}
                   sliderMax={Math.max(10, Number((telemetry.planetRadius * 0.6).toFixed(1)))}
+                  presets={[
+                    { value: 0.5 },
+                    { value: 1.0 },
+                    { value: 1.9 },
+                    { value: 3.5 },
+                    { value: 6.0 },
+                  ]}
                   className="w-24"
                   onChangeValue={(v) => onUpdateConfig({ brushRadius: v })}
                 />
@@ -1371,6 +1492,13 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   sliderMin={0.1}
                   sliderMax={6}
                   sliderStep={0.05}
+                  presets={[
+                    { value: 0.5 },
+                    { value: 1.0 },
+                    { value: 1.85 },
+                    { value: 3.0 },
+                    { value: 5.0 },
+                  ]}
                   className="w-20"
                   onChangeValue={(v) => onUpdateConfig({ brushStrength: v })}
                 />
@@ -1386,6 +1514,13 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   sliderMin={0}
                   sliderMax={4}
                   sliderStep={0.05}
+                  presets={[
+                    { label: '0g失重', value: 0 },
+                    { label: '0.16g月', value: 0.16 },
+                    { label: '0.38g火', value: 0.38 },
+                    { label: '1.0g地', value: 1.0 },
+                    { label: '2.5g超重', value: 2.5 },
+                  ]}
                   className="w-20"
                   onChangeValue={(v) => onUpdateConfig({ gravityScale: v })}
                 />
@@ -1401,6 +1536,14 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   sliderMin={-90}
                   sliderMax={90}
                   sliderStep={1}
+                  integer
+                  presets={[
+                    { label: '-90°极夜', value: -90 },
+                    { label: '0°晨昏', value: 0 },
+                    { label: '28°斜照', value: 28 },
+                    { label: '45°', value: 45 },
+                    { label: '90°直射', value: 90 },
+                  ]}
                   className="w-20"
                   onChangeValue={(v) =>
                     onUpdateConfig({ sunElevationDeg: v })
@@ -1420,6 +1563,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   sliderScale="log"
                   sliderMin={1e-7}
                   sliderMax={1e6}
+                  presets={QUICK_SCALE_CHIPS.map((c) => ({ label: c.label, value: c.value }))}
                   className="w-24"
                   onChangeValue={(v) => onUpdateConfig({ playerScale: v })}
                 />

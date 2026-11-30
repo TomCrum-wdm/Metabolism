@@ -6,6 +6,7 @@ import {
   SandboxTelemetry,
 } from '../engine/webgpuScene';
 import { NumericCadInput } from './NumericCadInput';
+import { SmartRangeSlider } from './SmartRangeSlider';
 import { MaterialDonutChart } from './MaterialDonutChart';
 import { PerformanceMonitorSection } from './PerformanceMonitorSection';
 import {
@@ -312,25 +313,25 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
 
                   {/* Sub-Voxel Protrusion Relief Strength */}
                   {rq.pbrEnhanced && (
-                    <label className="block space-y-0.5 pt-1 border-t border-slate-800/80 text-[10px]">
+                    <div className="block space-y-1 pt-1 border-t border-slate-800/80 text-[10px]">
                       <div className="flex justify-between text-slate-300">
                         <span>子体素 3D 突起深度 (POM + 自阴影)</span>
                         <span className="font-mono-tabular text-emerald-300">
                           {(rq.pbrReliefDepth ?? 1.15).toFixed(2)}×
                         </span>
                       </div>
-                      <input
-                        type="range"
+                      <SmartRangeSlider
+                        value={rq.pbrReliefDepth ?? 1.15}
                         min={0.2}
                         max={2.0}
                         step={0.05}
-                        value={rq.pbrReliefDepth ?? 1.15}
-                        onChange={(e) =>
-                          patchQuality({ pbrReliefDepth: Number(e.target.value) })
-                        }
-                        className="w-full accent-emerald-400 cursor-pointer"
+                        title="子体素 3D 突起深度"
+                        unit="×"
+                        accentColor="#34d399"
+                        presets={[{ value: 0.4 }, { value: 1.0 }, { value: 1.15 }, { value: 1.6 }, { value: 2.0 }]}
+                        onChangeValue={(v) => patchQuality({ pbrReliefDepth: v })}
                       />
-                    </label>
+                    </div>
                   )}
                 </div>
               );

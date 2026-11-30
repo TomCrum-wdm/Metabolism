@@ -19,6 +19,7 @@ import {
   atomicAdd,
   atomicMax,
   atomicStore,
+  attribute,
   clamp as tslClamp,
   color,
   dot,
@@ -40,6 +41,7 @@ import {
   storage,
   uint,
   uniform,
+  varying,
   vec3,
   vec4,
 } from 'three/tsl';
@@ -149,13 +151,13 @@ export class GpuMultiphaseFluidSolver {
   public readonly gridStep: number;
   public readonly baseRadius: number;
 
-  // Particle StorageBuffers (SoA vec4s)
+  // Particle StorageInstancedBuffers (SoA vec4s for compute + vertex stepMode='instance')
   // state = 0 (inactive), 1 (Water), 2 (Magma), 3 (Steam)
-  public readonly posPhaseAttr: THREE.StorageBufferAttribute;
+  public readonly posPhaseAttr: THREE.StorageInstancedBufferAttribute;
   // vec4(vx, vy, vz, tempK)
-  public readonly velTempAttr: THREE.StorageBufferAttribute;
+  public readonly velTempAttr: THREE.StorageInstancedBufferAttribute;
   // vec4(pressAtm, viscosity, ageSec, erosionWork)
-  public readonly thermoAttr: THREE.StorageBufferAttribute;
+  public readonly thermoAttr: THREE.StorageInstancedBufferAttribute;
 
   // Read-only particle nodes for shader + compute passes
   public readonly posPhaseReadNode;
@@ -240,9 +242,9 @@ export class GpuMultiphaseFluidSolver {
     this.uPlanetRadius.value = planet.baseRadius;
     this.uParticleSize.value = Math.max(0.01, 0.12 * (planet.baseRadius / 13.0));
 
-    this.posPhaseAttr = new THREE.StorageBufferAttribute(new Float32Array(maxParticles * 4), 4);
-    this.velTempAttr = new THREE.StorageBufferAttribute(new Float32Array(maxParticles * 4), 4);
-    this.thermoAttr = new THREE.StorageBufferAttribute(new Float32Array(maxParticles * 4), 4);
+    this.posPhaseAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxParticles * 4), 4);
+    this.velTempAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxParticles * 4), 4);
+    this.thermoAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxParticles * 4), 4);
 
     const N = this.gridTotal;
     this.gridMassAttr = new THREE.StorageBufferAttribute(new Int32Array(N), 1);
@@ -734,12 +736,24 @@ export class GpuMultiphaseFluidSolver {
     }
 
     // Zero-Readback GPU Instanced Multiphase Fluid Renderer
+    // Bind particle buffers as StorageInstancedBufferAttributes and pass to fragment via varyings
     const sphereGeo = new THREE.IcosahedronGeometry(1.0, 1);
+    sphereGeo.setAttribute('aFluidPosPhase', this.posPhaseAttr);
+    sphereGeo.setAttribute('aFluidVelTemp', this.velTempAttr);
+    sphereGeo.setAttribute('aFluidThermo', this.thermoAttr);
+
+    const posPhaseAttrNode = attribute('aFluidPosPhase', 'vec4');
+    const velTempAttrNode = attribute('aFluidVelTemp', 'vec4');
+    const thermoAttrNode = attribute('aFluidThermo', 'vec4');
+    const vPosPhase = varying(posPhaseAttrNode, 'vGpuFluidPosPhase');
+    const vVelTemp = varying(velTempAttrNode, 'vGpuFluidVelTemp');
+    const vThermo = varying(thermoAttrNode, 'vGpuFluidThermo');
+
     const mat = new THREE.MeshPhysicalNodeMaterial();
     mat.transparent = true;
 
     mat.positionNode = Fn(() => {
-      const posSt = this.posPhaseReadNode.element(instanceIndex);
+      const posSt = posPhaseAttrNode;
       const state = posSt.w;
       const inCutaway = this.uCutawayActive.greaterThan(0.5)
         .and(posSt.x.greaterThan(0.0))
@@ -751,13 +765,13 @@ export class GpuMultiphaseFluidSolver {
       const isSteam = state.greaterThanEqual(2.5);
       const phaseScale = select(isMagma, float(1.18), select(isSteam, float(1.38), float(0.92)));
       const rad = select(active, this.uParticleSize.mul(phaseScale), float(0.0));
-      return positionLocal.mul(rad).add(posSt.xyz);
+      return attribute('position', 'vec3').mul(rad).add(posSt.xyz);
     })();
 
     mat.colorNode = Fn(() => {
-      const posSt = this.posPhaseReadNode.element(instanceIndex);
-      const vt = this.velTempReadNode.element(instanceIndex);
-      const th = this.thermoReadNode.element(instanceIndex);
+      const posSt = vPosPhase;
+      const vt = vVelTemp;
+      const th = vThermo;
       const state = posSt.w;
       const tempK = vt.w;
       const pressAtm = th.x;
@@ -782,8 +796,8 @@ export class GpuMultiphaseFluidSolver {
     })();
 
     mat.emissiveNode = Fn(() => {
-      const posSt = this.posPhaseReadNode.element(instanceIndex);
-      const vt = this.velTempReadNode.element(instanceIndex);
+      const posSt = vPosPhase;
+      const vt = vVelTemp;
       const state = posSt.w;
       const tempK = vt.w;
       const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
@@ -797,14 +811,14 @@ export class GpuMultiphaseFluidSolver {
     })();
 
     mat.roughnessNode = Fn(() => {
-      const state = this.posPhaseReadNode.element(instanceIndex).w;
+      const state = vPosPhase.w;
       const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
       const isSteam = state.greaterThanEqual(2.5);
       return select(isMagma, float(0.45), select(isSteam, float(0.92), float(0.08)));
     })();
 
     mat.opacityNode = Fn(() => {
-      const state = this.posPhaseReadNode.element(instanceIndex).w;
+      const state = vPosPhase.w;
       const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
       const isSteam = state.greaterThanEqual(2.5);
       return select(state.lessThan(0.5), float(0.0), select(isMagma, float(0.98), select(isSteam, float(0.38), float(0.84))));
@@ -812,6 +826,15 @@ export class GpuMultiphaseFluidSolver {
 
     this.particleMaterial = mat;
     this.particleMesh = new THREE.InstancedMesh(sphereGeo, mat, maxParticles);
+    const pmArr = this.particleMesh.instanceMatrix.array as Float32Array;
+    for (let i = 0; i < maxParticles; i++) {
+      const b = i * 16;
+      pmArr[b] = 1;
+      pmArr[b + 5] = 1;
+      pmArr[b + 10] = 1;
+      pmArr[b + 15] = 1;
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
     this.particleMesh.frustumCulled = false;
     this.particleMesh.castShadow = false;
     this.particleMesh.receiveShadow = true;

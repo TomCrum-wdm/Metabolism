@@ -92,6 +92,13 @@ import {
 import { SurveyPanel, SurveyPanelTab } from './components/SurveyPanel';
 import { MetabolismPanel, MetabolismPanelTab } from './components/MetabolismPanel';
 import { VoxelFieldLegend } from './components/VoxelFieldLegend';
+import {
+  getLocomotionMeta,
+  NEXT_LOCOMOTION_MODE,
+  PlayerLocomotionMode,
+  UiLayoutMode,
+} from './engine/locomotion';
+import { SporeHudOverlay } from './components/SporeHudOverlay';
 
 const NEXT_CAMERA: Record<CameraMode, CameraMode> = {
   explorer: 'firstPerson',
@@ -152,6 +159,7 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     sunAzimuthDeg: prefs.sunAzimuthDeg ?? 28,
     showGravityVectors: prefs.showGravityVectors ?? false,
     cameraMode: 'explorer',
+    locomotionMode: prefs.locomotionMode ?? 'walk_jetpack',
     perspectiveFov: prefs.perspectiveFov ?? 55,
     playerScale: clampPlayerScale(prefs.playerScale ?? DEFAULT_PLAYER_SCALE),
     muted: prefs.muted ?? false,
@@ -260,6 +268,12 @@ const INITIAL_TELEMETRY: SandboxTelemetry = {
   historyCapacity: 64,
   undoLabel: null,
   redoLabel: null,
+  locomotionMode: 'walk_jetpack',
+  playerVelocity: [0, 0, 0],
+  playerSpeedMs: 0,
+  playerHeadingDeg: 0,
+  playerPitchDeg: 0,
+  jetpackActive: false,
 };
 
 export default function App() {
@@ -307,6 +321,9 @@ export default function App() {
   );
   const [workspaceDensity, setWorkspaceDensity] = useState<'compact' | 'standard'>(
     () => loadStoredPrefs().workspaceDensity ?? 'standard',
+  );
+  const [uiLayoutMode, setUiLayoutMode] = useState<UiLayoutMode>(
+    () => loadStoredPrefs().uiLayoutMode ?? 'workstation',
   );
   const [touchEnabled, setTouchEnabled] = useState<boolean>(
     detectInitialTouchEnabled,
@@ -572,6 +589,8 @@ export default function App() {
       leftDockOpen,
       bottomDockOpen: dockOpen,
       workspaceDensity,
+      uiLayoutMode,
+      locomotionMode: config.locomotionMode,
     });
   }, [
     autoSaveEnabled,
@@ -579,6 +598,7 @@ export default function App() {
     leftDockOpen,
     dockOpen,
     workspaceDensity,
+    uiLayoutMode,
     config.gravityScale,
     config.sunElevationDeg,
     config.sunAzimuthDeg,
@@ -596,6 +616,7 @@ export default function App() {
     config.showCoordGrid,
     config.showGravityVectors,
     config.muted,
+    config.locomotionMode,
   ]);
 
   // Sync 3D surveying pins/transect/borehole/clinometer overlays to engine
@@ -756,9 +777,35 @@ export default function App() {
     setLeftDockOpen(true);
     setDockOpen(true);
     setWorkspaceDensity('standard');
+    setUiLayoutMode('workstation');
     setShotToast('已恢复全局默认系统设置');
     window.setTimeout(() => setShotToast(null), 2200);
   }, []);
+
+  const handleChangeUiLayoutMode = useCallback((mode: UiLayoutMode) => {
+    setUiLayoutMode(mode);
+    setShotToast(mode === 'spore' ? '已切换至 Spore 探索 HUD 界面 [F4]' : '已切换至精密工程工作台 [F4]');
+    window.setTimeout(() => setShotToast(null), 1900);
+  }, []);
+
+  const handleChangeLocomotionMode = useCallback(
+    (mode: PlayerLocomotionMode) => {
+      const curCam = configRef.current.cameraMode;
+      const shouldSwitchToExplorer =
+        curCam === 'orbit' ||
+        curCam === 'detail' ||
+        curCam === 'landing' ||
+        curCam === 'perspective';
+      handleUpdateConfig({
+        locomotionMode: mode,
+        ...(shouldSwitchToExplorer ? { cameraMode: 'explorer' as CameraMode } : {}),
+      });
+      const meta = getLocomotionMeta(mode);
+      setShotToast(`运动模式：${meta.label} (${meta.controlsHint})`);
+      window.setTimeout(() => setShotToast(null), 2400);
+    },
+    [handleUpdateConfig],
+  );
 
   const handleToggleTouch = useCallback(() => {
     setTouchEnabled((prev) => !prev);
@@ -1121,6 +1168,17 @@ export default function App() {
         });
       } else if (e.code === 'KeyM') {
         handleUpdateConfig({ muted: !configRef.current.muted });
+      } else if (e.code === 'KeyH' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleChangeLocomotionMode(NEXT_LOCOMOTION_MODE[configRef.current.locomotionMode]);
+      } else if (e.code === 'F4') {
+        e.preventDefault();
+        setUiLayoutMode((prev) => {
+          const next: UiLayoutMode = prev === 'spore' ? 'workstation' : 'spore';
+          setShotToast(next === 'spore' ? '已切换至 Spore 探索 HUD [F4]' : '已切换至工程工作台 [F4]');
+          window.setTimeout(() => setShotToast(null), 1900);
+          return next;
+        });
       }
     };
 
@@ -1129,6 +1187,7 @@ export default function App() {
   }, [
     directorOpen,
     directorPreviewing,
+    handleChangeLocomotionMode,
     handleQuickScreenshot,
     handleRedo,
     handleSelectToolById,
@@ -1227,7 +1286,10 @@ export default function App() {
           leftDockOpen={leftDockOpen}
           bottomDockOpen={dockOpen}
           workspaceDensity={workspaceDensity}
+          uiLayoutMode={uiLayoutMode}
           onUpdateConfig={handleUpdateConfig}
+          onChangeLocomotionMode={handleChangeLocomotionMode}
+          onChangeUiLayoutMode={handleChangeUiLayoutMode}
           onToggleAutoSave={setAutoSaveEnabled}
           onToggleTouch={handleToggleTouch}
           onToggleLeftDock={() => setLeftDockOpen((v) => !v)}
@@ -1494,7 +1556,9 @@ export default function App() {
       />
     ) : null;
 
-  const showWorkstationChrome = phase === 'playing' && !directorOpen;
+  const showHud = phase === 'playing' && !directorOpen;
+  const showWorkstationChrome = showHud && uiLayoutMode === 'workstation';
+  const showSporeHud = showHud && uiLayoutMode === 'spore';
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#050810] flex flex-col">
@@ -1511,12 +1575,14 @@ export default function App() {
           atmosPanelOpen={atmosPanelOpen}
           metabolismOpen={metabolismOpen}
           touchEnabled={touchEnabled}
+          uiLayoutMode={uiLayoutMode}
           newTabUrl={newTabUrl}
           onToggleSystem={() => selectRightTab('system')}
           onToggleDirector={() => setDirectorOpen((v) => !v)}
           onQuickScreenshot={() => void handleQuickScreenshot()}
           onPrepareNewTab={handlePrepareNewTab}
           onUpdateConfig={handleUpdateConfig}
+          onChangeUiLayoutMode={handleChangeUiLayoutMode}
           onOpenSeedModal={() => setSeedModalOpen(true)}
           onToggleMaps={() => setMapsOpen((v) => !v)}
           onToggleSurvey={() => selectRightTab('survey')}
@@ -1530,7 +1596,7 @@ export default function App() {
         />
       )}
 
-      {/* Main Docked Middle Workstation Area (Zero Canvas Overlap) */}
+      {/* Main Docked Middle Workstation Area (Canvas stays continuously mounted) */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">
         {showWorkstationChrome && leftDockOpen && (
           <LeftToolPalette
@@ -1557,6 +1623,10 @@ export default function App() {
               debugOpen={debugOpen}
               directorPreviewing={directorPreviewing}
               onUpdateConfig={handleUpdateConfig}
+              onChangeLocomotionMode={handleChangeLocomotionMode}
+              onVirtualOrthoChange={(x, y, z) =>
+                engineRef.current?.setVirtualOrtho(x, y, z)
+              }
               onToggleDebug={handleToggleDebug}
               onReselectLanding={() => engineRef.current?.reselectLandingSite()}
               onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
@@ -1587,7 +1657,7 @@ export default function App() {
               }
             />
 
-            {showWorkstationChrome && (
+            {showHud && (
               <div
                 className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
@@ -1627,6 +1697,39 @@ export default function App() {
         />
       )}
 
+      {showSporeHud && (
+        <SporeHudOverlay
+          engine={engineRef.current}
+          telemetry={telemetry}
+          config={config}
+          tools={allTools}
+          activeTool={activeTool}
+          benchmarks={benchmarks}
+          rightTab={rightTab}
+          touchEnabled={touchEnabled}
+          onSelectRightTab={selectRightTab}
+          onSelectTool={handleSelectTool}
+          onUpdateConfig={handleUpdateConfig}
+          onChangeLocomotionMode={handleChangeLocomotionMode}
+          onChangeUiLayoutMode={handleChangeUiLayoutMode}
+          onToggleMaps={() => setMapsOpen((v) => !v)}
+          onToggleDirector={() => setDirectorOpen((v) => !v)}
+          onQuickScreenshot={() => void handleQuickScreenshot()}
+          onOpenSeedModal={() => setSeedModalOpen(true)}
+          onToggleTouch={handleToggleTouch}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onClearWater={handleClearWater}
+          onResetPlanet={handleResetPlanet}
+          onPause={() => setPhase('paused')}
+          onVirtualOrthoChange={(x, y, z) =>
+            engineRef.current?.setVirtualOrtho(x, y, z)
+          }
+          legendNode={legendElement}
+          inspectorContent={renderActiveInspectorContent()}
+        />
+      )}
+
       {initError && (
         <div className="fixed inset-0 z-40 flex items-center justify-center p-6 bg-[#050810]/95">
           <div className="max-w-md rounded-sm border border-rose-500/40 bg-slate-900 p-6 text-center">
@@ -1653,6 +1756,8 @@ export default function App() {
       {phase === 'playing' && touchEnabled && (
         <TouchControlsOverlay
           cameraMode={config.cameraMode}
+          locomotionMode={config.locomotionMode}
+          uiLayoutMode={uiLayoutMode}
           touchActionMode={touchActionMode}
           dockOpen={dockOpen}
           onChangeTouchActionMode={setTouchActionMode}
@@ -1662,6 +1767,7 @@ export default function App() {
           onVerticalChange={(up, down) =>
             engineRef.current?.setVirtualVertical(up, down)
           }
+          onOrthoMove={(x, y, z) => engineRef.current?.setVirtualOrtho(x, y, z)}
           onJump={() => engineRef.current?.triggerVirtualJump()}
         />
       )}

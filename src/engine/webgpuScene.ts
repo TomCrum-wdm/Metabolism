@@ -131,6 +131,12 @@ import {
   transportCameraForwardOnSphere,
 } from './cameraMath';
 import {
+  computeFlightTelemetryAttitude,
+  computeVectorFlightVelocityStep,
+  computeXyzOrthoFlightStep,
+  PlayerLocomotionMode,
+} from './locomotion';
+import {
   computePlanFrameCount,
   computeProjectFrameRange,
   DirectorKeyframe,
@@ -255,6 +261,7 @@ export type CameraMode =
 export type LandingCameraStage = 'selecting' | 'descending' | 'landed';
 export type GamePhase = 'title' | 'playing' | 'paused';
 export type LodMode = 'auto' | ChunkLodLevel;
+export type { PlayerLocomotionMode };
 
 export interface DirectorWorldSnapshot {
   planet: VoxelPlanetSnapshot;
@@ -344,6 +351,12 @@ export interface SandboxTelemetry {
   historyCapacity: number;
   undoLabel: string | null;
   redoLabel: string | null;
+  locomotionMode: PlayerLocomotionMode;
+  playerVelocity: [number, number, number];
+  playerSpeedMs: number;
+  playerHeadingDeg: number;
+  playerPitchDeg: number;
+  jetpackActive: boolean;
 }
 
 export interface SandboxConfig {
@@ -357,6 +370,7 @@ export interface SandboxConfig {
   sunAzimuthDeg: number;
   showGravityVectors: boolean;
   cameraMode: CameraMode;
+  locomotionMode: PlayerLocomotionMode;
   perspectiveFov: number;
   playerScale: number;
   muted: boolean;
@@ -617,6 +631,26 @@ export class PlanetarySandboxEngine {
   private gpuVoxelPipeline: GpuVoxelPipeline | null = null;
   private gpuMultiphaseFluid: GpuMultiphaseFluidSolver | null = null;
   private gpuVoxelExtractCooldown = 0;
+  private gpuVoxelFaulted = false;
+  private monitoredWebGpuDevice: GPUDevice | null = null;
+  private handleWebGpuUncapturedError = (ev: GPUUncapturedErrorEvent): void => {
+    const msg = ev?.error?.message ?? '';
+    if (
+      this.gpuVoxelPipeline &&
+      this.gpuVoxelPipeline.gpuHealthy &&
+      this.isGpuVoxelInstancingActive() &&
+      /GpuVoxel|vGpuVoxel|aInstPosScale|aInstMeta|storage|StorageBuffer|pipeline|fragment|vertex|wgsl|validation/i.test(
+        msg,
+      )
+    ) {
+      this.gpuVoxelFaulted = true;
+      this.gpuVoxelPipeline.gpuHealthy = false;
+      this.syncGpuVoxelMeshVisibility();
+      if (this.hasWorld && this.config.terrainRenderMode === 'blocky') {
+        this.rebuildAllChunks();
+      }
+    }
+  };
 
   // Gravity vector visualizer
   private gravityFieldGroup!: THREE.Group;
@@ -635,8 +669,12 @@ export class PlanetarySandboxEngine {
   private playerFwd = new THREE.Vector3(0, 0, -1);
   private playerRight = new THREE.Vector3(1, 0, 0);
   private playerGrounded = false;
+  private jetpackActive = false;
   private walkPhase = 0;
   private squashY = 1.0;
+  private virtualOrthoX = 0;
+  private virtualOrthoY = 0;
+  private virtualOrthoZ = 0;
 
   // Camera states (Explorer / First-Person / Orbit / Detail / FPS / Landing / Perspective)
   private explorerCamFwd = new THREE.Vector3(0, 0, -1);
@@ -916,6 +954,7 @@ export class PlanetarySandboxEngine {
     sunAzimuthDeg: 28,
     showGravityVectors: false,
     cameraMode: 'explorer',
+    locomotionMode: 'walk_jetpack',
     perspectiveFov: 55,
     playerScale: DEFAULT_PLAYER_SCALE,
     muted: false,
@@ -6413,6 +6452,9 @@ export class PlanetarySandboxEngine {
       this.virtualMoveY = 0;
       this.virtualUp = false;
       this.virtualDown = false;
+      this.virtualOrthoX = 0;
+      this.virtualOrthoY = 0;
+      this.virtualOrthoZ = 0;
       this.activeTouches.clear();
       this.prevPinchDist = 0;
     }
@@ -6432,10 +6474,18 @@ export class PlanetarySandboxEngine {
     this.virtualDown = down;
   }
 
+  public setVirtualOrtho(x: number, y: number, z: number): void {
+    this.virtualOrthoX = clamp(x, -1, 1);
+    this.virtualOrthoY = clamp(y, -1, 1);
+    this.virtualOrthoZ = clamp(z, -1, 1);
+  }
+
   public triggerVirtualJump(): void {
     if (this.phase !== 'playing') return;
     if (this.config.cameraMode === 'explorer' || this.config.cameraMode === 'firstPerson') {
-      this.jumpQueued = true;
+      if (this.config.locomotionMode === 'walk_jetpack') {
+        this.jumpQueued = true;
+      }
     } else if (this.config.cameraMode === 'landing' && this.landingStage === 'landed') {
       this.landingJumpQueued = true;
     }
@@ -9163,7 +9213,9 @@ export class PlanetarySandboxEngine {
     this.keys.add(code);
     if (code === 'Space' && !e.repeat) {
       if (this.config.cameraMode === 'explorer' || this.config.cameraMode === 'firstPerson') {
-        this.jumpQueued = true;
+        if (this.config.locomotionMode === 'walk_jetpack') {
+          this.jumpQueued = true;
+        }
       } else if (this.config.cameraMode === 'landing' && this.landingStage === 'landed') {
         this.landingJumpQueued = true;
       }
@@ -9477,7 +9529,8 @@ export class PlanetarySandboxEngine {
           -dx * 0.0055 * sens,
         );
         this.explorerCamFwd.set(rot.forward[0], rot.forward[1], rot.forward[2]);
-        this.camPitch = clamp(this.camPitch + dy * 0.005 * sens, -0.45, 1.32);
+        const minPitch = this.config.locomotionMode === 'walk_jetpack' ? -0.45 : -1.28;
+        this.camPitch = clamp(this.camPitch + dy * 0.005 * sens, minPitch, 1.32);
       } else if (this.config.cameraMode === 'firstPerson') {
         const rot = transportCameraForwardOnSphere(
           [this.playerUp.x, this.playerUp.y, this.playerUp.z],
@@ -10824,16 +10877,36 @@ export class PlanetarySandboxEngine {
     const scale = this.getPlanetScale();
     const metrics = this.getPlayerMetrics();
     const coreGuardR = this.planet.baseRadius * 0.08;
+    const locoMode: PlayerLocomotionMode = this.config.locomotionMode ?? 'walk_jetpack';
+    const speedMult = clamp(this.config.fpsSpeedMult ?? 1.0, 0.05, 10.0);
 
-    const guardedUp = resolveSphericalCoreUp(
+    const radialUp = resolveSphericalCoreUp(
       [this.playerPos.x, this.playerPos.y, this.playerPos.z],
       [this.playerUp.x, this.playerUp.y, this.playerUp.z],
       coreGuardR,
     );
-    this.playerUp.set(guardedUp[0], guardedUp[1], guardedUp[2]);
 
+    if (locoMode === 'xyz_ortho') {
+      // Smoothly align explorer up-reference with global +Y Cartesian engineering axis
+      this._v1.set(0, 1, 0);
+      this.playerUp.lerp(this._v1, 1 - Math.exp(-10 * dt)).normalize();
+      if (this.playerUp.lengthSq() < 0.5) this.playerUp.set(0, 1, 0);
+    } else {
+      const dotUp =
+        this.playerUp.x * radialUp[0] +
+        this.playerUp.y * radialUp[1] +
+        this.playerUp.z * radialUp[2];
+      if (dotUp > 0.996) {
+        this.playerUp.set(radialUp[0], radialUp[1], radialUp[2]);
+      } else {
+        this._v1.set(radialUp[0], radialUp[1], radialUp[2]);
+        this.playerUp.lerp(this._v1, 1 - Math.exp(-12 * dt)).normalize();
+      }
+    }
+
+    const activeUp: [number, number, number] = [this.playerUp.x, this.playerUp.y, this.playerUp.z];
     const bodyBasis = transportCameraForwardOnSphere(
-      guardedUp,
+      activeUp,
       [this.playerFwd.x, this.playerFwd.y, this.playerFwd.z],
       0,
     );
@@ -10844,9 +10917,9 @@ export class PlanetarySandboxEngine {
     if (this.keys.has('KeyQ')) keyYawDelta += 1.9 * dt;
     if (this.keys.has('KeyE')) keyYawDelta -= 1.9 * dt;
 
-    // Decoupled from camera.position: transport persistent explorerCamFwd strictly around playerUp
+    // Decoupled from camera.position: transport persistent explorerCamFwd strictly around activeUp
     const camBasis = transportCameraForwardOnSphere(
-      guardedUp,
+      activeUp,
       [this.explorerCamFwd.x, this.explorerCamFwd.y, this.explorerCamFwd.z],
       keyYawDelta,
     );
@@ -10863,69 +10936,177 @@ export class PlanetarySandboxEngine {
     moveF = clamp(moveF, -1, 1);
     moveR = clamp(moveR, -1, 1);
 
-    this._v3.set(0, 0, 0);
-    const hasMove = Math.abs(moveF) > 0.02 || Math.abs(moveR) > 0.02;
-    if (hasMove) {
-      this._v3
-        .addScaledVector(this._v1, moveF)
-        .addScaledVector(this._v2, moveR);
-      const len = this._v3.length();
-      if (len > 1) this._v3.divideScalar(len);
-      this.playerFwd.lerp(this._v3, 1 - Math.exp(-12 * dt)).normalize();
-    } else if (this.config.cameraMode === 'firstPerson') {
-      this.playerFwd.copy(this._v1);
-    }
+    const descendHeld =
+      this.keys.has('ControlLeft') ||
+      this.keys.has('ControlRight') ||
+      this.keys.has('KeyZ') ||
+      this.virtualDown;
+    const ascendHeld = this.keys.has('Space') || this.virtualUp;
+    const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
 
-    computeGravityVector(
-      this.playerPos.x,
-      this.playerPos.y,
-      this.playerPos.z,
-      params,
-      this._grav,
-    );
-    this.playerVel.x += this._grav.x * dt;
-    this.playerVel.y += this._grav.y * dt;
-    this.playerVel.z += this._grav.z * dt;
+    this.jetpackActive = false;
 
-    if (this.jumpQueued && this.playerGrounded) {
-      this.playerVel.addScaledVector(this.playerUp, metrics.jumpSpeed);
-      this.playerGrounded = false;
-      this.squashY = 1.24;
-      this.sound.playJump();
-    }
-    this.jumpQueued = false;
+    if (locoMode === 'vector_flight') {
+      // 3D Look-Vector 6DoF flight aligned to camera aim direction
+      const aimPitch =
+        this.config.cameraMode === 'firstPerson'
+          ? clamp(this.firstPersonPitch, -1.42, 1.48)
+          : clamp(-this.camPitch, -1.32, 1.28);
+      const cosP = Math.cos(aimPitch);
+      const sinP = Math.sin(aimPitch);
+      const lookDir: [number, number, number] = [
+        this._v1.x * cosP + activeUp[0] * sinP,
+        this._v1.y * cosP + activeUp[1] * sinP,
+        this._v1.z * cosP + activeUp[2] * sinP,
+      ];
+      const lLen = Math.hypot(lookDir[0], lookDir[1], lookDir[2]) || 1;
+      lookDir[0] /= lLen;
+      lookDir[1] /= lLen;
+      lookDir[2] /= lLen;
 
-    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtualUp) {
-      this.playerVel.addScaledVector(this.playerUp, metrics.jetpackThrust * dt);
-      this.playerGrounded = false;
-    }
+      // Orthogonal up perpendicular to 3D lookDir & camRight
+      const camRight: [number, number, number] = [this._v2.x, this._v2.y, this._v2.z];
+      const orthoUp: [number, number, number] = [
+        camRight[1] * lookDir[2] - camRight[2] * lookDir[1],
+        camRight[2] * lookDir[0] - camRight[0] * lookDir[2],
+        camRight[0] * lookDir[1] - camRight[1] * lookDir[0],
+      ];
+      const oLen = Math.hypot(orthoUp[0], orthoUp[1], orthoUp[2]) || 1;
+      orthoUp[0] /= oLen;
+      orthoUp[1] /= oLen;
+      orthoUp[2] /= oLen;
 
-    const speedMult = clamp(this.config.fpsSpeedMult ?? 1.0, 0.05, 10.0);
-    const radialSpeed = this.playerVel.dot(this.playerUp);
-    this._v4.copy(this.playerVel).addScaledVector(this.playerUp, -radialSpeed);
-    const maxWalkSpeed = metrics.walkSpeed * speedMult;
-    if (hasMove) {
-      this._v4.lerp(
-        this._v3.multiplyScalar(maxWalkSpeed),
-        1 - Math.exp(-(this.playerGrounded ? 14 : 5) * dt),
+      const moveU = (ascendHeld ? 1 : 0) - (descendHeld ? 1 : 0);
+      const flightBase = Math.max(metrics.walkSpeed * 2.2, 6.5 * scale) * speedMult;
+      const stepRes = computeVectorFlightVelocityStep({
+        prevVel: [this.playerVel.x, this.playerVel.y, this.playerVel.z],
+        lookDir,
+        rightDir: camRight,
+        upDir: orthoUp,
+        moveForward: moveF,
+        moveRight: moveR,
+        moveUp: moveU,
+        boost: shiftHeld,
+        baseSpeed: flightBase,
+        dt,
+      });
+      this.playerVel.set(stepRes.vel[0], stepRes.vel[1], stepRes.vel[2]);
+      this.jetpackActive = stepRes.thrusting;
+      this.jumpQueued = false;
+
+      if (stepRes.thrusting) {
+        const horizWish = this._v3
+          .set(0, 0, 0)
+          .addScaledVector(this._v1, moveF)
+          .addScaledVector(this._v2, moveR);
+        if (horizWish.lengthSq() > 0.01) {
+          horizWish.normalize();
+          this.playerFwd.lerp(horizWish, 1 - Math.exp(-10 * dt)).normalize();
+        } else {
+          this.playerFwd.lerp(this._v1, 1 - Math.exp(-8 * dt)).normalize();
+        }
+      } else if (this.config.cameraMode === 'firstPerson') {
+        this.playerFwd.copy(this._v1);
+      }
+    } else if (locoMode === 'xyz_ortho') {
+      // World Cartesian +X/-X, +Y/-Y, +Z/-Z orthogonal CAD flight
+      const inputX = clamp(moveR + this.virtualOrthoX, -1, 1);
+      const inputY = clamp((ascendHeld ? 1 : 0) - (descendHeld ? 1 : 0) + this.virtualOrthoY, -1, 1);
+      const inputZ = clamp(-moveF + this.virtualOrthoZ, -1, 1);
+
+      const flightBase = Math.max(metrics.walkSpeed * 2.2, 6.5 * scale) * speedMult;
+      const stepRes = computeXyzOrthoFlightStep({
+        prevVel: [this.playerVel.x, this.playerVel.y, this.playerVel.z],
+        inputX,
+        inputY,
+        inputZ,
+        boost: shiftHeld,
+        baseSpeed: flightBase,
+        dt,
+      });
+      this.playerVel.set(stepRes.vel[0], stepRes.vel[1], stepRes.vel[2]);
+      this.jetpackActive = stepRes.thrusting;
+      this.jumpQueued = false;
+
+      const horizLen = Math.hypot(inputX, inputZ);
+      if (horizLen > 0.02) {
+        this._v3.set(inputX / horizLen, 0, inputZ / horizLen);
+        this.playerFwd.lerp(this._v3, 1 - Math.exp(-12 * dt)).normalize();
+      } else if (this.config.cameraMode === 'firstPerson') {
+        this.playerFwd.copy(this._v1);
+      }
+    } else {
+      // Default: 'walk_jetpack' (Spherical surface gravity walk + jump + continuous jetpack)
+      this._v3.set(0, 0, 0);
+      const hasMove = Math.abs(moveF) > 0.02 || Math.abs(moveR) > 0.02;
+      if (hasMove) {
+        this._v3
+          .addScaledVector(this._v1, moveF)
+          .addScaledVector(this._v2, moveR);
+        const len = this._v3.length();
+        if (len > 1) this._v3.divideScalar(len);
+        this.playerFwd.lerp(this._v3, 1 - Math.exp(-12 * dt)).normalize();
+      } else if (this.config.cameraMode === 'firstPerson') {
+        this.playerFwd.copy(this._v1);
+      }
+
+      computeGravityVector(
+        this.playerPos.x,
+        this.playerPos.y,
+        this.playerPos.z,
+        params,
+        this._grav,
       );
-      this.walkPhase += (this._v4.length() / Math.max(metrics.charScale, 1e-12)) * dt * 2.2;
-    } else if (this.playerGrounded) {
-      this._v4.multiplyScalar(Math.exp(-12 * dt));
-    }
+      this.playerVel.x += this._grav.x * dt;
+      this.playerVel.y += this._grav.y * dt;
+      this.playerVel.z += this._grav.z * dt;
 
-    this.playerVel.copy(this._v4).addScaledVector(this.playerUp, radialSpeed);
-    const maxVel = Math.max(24 * scale, maxWalkSpeed * 3.5);
-    if (this.playerVel.length() > maxVel) {
-      this.playerVel.setLength(maxVel);
+      if (this.jumpQueued && this.playerGrounded) {
+        this.playerVel.addScaledVector(this.playerUp, metrics.jumpSpeed);
+        this.playerGrounded = false;
+        this.squashY = 1.24;
+        this.sound.playJump();
+      }
+      this.jumpQueued = false;
+
+      if (shiftHeld || ascendHeld) {
+        this.playerVel.addScaledVector(this.playerUp, metrics.jetpackThrust * dt);
+        this.playerGrounded = false;
+        this.jetpackActive = true;
+      } else if (descendHeld && !this.playerGrounded) {
+        this.playerVel.addScaledVector(this.playerUp, -metrics.jetpackThrust * 0.75 * dt);
+      }
+
+      const radialSpeed = this.playerVel.dot(this.playerUp);
+      this._v4.copy(this.playerVel).addScaledVector(this.playerUp, -radialSpeed);
+      const maxWalkSpeed = metrics.walkSpeed * speedMult;
+      if (hasMove) {
+        this._v4.lerp(
+          this._v3.multiplyScalar(maxWalkSpeed),
+          1 - Math.exp(-(this.playerGrounded ? 14 : 5) * dt),
+        );
+        this.walkPhase += (this._v4.length() / Math.max(metrics.charScale, 1e-12)) * dt * 2.2;
+      } else if (this.playerGrounded) {
+        this._v4.multiplyScalar(Math.exp(-12 * dt));
+      }
+
+      this.playerVel.copy(this._v4).addScaledVector(this.playerUp, radialSpeed);
+      const maxVel = Math.max(24 * scale, maxWalkSpeed * 3.5);
+      if (this.playerVel.length() > maxVel) {
+        this.playerVel.setLength(maxVel);
+      }
     }
 
     this.playerPos.addScaledVector(this.playerVel, dt);
-    const maxAtmo = this.planet.baseRadius + Math.max(10.0 * scale, metrics.charScale * 4.5);
+    const maxAtmo =
+      locoMode === 'walk_jetpack'
+        ? this.planet.baseRadius + Math.max(10.0 * scale, metrics.charScale * 4.5)
+        : this.planet.baseRadius + Math.max(95.0 * scale, metrics.charScale * 24.0);
     if (this.playerPos.length() > maxAtmo) {
       this.playerPos.setLength(maxAtmo);
-      if (this.playerVel.dot(this.playerUp) > 0) {
-        this.playerVel.addScaledVector(this.playerUp, -this.playerVel.dot(this.playerUp));
+      const outDot = this.playerVel.dot(this._v4.copy(this.playerPos).normalize());
+      if (outDot > 0) {
+        this.playerVel.addScaledVector(this._v4, -outDot);
       }
     }
 
@@ -10951,11 +11132,15 @@ export class PlanetarySandboxEngine {
       const vn = this.playerVel.dot(this._v1);
       if (vn < 0) {
         this.playerVel.addScaledVector(this._v1, -vn);
-        if (!wasGrounded && vn < -2.2 * Math.sqrt(Math.max(metrics.charScale, 1e-10))) {
+        if (
+          locoMode === 'walk_jetpack' &&
+          !wasGrounded &&
+          vn < -2.2 * Math.sqrt(Math.max(metrics.charScale, 1e-10))
+        ) {
           this.squashY = 0.78;
         }
       }
-      if (this._v1.dot(this.playerUp) > 0.35) {
+      if (locoMode === 'walk_jetpack' && this._v1.dot(this.playerUp) > 0.35) {
         this.playerGrounded = true;
       }
     }
@@ -12332,6 +12517,18 @@ export class PlanetarySandboxEngine {
       : undefined;
     const gpuFluidOn = Boolean(gpuFluidTele?.active);
 
+    const lookVec: [number, number, number] = this.camera
+      ? (() => {
+          this.camera.getWorldDirection(this._v3);
+          return [this._v3.x, this._v3.y, this._v3.z];
+        })()
+      : [this.playerFwd.x, this.playerFwd.y, this.playerFwd.z];
+    const attitude = computeFlightTelemetryAttitude(
+      [refPos.x, refPos.y, refPos.z],
+      [this.playerVel.x, this.playerVel.y, this.playerVel.z],
+      lookVec,
+    );
+
     this.onTelemetry({
       altitude: r - this.planet.baseRadius,
       localGravity: computeGravityMagnitude(r, params),
@@ -12401,6 +12598,12 @@ export class PlanetarySandboxEngine {
       historyCapacity: histSnap.capacity,
       undoLabel: histSnap.undoLabel,
       redoLabel: histSnap.redoLabel,
+      locomotionMode: this.config.locomotionMode ?? 'walk_jetpack',
+      playerVelocity: [this.playerVel.x, this.playerVel.y, this.playerVel.z],
+      playerSpeedMs: attitude.speedMs,
+      playerHeadingDeg: attitude.headingDeg,
+      playerPitchDeg: attitude.pitchDeg,
+      jetpackActive: this.jetpackActive,
     });
   }
 
@@ -12417,6 +12620,7 @@ export class PlanetarySandboxEngine {
     return (
       this.hasWorld &&
       !this.planet.isHighResStreaming &&
+      !this.gpuVoxelFaulted &&
       Boolean(this.gpuVoxelPipeline?.gpuHealthy) &&
       (this.gpuVoxelPipeline?.liveVisibleInstances ?? 0) > 0 &&
       this.isHardwareWebGpu() &&
@@ -12445,10 +12649,34 @@ export class PlanetarySandboxEngine {
       this.gpuMultiphaseFluid.dispose();
     }
 
-    const gpuSolver = this.metabolism.gpuSolver;
+    const gpuDevice = (this.renderer?.backend as { device?: GPUDevice } | undefined)?.device;
+    if (gpuDevice && this.monitoredWebGpuDevice !== gpuDevice) {
+      if (this.monitoredWebGpuDevice) {
+        this.monitoredWebGpuDevice.removeEventListener(
+          'uncapturederror',
+          this.handleWebGpuUncapturedError as EventListener,
+        );
+      }
+      this.monitoredWebGpuDevice = gpuDevice;
+      gpuDevice.addEventListener(
+        'uncapturederror',
+        this.handleWebGpuUncapturedError as EventListener,
+      );
+    }
+
+    const gpuLimits = gpuDevice?.limits as
+      | (GPUSupportedLimits & { maxStorageBuffersInFragmentStage?: number })
+      | undefined;
+    const maxFragStorage = Math.min(
+      gpuLimits?.maxStorageBuffersPerShaderStage ?? 8,
+      gpuLimits?.maxStorageBuffersInFragmentStage ?? 8,
+    );
+    const gpuSolver = maxFragStorage >= 7 ? this.metabolism.gpuSolver : null;
     const fvmSampler = gpuSolver
-      ? (worldPos: Parameters<typeof gpuSolver.buildTerrainColorSampleFn>[0], channel: Parameters<typeof gpuSolver.buildTerrainColorSampleFn>[1]) =>
-          gpuSolver.buildTerrainColorSampleFn(worldPos, channel)
+      ? (
+          worldPos: Parameters<typeof gpuSolver.buildTerrainColorSampleFn>[0],
+          channel: Parameters<typeof gpuSolver.buildTerrainColorSampleFn>[1],
+        ) => gpuSolver.buildTerrainColorSampleFn(worldPos, channel)
       : undefined;
 
     this.gpuVoxelPipeline = new GpuVoxelPipeline(
@@ -12458,6 +12686,9 @@ export class PlanetarySandboxEngine {
       this.gpuFvmActiveNode,
       this.gpuFvmChannelNode,
     );
+    if (this.gpuVoxelFaulted) {
+      this.gpuVoxelPipeline.gpuHealthy = false;
+    }
     this.scene.add(this.gpuVoxelPipeline.instancedMesh);
 
     this.gpuMultiphaseFluid = new GpuMultiphaseFluidSolver(
@@ -12687,6 +12918,13 @@ export class PlanetarySandboxEngine {
     this.lockedVoxVisual?.dispose();
     this.fvmVoxelBlocksVisual?.dispose();
     this.geologicalVisuals?.dispose();
+    if (this.monitoredWebGpuDevice) {
+      this.monitoredWebGpuDevice.removeEventListener(
+        'uncapturederror',
+        this.handleWebGpuUncapturedError as EventListener,
+      );
+      this.monitoredWebGpuDevice = null;
+    }
     if (this.gpuVoxelPipeline) {
       this.scene?.remove(this.gpuVoxelPipeline.instancedMesh);
       this.gpuVoxelPipeline.dispose();

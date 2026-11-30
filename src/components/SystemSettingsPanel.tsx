@@ -6,9 +6,21 @@ import {
   Monitor,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
   UserCheck,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_GLOBAL_SLIDER_PREFS,
+  getGlobalSliderPrefs,
+  SLIDER_SNAP_LABELS,
+  SLIDER_SPEED_TABLE,
+  SliderSnapMode,
+  SliderSpeedPreset,
+  subscribeGlobalSliderPrefs,
+  updateGlobalSliderPrefs,
+} from '../engine/smartSlider';
+import { SmartRangeSlider } from './SmartRangeSlider';
 import { COORD_SYSTEM_SPECS, CoordSystemId } from '../engine/coordinates';
 import {
   computeCharacterScaleMetrics,
@@ -28,6 +40,11 @@ import {
 } from '../engine/renderQuality';
 import { DEFAULT_PLANET_RADIUS } from '../engine/gravity';
 import { TerrainOverlayMode, TerrainRenderMode } from '../engine/voxelPlanet';
+import {
+  LOCOMOTION_MODES,
+  PlayerLocomotionMode,
+  UiLayoutMode,
+} from '../engine/locomotion';
 import { LodMode, SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
 import { NumericCadInput } from './NumericCadInput';
 
@@ -39,7 +56,10 @@ interface SystemSettingsPanelProps {
   leftDockOpen: boolean;
   bottomDockOpen: boolean;
   workspaceDensity: 'compact' | 'standard';
+  uiLayoutMode: UiLayoutMode;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
+  onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
+  onChangeUiLayoutMode: (mode: UiLayoutMode) => void;
   onToggleAutoSave: (enabled: boolean) => void;
   onToggleTouch: () => void;
   onToggleLeftDock: () => void;
@@ -76,7 +96,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   leftDockOpen,
   bottomDockOpen,
   workspaceDensity,
+  uiLayoutMode,
   onUpdateConfig,
+  onChangeLocomotionMode,
+  onChangeUiLayoutMode,
   onToggleAutoSave,
   onToggleTouch,
   onToggleLeftDock,
@@ -85,6 +108,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   onResetAllDefaults,
   onClose,
 }) => {
+  const [sliderPrefs, setSliderPrefs] = React.useState(getGlobalSliderPrefs);
+  React.useEffect(() => subscribeGlobalSliderPrefs(() => setSliderPrefs(getGlobalSliderPrefs())), []);
+
   const rq: RenderQualityConfig = config.renderQuality ?? DEFAULT_RENDER_QUALITY;
   const planetScale = telemetry.planetRadius / DEFAULT_PLANET_RADIUS;
   const charMetrics = computeCharacterScaleMetrics(
@@ -225,6 +251,39 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   </button>
                 );
               })}
+            </div>
+            <div className="space-y-1 pt-1 border-t border-slate-800/80">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-slate-400">玩家运动与飞行模式 [H 切换]</span>
+                <span className="font-mono-tabular text-cyan-300">
+                  {LOCOMOTION_MODES.find((m) => m.id === config.locomotionMode)?.shortLabel ?? '走路喷气'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {LOCOMOTION_MODES.map((m) => {
+                  const active = config.locomotionMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      tabIndex={-1}
+                      data-testid={`sys-locomotion-${m.id}`}
+                      title={`${m.label}：${m.desc}`}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onChangeLocomotionMode(m.id);
+                      }}
+                      className={`h-6 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap transition-colors ${
+                        active
+                          ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200 font-semibold'
+                          : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      {m.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
@@ -697,6 +756,34 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
           <div className="flex items-center justify-between gap-2 pt-0.5">
             <span className="flex items-center gap-1 text-slate-300">
+              <LayoutPanelLeft className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span>界面布局形态 [F4]</span>
+            </span>
+            <div className="grid grid-cols-2 gap-1 w-40">
+              {([
+                { id: 'workstation', label: '工程工作台' },
+                { id: 'spore', label: 'Spore 探索HUD' },
+              ] as const).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  tabIndex={-1}
+                  data-testid={`sys-ui-layout-${item.id}`}
+                  onClick={() => onChangeUiLayoutMode(item.id)}
+                  className={`h-6 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
+                    uiLayoutMode === item.id
+                      ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200 font-semibold'
+                      : 'border-slate-800 bg-[#080c15] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="flex items-center gap-1 text-slate-300">
               <LayoutPanelLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <span>面板排布密度</span>
             </span>
@@ -797,6 +884,169 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 checked={config.showChunkBounds}
                 onChange={(e) => onUpdateConfig({ showChunkBounds: e.target.checked })}
                 className="accent-sky-400 cursor-pointer"
+              />
+            </label>
+          </div>
+        </div>
+
+        {/* Section 5: Global Smart Slider Engine & Touch Acceleration */}
+        <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-2">
+          <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
+            <span className="flex items-center gap-1.5 font-semibold text-white">
+              <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span>智能滑块物理引擎与数轴调参策略</span>
+            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => updateGlobalSliderPrefs(DEFAULT_GLOBAL_SLIDER_PREFS)}
+              className="text-[9.5px] text-slate-400 hover:text-cyan-300 cursor-pointer"
+            >
+              重置滑块预设
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            <span className="text-[10px] text-slate-400 block">全局默认滑块速度倍率</span>
+            <div className="grid grid-cols-5 gap-1">
+              {(Object.keys(SLIDER_SPEED_TABLE) as SliderSpeedPreset[]).map((preset) => {
+                const active = sliderPrefs.defaultSpeedPreset === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => updateGlobalSliderPrefs({ defaultSpeedPreset: preset })}
+                    className={`h-6 rounded-xs border text-[9.5px] font-mono-tabular cursor-pointer ${
+                      active
+                        ? 'border-sky-400 bg-sky-950/75 text-sky-200'
+                        : 'border-slate-800 bg-[#080c15] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {SLIDER_SPEED_TABLE[preset].shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <span className="text-[10px] text-slate-400 block">默认智能滑块界面形态</span>
+            <div className="grid grid-cols-2 gap-1">
+              {([
+                { id: 'workbench', label: '完整智能工作台' },
+                { id: 'transparent', label: '透明实时透视层 (不挡视野)' },
+              ] as const).map((item) => {
+                const active = sliderPrefs.defaultPanelMode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    tabIndex={-1}
+                    data-testid={`sys-slider-panel-mode-${item.id}`}
+                    onClick={() => updateGlobalSliderPrefs({ defaultPanelMode: item.id })}
+                    className={`h-6 rounded-xs border text-[9.5px] cursor-pointer ${
+                      active
+                        ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                        : 'border-slate-800 bg-[#080c15] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <span className="text-[10px] text-slate-400 block">全局默认吸附约束模式</span>
+            <div className="grid grid-cols-4 gap-1">
+              {(['free', 'integer', 'detents', '125'] as SliderSnapMode[]).map((mode) => {
+                const active = sliderPrefs.defaultSnapMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => updateGlobalSliderPrefs({ defaultSnapMode: mode })}
+                    className={`h-6 rounded-xs border text-[9.5px] cursor-pointer ${
+                      active
+                        ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+                        : 'border-slate-800 bg-[#080c15] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {SLIDER_SNAP_LABELS[mode].label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex justify-between text-[10px]">
+              <span className="text-slate-400">快速滑动加速度灵敏度</span>
+              <span className="font-mono-tabular text-cyan-300">
+                {sliderPrefs.accelSensitivity.toFixed(2)}×
+              </span>
+            </div>
+            <SmartRangeSlider
+              value={sliderPrefs.accelSensitivity}
+              min={0.4}
+              max={2.5}
+              step={0.05}
+              title="快速滑动加速度灵敏度"
+              unit="×"
+              accentColor="#22d3ee"
+              presets={[
+                { value: 0.6 },
+                { value: 1.0 },
+                { value: 1.2 },
+                { value: 1.8 },
+                { value: 2.4 },
+              ]}
+              onChangeValue={(v) => updateGlobalSliderPrefs({ accelSensitivity: v })}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 text-[10px] pt-1 border-t border-slate-800/80">
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-slate-300">速度自适应加速度</span>
+              <input
+                type="checkbox"
+                checked={sliderPrefs.adaptiveAccelEnabled}
+                onChange={(e) =>
+                  updateGlobalSliderPrefs({ adaptiveAccelEnabled: e.target.checked })
+                }
+                className="accent-cyan-400 cursor-pointer"
+              />
+            </label>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-slate-300">垂直拉离显微降档</span>
+              <input
+                type="checkbox"
+                checked={sliderPrefs.verticalFineGearEnabled}
+                onChange={(e) =>
+                  updateGlobalSliderPrefs({ verticalFineGearEnabled: e.target.checked })
+                }
+                className="accent-sky-400 cursor-pointer"
+              />
+            </label>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-slate-300">弹道惯性滑行</span>
+              <input
+                type="checkbox"
+                checked={sliderPrefs.inertiaEnabled}
+                onChange={(e) => updateGlobalSliderPrefs({ inertiaEnabled: e.target.checked })}
+                className="accent-emerald-400 cursor-pointer"
+              />
+            </label>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-slate-300">悬停滚轮微调</span>
+              <input
+                type="checkbox"
+                checked={sliderPrefs.wheelNudgeEnabled}
+                onChange={(e) => updateGlobalSliderPrefs({ wheelNudgeEnabled: e.target.checked })}
+                className="accent-amber-400 cursor-pointer"
               />
             </label>
           </div>

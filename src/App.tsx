@@ -99,6 +99,15 @@ import {
   UiLayoutMode,
 } from './engine/locomotion';
 import { SporeHudOverlay } from './components/SporeHudOverlay';
+import { ParentChildCompanionPanel } from './components/ParentChildCompanionPanel';
+import {
+  CompanionProgress,
+  CompanionSceneAction,
+  COOP_ROLE_PROFILES,
+  isToolRestrictedForKidSafeGuard,
+  loadCompanionProgress,
+  saveCompanionProgress,
+} from './engine/parentChildCompanion';
 
 const NEXT_CAMERA: Record<CameraMode, CameraMode> = {
   explorer: 'firstPerson',
@@ -355,6 +364,9 @@ export default function App() {
   const [boreholeReport, setBoreholeReport] = useState<BoreholeLogReport | null>(null);
   const [boreholeDepthRatio, setBoreholeDepthRatio] = useState<number>(0.55);
   const [lockedAttitude, setLockedAttitude] = useState<GeologicalAttitude | null>(null);
+  const [companionProgress, setCompanionProgress] = useState<CompanionProgress>(
+    () => loadCompanionProgress(),
+  );
 
   const systemOpen = rightTab === 'system';
   const debugOpen = rightTab === 'debug';
@@ -362,6 +374,10 @@ export default function App() {
   const metabolismOpen = rightTab === 'metabolism';
   const surveyOpen = rightTab === 'survey';
   const studioOpen = rightTab === 'studio';
+  const companionOpen = rightTab === 'companion';
+
+  const companionProgressRef = useRef<CompanionProgress>(companionProgress);
+  companionProgressRef.current = companionProgress;
 
   const pendingTransectARef = useRef<[number, number, number] | null>(null);
   pendingTransectARef.current = pendingTransectA;
@@ -630,6 +646,55 @@ export default function App() {
     );
   }, [benchmarks, boreholeReport, lockedAttitude, pendingTransectA, transectReport]);
 
+  // Persist Parent-Child Companion progress & badges
+  useEffect(() => {
+    saveCompanionProgress(companionProgress);
+  }, [companionProgress]);
+
+  // Auto-track scientific exploration milestones from live planetary telemetry
+  useEffect(() => {
+    if (phase !== 'playing') return;
+    setCompanionProgress((prev) => {
+      const nVisitedNorth = prev.visitedNorth || telemetry.playerLatDeg > 15;
+      const nVisitedSouth = prev.visitedSouth || telemetry.playerLatDeg < -15;
+      const nUsedFlight =
+        prev.usedFlightMode || telemetry.locomotionMode !== 'walk_jetpack';
+      const nUsedMicro = prev.usedMicroScale || config.playerScale <= 0.1;
+      const nWitnessedMagma =
+        prev.witnessedMagmaOrTemp ||
+        telemetry.peakFluidTempK >= 800 ||
+        config.terrainOverlay === 'temperature';
+      const nBuiltOcean = prev.builtOcean || telemetry.waterParticles >= 250;
+      if (
+        nVisitedNorth === prev.visitedNorth &&
+        nVisitedSouth === prev.visitedSouth &&
+        nUsedFlight === prev.usedFlightMode &&
+        nUsedMicro === prev.usedMicroScale &&
+        nWitnessedMagma === prev.witnessedMagmaOrTemp &&
+        nBuiltOcean === prev.builtOcean
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        visitedNorth: nVisitedNorth,
+        visitedSouth: nVisitedSouth,
+        usedFlightMode: nUsedFlight,
+        usedMicroScale: nUsedMicro,
+        witnessedMagmaOrTemp: nWitnessedMagma,
+        builtOcean: nBuiltOcean,
+      };
+    });
+  }, [
+    config.playerScale,
+    config.terrainOverlay,
+    phase,
+    telemetry.locomotionMode,
+    telemetry.peakFluidTempK,
+    telemetry.playerLatDeg,
+    telemetry.waterParticles,
+  ]);
+
   // Periodic IndexedDB autosave + tab-handoff snapshot refresh during active gameplay
   useEffect(() => {
     if (phase !== 'playing') return;
@@ -664,6 +729,16 @@ export default function App() {
 
   const handleSelectTool = useCallback(
     (toolDef: PlanetToolDef) => {
+      if (
+        companionProgressRef.current.kidSafeGuard &&
+        isToolRestrictedForKidSafeGuard(toolDef)
+      ) {
+        setShotToast(
+          `儿童安全守护已锁定「${toolDef.name}」— 请先在陪娃舱 [F6] 解锁`,
+        );
+        window.setTimeout(() => setShotToast(null), 2400);
+        return;
+      }
       handleUpdateConfig({
         tool: toolDef.id,
         toolAttributes: { ...toolDef.attributes },
@@ -811,6 +886,163 @@ export default function App() {
     setTouchEnabled((prev) => !prev);
   }, []);
 
+  const handleUpdateCompanionProgress = useCallback(
+    (updater: (prev: CompanionProgress) => CompanionProgress) => {
+      setCompanionProgress((prev) => {
+        const next = updater(prev);
+        if (!prev.kidSafeGuard && next.kidSafeGuard) {
+          const curTool = resolveToolDefinition(
+            configRef.current.tool,
+            customTools,
+            toolOverrides,
+          );
+          if (isToolRestrictedForKidSafeGuard(curTool)) {
+            const safeTool = resolveToolDefinition(
+              'build',
+              customTools,
+              toolOverrides,
+            );
+            handleUpdateConfig({
+              tool: safeTool.id,
+              toolAttributes: { ...safeTool.attributes },
+            });
+          }
+        }
+        return next;
+      });
+    },
+    [customTools, handleUpdateConfig, toolOverrides],
+  );
+
+  const handleExecuteCompanionAction = useCallback(
+    (action: CompanionSceneAction) => {
+      const partial: Partial<SandboxConfig> = {};
+      if (action.terrainOverlay !== undefined) {
+        partial.terrainOverlay = action.terrainOverlay;
+      }
+      if (action.cameraMode !== undefined) {
+        partial.cameraMode = action.cameraMode;
+      }
+      if (action.locomotionMode !== undefined) {
+        partial.locomotionMode = action.locomotionMode;
+      }
+      if (action.playerScale !== undefined) {
+        partial.playerScale = clampPlayerScale(action.playerScale);
+      }
+      if (action.gravityScale !== undefined) {
+        partial.gravityScale = action.gravityScale;
+      }
+      if (action.sunElevationDeg !== undefined) {
+        partial.sunElevationDeg = action.sunElevationDeg;
+      }
+      if (action.showGravityVectors !== undefined) {
+        partial.showGravityVectors = action.showGravityVectors;
+      }
+      if (action.material !== undefined) {
+        partial.material = action.material;
+      }
+      if (action.brushRadius !== undefined) {
+        const engRadius =
+          engineRef.current?.planet.baseRadius ?? DEFAULT_PLANET_RADIUS;
+        partial.brushRadius = Number(
+          (action.brushRadius * (engRadius / DEFAULT_PLANET_RADIUS)).toPrecision(3),
+        );
+      }
+      if (action.toolId !== undefined) {
+        const resolved = resolveToolDefinition(
+          action.toolId,
+          customTools,
+          toolOverrides,
+        );
+        if (
+          companionProgressRef.current.kidSafeGuard &&
+          isToolRestrictedForKidSafeGuard(resolved)
+        ) {
+          setShotToast(
+            `儿童安全守护已锁定「${resolved.name}」— 请先关闭守护锁后体验`,
+          );
+          window.setTimeout(() => setShotToast(null), 2400);
+        } else {
+          partial.tool = resolved.id;
+          partial.toolAttributes = { ...resolved.attributes };
+        }
+      }
+      if (Object.keys(partial).length > 0) {
+        handleUpdateConfig(partial);
+      }
+      const eng = engineRef.current;
+      if (eng) {
+        if (action.focusProtocell) {
+          eng.focusCameraOnProtocellZone();
+        }
+        if (action.toggleCutaway) {
+          eng.togglePlanetInteriorCutaway();
+        }
+        if (
+          action.teleportLatDeg !== undefined &&
+          action.teleportLonDeg !== undefined
+        ) {
+          eng.teleportToLatLon(action.teleportLatDeg, action.teleportLonDeg);
+        }
+        if (action.waterBurst) {
+          const rScale = eng.planet.baseRadius / DEFAULT_PLANET_RADIUS;
+          const [wx, wy, wz] = lonLatRadiusToWorld(
+            telemetry.playerLatDeg,
+            telemetry.playerLonDeg,
+            eng.planet.baseRadius + 1.8 * rScale,
+          );
+          const len = Math.hypot(wx, wy, wz) || 1;
+          eng.fluid.emitStream(
+            wx,
+            wy,
+            wz,
+            -wx / len,
+            -wy / len,
+            -wz / len,
+            26,
+            2.2 * rScale,
+            rScale,
+          );
+        }
+      }
+      setShotToast(`亲子实验联动：${action.label}`);
+      window.setTimeout(() => setShotToast(null), 2200);
+    },
+    [
+      customTools,
+      handleUpdateConfig,
+      telemetry.playerLatDeg,
+      telemetry.playerLonDeg,
+      toolOverrides,
+    ],
+  );
+
+  const handleSelectRoleProfile = useCallback(
+    (roleId: 'kid_builder' | 'parent_guide') => {
+      const profile = COOP_ROLE_PROFILES.find((p) => p.id === roleId);
+      if (!profile) return;
+      const defaultToolId = profile.recommendedTools[0] ?? 'build';
+      const resolved = resolveToolDefinition(
+        defaultToolId,
+        customTools,
+        toolOverrides,
+      );
+      const rScale =
+        (engineRef.current?.planet.baseRadius ?? DEFAULT_PLANET_RADIUS) /
+        DEFAULT_PLANET_RADIUS;
+      handleUpdateConfig({
+        tool: resolved.id,
+        toolAttributes: { ...resolved.attributes },
+        brushRadius: Number((profile.brushRadius * rScale).toPrecision(3)),
+        brushStrength: profile.brushStrength,
+        terrainOverlay: profile.recommendedOverlay,
+      });
+      setShotToast(`已切换协作角色：${profile.name}`);
+      window.setTimeout(() => setShotToast(null), 2100);
+    },
+    [customTools, handleUpdateConfig, toolOverrides],
+  );
+
   const handlePrepareNewTab = useCallback(() => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -857,7 +1089,7 @@ export default function App() {
   }, [syncScaledConfigForRadius]);
 
   const handleGenerateWithSeed = useCallback(
-    async (seedCfg: PlanetSeedConfig) => {
+    async (seedCfg: PlanetSeedConfig, openCompanion = false) => {
       const eng = engineRef.current;
       if (!eng) return;
       const oldR = eng.planet.baseRadius;
@@ -879,6 +1111,9 @@ export default function App() {
       setPhase('playing');
       document.body.dataset.state = 'playing';
       eng.setPhase('playing');
+      if (openCompanion) {
+        setRightTab('companion');
+      }
     },
     [syncScaledConfigForRadius],
   );
@@ -1179,6 +1414,9 @@ export default function App() {
           window.setTimeout(() => setShotToast(null), 1900);
           return next;
         });
+      } else if (e.code === 'F6') {
+        e.preventDefault();
+        selectRightTab('companion');
       }
     };
 
@@ -1287,6 +1525,7 @@ export default function App() {
           bottomDockOpen={dockOpen}
           workspaceDensity={workspaceDensity}
           uiLayoutMode={uiLayoutMode}
+          newTabUrl={newTabUrl}
           onUpdateConfig={handleUpdateConfig}
           onChangeLocomotionMode={handleChangeLocomotionMode}
           onChangeUiLayoutMode={handleChangeUiLayoutMode}
@@ -1296,6 +1535,7 @@ export default function App() {
           onToggleBottomDock={() => setDockOpen((v) => !v)}
           onChangeDensity={setWorkspaceDensity}
           onResetAllDefaults={handleResetAllDefaults}
+          onOpenCompanion={() => selectRightTab('companion')}
           onClose={() => setRightTab(null)}
         />
       );
@@ -1525,6 +1765,29 @@ export default function App() {
       );
     }
 
+    if (rightTab === 'companion') {
+      return (
+        <ParentChildCompanionPanel
+          config={config}
+          telemetry={telemetry}
+          progress={companionProgress}
+          onUpdateProgress={handleUpdateCompanionProgress}
+          onExecuteSceneAction={handleExecuteCompanionAction}
+          onSelectRoleProfile={handleSelectRoleProfile}
+          onQuickSaveSnapshot={() => {
+            void handleQuickSave().then(() => {
+              setShotToast('亲子探索快照已保存至本地存档');
+              window.setTimeout(() => setShotToast(null), 2200);
+            });
+          }}
+          onTeleportToLatLon={(latDeg, lonDeg) => {
+            engineRef.current?.teleportToLatLon(latDeg, lonDeg);
+          }}
+          onClose={() => setRightTab(null)}
+        />
+      );
+    }
+
     return null;
   };
 
@@ -1574,6 +1837,8 @@ export default function App() {
           surveyBenchmarkCount={benchmarks.length}
           atmosPanelOpen={atmosPanelOpen}
           metabolismOpen={metabolismOpen}
+          companionOpen={companionOpen}
+          kidSafeGuard={companionProgress.kidSafeGuard}
           touchEnabled={touchEnabled}
           uiLayoutMode={uiLayoutMode}
           newTabUrl={newTabUrl}
@@ -1588,6 +1853,7 @@ export default function App() {
           onToggleSurvey={() => selectRightTab('survey')}
           onToggleAtmosPanel={() => selectRightTab('atmos')}
           onToggleMetabolism={() => selectRightTab('metabolism')}
+          onToggleCompanion={() => selectRightTab('companion')}
           onToggleDebug={handleToggleDebug}
           onToggleTouch={handleToggleTouch}
           onUndo={handleUndo}
@@ -1725,6 +1991,8 @@ export default function App() {
           onVirtualOrthoChange={(x, y, z) =>
             engineRef.current?.setVirtualOrtho(x, y, z)
           }
+          newTabUrl={newTabUrl}
+          kidSafeGuard={companionProgress.kidSafeGuard}
           legendNode={legendElement}
           inspectorContent={renderActiveInspectorContent()}
         />
@@ -1747,7 +2015,7 @@ export default function App() {
           initialSeedConfig={launchParams.seedConfig}
           isGenerating={Boolean(genProgress?.active)}
           backendInfo={telemetry.backendInfo}
-          onGenerateAndEnter={(cfg) => void handleGenerateWithSeed(cfg)}
+          onGenerateAndEnter={(cfg, openComp) => void handleGenerateWithSeed(cfg, openComp)}
           onLoadSaveSlot={(id) => void handleLoadSlot(id)}
           onDeleteSaveSlot={(id) => void handleDeleteSlot(id)}
         />

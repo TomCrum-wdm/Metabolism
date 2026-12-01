@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Aperture,
   Axis3d,
+  BookOpen,
   Box,
   Camera,
   ChevronDown,
@@ -61,6 +62,7 @@ import { NumericCadInput } from './NumericCadInput';
 import { SmartRangeSlider } from './SmartRangeSlider';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AppUpdateControl } from './AppUpdateControl';
 
 const CAMERA_LABEL: Record<CameraMode, string> = {
   explorer: '探索',
@@ -140,6 +142,8 @@ export interface TopCommandBarProps {
   surveyBenchmarkCount: number;
   atmosPanelOpen: boolean;
   metabolismOpen: boolean;
+  companionOpen: boolean;
+  kidSafeGuard: boolean;
   touchEnabled: boolean;
   uiLayoutMode: UiLayoutMode;
   newTabUrl: string;
@@ -154,6 +158,7 @@ export interface TopCommandBarProps {
   onToggleSurvey: () => void;
   onToggleAtmosPanel: () => void;
   onToggleMetabolism: () => void;
+  onToggleCompanion: () => void;
   onToggleDebug: () => void;
   onToggleTouch: () => void;
   onUndo: () => void;
@@ -172,6 +177,8 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   surveyBenchmarkCount,
   atmosPanelOpen,
   metabolismOpen,
+  companionOpen,
+  kidSafeGuard,
   touchEnabled,
   uiLayoutMode,
   newTabUrl,
@@ -186,6 +193,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onToggleSurvey,
   onToggleAtmosPanel,
   onToggleMetabolism,
+  onToggleCompanion,
   onToggleDebug,
   onToggleTouch,
   onUndo,
@@ -382,7 +390,8 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
       {/* Right: Docked Engineering Command Strip */}
       <div className="flex flex-wrap items-center gap-1">
         <OfflineIndicator />
-        <PWAInstallButton compact />
+        <AppUpdateControl compact launchUrl={newTabUrl} />
+        <PWAInstallButton compact launchUrl={newTabUrl} />
 
         <div className="relative flex items-center">
           <button
@@ -668,6 +677,26 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         >
           <FlaskConical className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>耗散代谢 [J]</span>
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="companion-panel-btn"
+          aria-pressed={companionOpen}
+          title="打开亲子陪娃探索舱：防破坏安全锁、护眼计时、科普绘本、经纬寻宝与趣味变身 (F6)"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleCompanion();
+          }}
+          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+            companionOpen || kidSafeGuard
+              ? 'border-amber-400 bg-amber-950/70 text-amber-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-amber-400/70'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>{kidSafeGuard ? '陪娃·安全锁 [F6]' : '陪娃 [F6]'}</span>
         </button>
 
         <button

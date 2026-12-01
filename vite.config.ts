@@ -1,19 +1,84 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
+import { defineConfig, Plugin } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
+
+function readPackageVersion(): string {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: string };
+    return parsed.version?.trim() || '2.12.0';
+  } catch {
+    return '2.12.0';
+  }
+}
+
+function versionManifestPlugin(
+  base: string,
+  meta: { version: string; buildId: string; buildTime: string },
+): Plugin {
+  const endpointPath = `${base.endsWith('/') ? base : `${base}/`}version.json`;
+  const body = () =>
+    JSON.stringify(
+      {
+        version: meta.version,
+        buildId: meta.buildId,
+        buildTime: meta.buildTime,
+      },
+      null,
+      2,
+    );
+
+  return {
+    name: 'terrasphere-version-manifest',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const cleanUrl = (req.url || '').split('?')[0];
+        if (cleanUrl === endpointPath || cleanUrl === '/version.json') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.end(body());
+          return;
+        }
+        next();
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: body(),
+      });
+    },
+  };
+}
 
 export default defineConfig(() => {
   const base = process.env.VITE_BASE_PATH || '/';
+  const appVersion = readPackageVersion();
+  const buildTime = new Date().toISOString();
+  const buildId = `${appVersion}-${buildTime.replace(/[:.]/g, '').slice(0, 15)}`;
 
   return {
     base,
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+      __APP_BUILD_TIME__: JSON.stringify(buildTime),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      versionManifestPlugin(base, {
+        version: appVersion,
+        buildId,
+        buildTime,
+      }),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: ['apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: base,
@@ -50,7 +115,12 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,wasm}'],
+          globIgnores: ['**/version.json'],
           runtimeCaching: [
+            {
+              urlPattern: /\/version\.json(?:\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

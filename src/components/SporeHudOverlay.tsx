@@ -17,6 +17,7 @@ import {
   Globe2,
   Grid,
   Hand,
+  HeartHandshake,
   Layers,
   Magnet,
   Map as MapIcon,
@@ -59,8 +60,10 @@ import {
   SandboxConfig,
   SandboxTelemetry,
 } from '../engine/webgpuScene';
+import { AppUpdateControl } from './AppUpdateControl';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { NumericCadInput } from './NumericCadInput';
+import { PWAInstallButton } from './PWAInstallButton';
 import { RightInspectorTab } from './RightInspectorDock';
 import { SmartRangeSlider } from './SmartRangeSlider';
 import {
@@ -94,6 +97,8 @@ interface SporeHudOverlayProps {
   onResetPlanet: () => void;
   onPause: () => void;
   onVirtualOrthoChange: (x: number, y: number, z: number) => void;
+  newTabUrl?: string;
+  kidSafeGuard?: boolean;
   legendNode?: React.ReactNode;
   inspectorContent?: React.ReactNode;
 }
@@ -183,6 +188,8 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
   onResetPlanet,
   onPause,
   onVirtualOrthoChange,
+  newTabUrl,
+  kidSafeGuard = false,
   legendNode,
   inspectorContent,
 }) => {
@@ -330,22 +337,49 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
           )}
         </div>
 
-        {/* Floating Docked Inspector Drawer when an inspector panel is opened in Spore mode */}
-        {rightTab && inspectorContent && (
-          <div
-            data-testid="spore-floating-inspector"
-            className="pointer-events-auto w-[388px] max-w-[92vw] max-h-[calc(100vh-220px)] rounded-xl border border-cyan-500/40 bg-[#080c15]/95 backdrop-blur-md shadow-2xl flex flex-col overflow-hidden"
-          >
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-              {inspectorContent}
-            </div>
-            {legendNode && (
-              <div className="shrink-0 max-h-[195px] overflow-y-auto">
-                {legendNode}
-              </div>
-            )}
+        {/* Top-Right PWA Version/Update Strip + Companion Entry + Optional Floating Inspector Drawer */}
+        <div className="flex flex-col items-end gap-2 ml-auto">
+          <div className="pointer-events-auto rounded-lg border border-slate-700/80 bg-[#070b14]/86 backdrop-blur-md px-2 py-1 shadow-lg flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="spore-companion-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSelectRightTab('companion');
+              }}
+              title="打开亲子陪娃探索舱（护眼锁、绘本朗读、经纬寻宝、问答、勋章）[F6]"
+              className={`h-7 px-2 rounded-xs border text-[10.5px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                rightTab === 'companion'
+                  ? 'border-amber-400 bg-amber-950/75 text-amber-100'
+                  : kidSafeGuard
+                    ? 'border-emerald-500/70 bg-emerald-950/55 text-emerald-200 hover:border-emerald-400'
+                    : 'border-slate-700 bg-[#0d1424] text-amber-200 hover:border-amber-400'
+              }`}
+            >
+              <HeartHandshake className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>{kidSafeGuard ? '陪娃·守' : '陪娃 [F6]'}</span>
+            </button>
+            <AppUpdateControl compact launchUrl={newTabUrl} />
+            <PWAInstallButton compact launchUrl={newTabUrl} />
           </div>
-        )}
+
+          {rightTab && inspectorContent && (
+            <div
+              data-testid="spore-floating-inspector"
+              className="pointer-events-auto w-[388px] max-w-[92vw] max-h-[calc(100vh-260px)] rounded-xl border border-cyan-500/40 bg-[#080c15]/95 backdrop-blur-md shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                {inspectorContent}
+              </div>
+              {legendNode && (
+                <div className="shrink-0 max-h-[195px] overflow-y-auto">
+                  {legendNode}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Bottom Corner Pods + Slim Center Spore Telemetry Ribbon */}

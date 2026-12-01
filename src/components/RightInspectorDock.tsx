@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  BookOpen,
   Cloud,
   Compass,
   FlaskConical,
@@ -15,7 +16,8 @@ export type RightInspectorTab =
   | 'metabolism'
   | 'atmos'
   | 'survey'
-  | 'studio';
+  | 'studio'
+  | 'companion';
 
 interface RightInspectorDockProps {
   activeTab: RightInspectorTab | null;
@@ -74,6 +76,13 @@ const RAIL_ITEMS: ReadonlyArray<{
     hint: '工具属性调校与自定义工具工坊',
     activeAccent: 'border-amber-400 bg-amber-950/70 text-amber-200',
     icon: <Wrench className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'companion',
+    label: '陪娃',
+    hint: '亲子陪娃探索舱：儿童安全锁、绘本、寻宝、变身与勋章 [F6]',
+    activeAccent: 'border-amber-400 bg-amber-950/75 text-amber-200',
+    icon: <BookOpen className="w-4 h-4 shrink-0" />,
   },
 ];
 

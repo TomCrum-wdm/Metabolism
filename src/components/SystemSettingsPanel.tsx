@@ -1,15 +1,21 @@
 import React from 'react';
 import {
+  ArrowDownToLine,
+  BookOpen,
   Compass,
   Cpu,
   LayoutPanelLeft,
   Monitor,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
   UserCheck,
   X,
 } from 'lucide-react';
+import { formatShortBuildStamp } from '../engine/appVersion';
+import { useAppUpdate } from '../pwa/useAppUpdate';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   DEFAULT_GLOBAL_SLIDER_PREFS,
   getGlobalSliderPrefs,
@@ -57,9 +63,11 @@ interface SystemSettingsPanelProps {
   bottomDockOpen: boolean;
   workspaceDensity: 'compact' | 'standard';
   uiLayoutMode: UiLayoutMode;
+  newTabUrl?: string;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
   onChangeUiLayoutMode: (mode: UiLayoutMode) => void;
+  onOpenCompanion?: () => void;
   onToggleAutoSave: (enabled: boolean) => void;
   onToggleTouch: () => void;
   onToggleLeftDock: () => void;
@@ -97,9 +105,11 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   bottomDockOpen,
   workspaceDensity,
   uiLayoutMode,
+  newTabUrl,
   onUpdateConfig,
   onChangeLocomotionMode,
   onChangeUiLayoutMode,
+  onOpenCompanion,
   onToggleAutoSave,
   onToggleTouch,
   onToggleLeftDock,
@@ -110,6 +120,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 }) => {
   const [sliderPrefs, setSliderPrefs] = React.useState(getGlobalSliderPrefs);
   React.useEffect(() => subscribeGlobalSliderPrefs(() => setSliderPrefs(getGlobalSliderPrefs())), []);
+  const appUpdate = useAppUpdate();
 
   const rq: RenderQualityConfig = config.renderQuality ?? DEFAULT_RENDER_QUALITY;
   const planetScale = telemetry.planetRadius / DEFAULT_PLANET_RADIUS;
@@ -1049,6 +1060,77 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 className="accent-amber-400 cursor-pointer"
               />
             </label>
+          </div>
+        </div>
+
+        {/* Section 6: App Version, Manual Update Check, PWA & Parent-Child Entry */}
+        <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-2">
+          <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
+            <span className="flex items-center gap-1.5 font-semibold text-white">
+              <RefreshCw className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>版本信息、检查更新与离线 PWA</span>
+            </span>
+            <span
+              data-testid="sys-app-version-readout"
+              className="font-mono-tabular text-[10.5px] text-cyan-300 font-semibold"
+            >
+              v{appUpdate.current.version}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px] font-mono-tabular bg-[#060911] border border-slate-800/90 rounded-xs px-2 py-1.5">
+            <span className="text-slate-400">构建批次 ID</span>
+            <span className="text-right text-slate-200 truncate">{appUpdate.current.buildId}</span>
+            <span className="text-slate-400">构建时间</span>
+            <span className="text-right text-slate-300">{formatShortBuildStamp(appUpdate.current.buildTime)}</span>
+            <span className="text-slate-400">离线引擎</span>
+            <span className="text-right text-emerald-300">
+              {appUpdate.offlineReady || appUpdate.swRegistered ? 'Service Worker 就绪' : '浏览器模式'}
+            </span>
+          </div>
+
+          <div className="text-[10.5px] text-slate-300 leading-snug">
+            {appUpdate.statusText}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="sys-check-update-btn"
+              disabled={appUpdate.status === 'checking'}
+              onClick={() => void appUpdate.checkForUpdates()}
+              className="h-7 px-2.5 rounded-xs border border-cyan-500/70 bg-cyan-950/60 hover:bg-cyan-900/70 text-[10.5px] text-cyan-100 font-medium flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${appUpdate.status === 'checking' ? 'animate-spin' : ''}`} />
+              <span>{appUpdate.status === 'checking' ? '检查中...' : '手动检查更新'}</span>
+            </button>
+
+            {(appUpdate.needRefresh || appUpdate.status === 'update-available') && (
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => void appUpdate.applyUpdate()}
+                className="h-7 px-2.5 rounded-xs border border-amber-400 bg-amber-600/80 hover:bg-amber-500 text-[10.5px] text-white font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowDownToLine className="w-3 h-3" />
+                <span>立即更新重启</span>
+              </button>
+            )}
+
+            <PWAInstallButton compact launchUrl={newTabUrl} />
+
+            {onOpenCompanion && (
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={onOpenCompanion}
+                className="h-7 px-2.5 rounded-xs border border-amber-500/60 bg-amber-950/50 hover:bg-amber-900/65 text-[10.5px] text-amber-100 font-medium flex items-center gap-1 cursor-pointer ml-auto"
+              >
+                <BookOpen className="w-3 h-3 text-amber-300" />
+                <span>打开陪娃舱 [F6]</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

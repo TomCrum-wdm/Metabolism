@@ -173,6 +173,26 @@ import {
   NEXT_LOCOMOTION_MODE,
 } from './locomotion';
 import { loadStoredPrefs, saveStoredPrefs } from './persistence';
+import {
+  compareSemver,
+  evaluateVersionComparison,
+  parseRemoteVersionInfo,
+} from './appVersion';
+import {
+  bearingToChineseCompass,
+  COMPANION_BADGES,
+  COMPANION_STORIES,
+  computeSphericalBearingDeg,
+  computeSphericalGreatCircleDistanceM,
+  COOP_ROLE_PROFILES,
+  DEFAULT_COMPANION_PROGRESS,
+  formatTimerMmSs,
+  generateParentMathChallenge,
+  isToolRestrictedForKidSafeGuard,
+  KID_FUN_PRESETS,
+  SCIENCE_QUIZ_QUESTIONS,
+  verifyParentGateAnswer,
+} from './parentChildCompanion';
 
 const GRAVITY_PARAMS = {
   referenceRadius: DEFAULT_PLANET_RADIUS,
@@ -3997,6 +4017,124 @@ test('Locomotion physics: vector 6DoF flight, XYZ Cartesian ortho axes, attitude
     } else {
       delete (globalThis as { localStorage?: Storage }).localStorage;
     }
+  }
+});
+
+test('AppVersion comparison & remote version manifest parsing handle semver, buildId, swWaiting and invalid payloads', () => {
+  assert.ok(compareSemver('2.13.0', '2.12.0') > 0);
+  assert.ok(compareSemver('v2.12.1', '2.12.0') > 0);
+  assert.ok(compareSemver('2.11.9', '2.12.0') < 0);
+  assert.equal(compareSemver('2.12.0', '2.12.0'), 0);
+
+  assert.equal(parseRemoteVersionInfo(null), null);
+  assert.equal(parseRemoteVersionInfo({ version: '2.12.0' }), null);
+  const parsed = parseRemoteVersionInfo({
+    version: ' 2.13.0 ',
+    buildId: ' build-999 ',
+    buildTime: '2026-12-01T10:00:00.000Z',
+  });
+  assert.deepEqual(parsed, {
+    version: '2.13.0',
+    buildId: 'build-999',
+    buildTime: '2026-12-01T10:00:00.000Z',
+  });
+
+  const local = {
+    version: '2.12.0',
+    buildId: '2.12.0-aaa',
+    buildTime: '2026-12-01T00:00:00.000Z',
+  };
+
+  assert.deepEqual(evaluateVersionComparison(local, parsed, false), {
+    hasUpdate: true,
+    reason: 'newer-semver',
+  });
+
+  assert.deepEqual(
+    evaluateVersionComparison(
+      local,
+      { version: '2.12.0', buildId: '2.12.0-bbb', buildTime: '' },
+      false,
+    ),
+    { hasUpdate: true, reason: 'newer-build' },
+  );
+
+  assert.deepEqual(evaluateVersionComparison(local, local, true), {
+    hasUpdate: true,
+    reason: 'sw-waiting',
+  });
+
+  assert.deepEqual(evaluateVersionComparison(local, local, false), {
+    hasUpdate: false,
+    reason: 'up-to-date',
+  });
+});
+
+test('Companion Suite: KidSafeGuard, Parent Math Gate, Spherical Geo-Treasure Radar, Presets, Quiz & Badges', () => {
+  // 1. KidSafeGuard blocks destructive cataclysms/lasers while allowing safe tools
+  const nukeTool = resolveToolDefinition('nuke');
+  const megaLaserTool = resolveToolDefinition('megaLaser');
+  const buildTool = resolveToolDefinition('build');
+  const waterTool = resolveToolDefinition('water');
+  assert.equal(isToolRestrictedForKidSafeGuard(nukeTool), true);
+  assert.equal(isToolRestrictedForKidSafeGuard(megaLaserTool), true);
+  assert.equal(isToolRestrictedForKidSafeGuard(buildTool), false);
+  assert.equal(isToolRestrictedForKidSafeGuard(waterTool), false);
+
+  // 2. Parent Math Gate challenge generation & answer validation
+  const gate = generateParentMathChallenge(123456);
+  assert.ok(gate.a >= 4 && gate.a <= 9);
+  assert.ok(gate.b >= 3 && gate.b <= 9);
+  assert.equal(gate.answer, gate.a * gate.b);
+  assert.equal(verifyParentGateAnswer(gate, String(gate.answer)), true);
+  assert.equal(verifyParentGateAnswer(gate, String(gate.answer + 1)), false);
+  assert.equal(verifyParentGateAnswer(gate, 'abc'), false);
+
+  // 3. Spherical great-circle distance & compass bearings
+  const R = 13.0;
+  const poleDist = computeSphericalGreatCircleDistanceM(90, 0, -90, 0, R);
+  assert.ok(Math.abs(poleDist - Math.PI * R) < 1e-6);
+
+  const quarterEqDist = computeSphericalGreatCircleDistanceM(0, 0, 0, 90, R);
+  assert.ok(Math.abs(quarterEqDist - 0.5 * Math.PI * R) < 1e-6);
+
+  assert.ok(Math.abs(computeSphericalBearingDeg(0, 0, 45, 0) - 0) < 1e-5);
+  assert.ok(Math.abs(computeSphericalBearingDeg(0, 0, 0, 45) - 90) < 1e-5);
+  assert.ok(Math.abs(computeSphericalBearingDeg(0, 0, -45, 0) - 180) < 1e-5);
+  assert.ok(Math.abs(computeSphericalBearingDeg(0, 0, 0, -45) - 270) < 1e-5);
+
+  assert.equal(bearingToChineseCompass(0), '正北方向');
+  assert.equal(bearingToChineseCompass(90), '正东方向');
+  assert.equal(bearingToChineseCompass(180), '正南方向');
+  assert.equal(bearingToChineseCompass(270), '正西方向');
+  assert.equal(formatTimerMmSs(125), '02:05');
+
+  // 4. At least 5 companion interactive modules & rich catalogs
+  assert.ok(COMPANION_STORIES.length >= 6);
+  assert.ok(SCIENCE_QUIZ_QUESTIONS.length >= 8);
+  assert.ok(KID_FUN_PRESETS.length >= 5);
+  assert.equal(COOP_ROLE_PROFILES.length, 2);
+  assert.ok(COMPANION_BADGES.length >= 8);
+
+  // 5. Badges unlock cleanly from CompanionProgress flags
+  const unlockedProgress = {
+    ...DEFAULT_COMPANION_PROGRESS,
+    builtOcean: true,
+    visitedNorth: true,
+    visitedSouth: true,
+    usedFlightMode: true,
+    usedMicroScale: true,
+    witnessedMagmaOrTemp: true,
+    storiesReadIds: ['s1', 's2'],
+    treasuresFoundIds: ['t1'],
+    quizCorrectCount: 3,
+  };
+  for (const badge of COMPANION_BADGES) {
+    assert.equal(
+      badge.evaluateUnlocked(unlockedProgress),
+      true,
+      `Expected badge ${badge.id} to unlock`,
+    );
   }
 });
 

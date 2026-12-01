@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -15,6 +16,7 @@ import {
 import { BackendDiagnosticInfo } from '../engine/perfMonitor';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AppUpdateControl } from './AppUpdateControl';
 import { NumericCadInput } from './NumericCadInput';
 import {
   decodeSeedCode,
@@ -38,7 +40,7 @@ interface TitleOverlayProps {
   initialSeedConfig?: PlanetSeedConfig;
   isGenerating: boolean;
   backendInfo?: BackendDiagnosticInfo;
-  onGenerateAndEnter: (seedConfig: PlanetSeedConfig) => void;
+  onGenerateAndEnter: (seedConfig: PlanetSeedConfig, openCompanion?: boolean) => void;
   onLoadSaveSlot: (slotId: string) => void;
   onDeleteSaveSlot: (slotId: string) => void;
 }
@@ -461,10 +463,23 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </button>
         </div>
 
-        {/* Right: Offline / PWA / Open in New Tab */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right: Offline / Version & Update Check / PWA / Companion / New Tab */}
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <OfflineIndicator />
-          <PWAInstallButton />
+          <AppUpdateControl launchUrl={selectedLaunchUrl} />
+          <PWAInstallButton launchUrl={selectedLaunchUrl} />
+          {selectedTile && (
+            <button
+              type="button"
+              data-testid="title-enter-companion-btn"
+              disabled={isGenerating}
+              onClick={() => onGenerateAndEnter(selectedTile.config, true)}
+              className="h-8 px-2.5 rounded-xs border border-amber-500/70 bg-amber-950/55 hover:bg-amber-900/65 text-xs font-medium text-amber-100 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>亲子陪娃模式</span>
+            </button>
+          )}
           <a
             href={selectedLaunchUrl}
             target="_blank"

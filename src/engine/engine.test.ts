@@ -80,6 +80,8 @@ import {
   computeOfflineSubsteps,
   computeRgbHistogram,
   normalizeReadbackRgbaToTopDown,
+  shouldEmitOfflineScopePreview,
+  shouldYieldOfflineFrame,
 } from './directorCapture';
 import {
   classifyBackendDiagnostic,
@@ -159,6 +161,7 @@ import {
   pressureAtmToRgb,
 } from './gpuVoxelPipeline';
 import {
+  computeAdaptiveFluidDispatchCount,
   computeBoilingPointK,
   computeMultiphaseCellPressureAtm,
   evaluateArrheniusMagmaViscosity,
@@ -4138,6 +4141,68 @@ test('Companion Suite: KidSafeGuard, Parent Math Gate, Spherical Geo-Treasure Ra
   }
 });
 
+test('WebGPU fluid adaptive dispatch scaling, Director offline capture fast-path & VoxelPlanet fastMacro sampling', () => {
+  // 1. Adaptive GPU compute workgroup dispatch ceiling
+  assert.equal(computeAdaptiveFluidDispatchCount(0), 0);
+  assert.equal(computeAdaptiveFluidDispatchCount(-5), 0);
+  assert.equal(computeAdaptiveFluidDispatchCount(1), 64);
+  assert.equal(computeAdaptiveFluidDispatchCount(981), 1024);
+  assert.equal(computeAdaptiveFluidDispatchCount(4096), 4096);
+  assert.equal(computeAdaptiveFluidDispatchCount(999_999, 65536), 65536);
 
+  // 2. Offline time-sliced yield & preview throttling gates
+  assert.equal(shouldYieldOfflineFrame(100, 118, 24), false);
+  assert.equal(shouldYieldOfflineFrame(100, 124, 24), true);
+  assert.equal(shouldYieldOfflineFrame(100, 150, 24), true);
 
+  assert.equal(shouldEmitOfflineScopePreview(0, 0, 119, 30, false), true);
+  assert.equal(shouldEmitOfflineScopePreview(119, 0, 119, 30, false), true);
+  assert.equal(shouldEmitOfflineScopePreview(25, 0, 119, 30, true), true);
+  assert.equal(shouldEmitOfflineScopePreview(1, 0, 119, 30, false), false);
+  assert.equal(shouldEmitOfflineScopePreview(8, 0, 119, 30, false), true);
+  assert.equal(shouldEmitOfflineScopePreview(16, 0, 119, 30, false), true);
 
+  // 3. Fast Uint32 RGBA top-down normalizer preserves pixel layout for both flipY=false and flipY=true
+  const w = 5;
+  const h = 3;
+  const src = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      src[idx] = (x * 40 + y * 10) & 255;
+      src[idx + 1] = (y * 60 + x * 5) & 255;
+      src[idx + 2] = (x + y * 30) & 255;
+      src[idx + 3] = 17; // Must force opaque 255
+    }
+  }
+  const topDownDirect = normalizeReadbackRgbaToTopDown(src, w, h, false);
+  assert.equal(topDownDirect[0], src[0]);
+  assert.equal(topDownDirect[3], 255);
+  assert.equal(topDownDirect[(2 * w + 4) * 4 + 1], src[(2 * w + 4) * 4 + 1]);
+  assert.equal(topDownDirect[(2 * w + 4) * 4 + 3], 255);
+
+  const topDownFlipped = normalizeReadbackRgbaToTopDown(src, w, h, true);
+  // Row 0 of flipped output corresponds to Row (h-1) of bottom-up src
+  assert.equal(topDownFlipped[0], src[((h - 1) * w) * 4]);
+  assert.equal(topDownFlipped[1], src[((h - 1) * w) * 4 + 1]);
+  assert.equal(topDownFlipped[3], 255);
+  assert.equal(topDownFlipped[((h - 1) * w + 3) * 4], src[3 * 4]);
+
+  // 4. VoxelPlanet fastMacro skips sparse reads cleanly when unedited, and honors edits once dirty
+  const hiPlanet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, seed: 731742, radius: 26, voxelRadius: 512 });
+  const [sx, sy, sz] = hiPlanet.spawnPosition;
+  const sLen = Math.hypot(sx, sy, sz);
+  const hit = hiPlanet.raycastTerrain(sx, sy, sz, -sx / sLen, -sy / sLen, -sz / sLen, 12);
+  assert.equal(hit.hit, true);
+  hiPlanet.streamHighResAround(hit.x, hit.y, hit.z, 'blocky', 8, 12);
+  assert.ok(hiPlanet.sparseChunks.size > 0);
+  const dMacro = hiPlanet.sampleDensity(hit.x, hit.y, hit.z, true);
+  const dFull = hiPlanet.sampleDensity(hit.x, hit.y, hit.z, false);
+  assert.ok(Math.abs(dMacro - dFull) < 0.25);
+
+  const bx = hit.x + hit.nx * hiPlanet.nativeVoxelSize * 2.0;
+  const by = hit.y + hit.ny * hiPlanet.nativeVoxelSize * 2.0;
+  const bz = hit.z + hit.nz * hiPlanet.nativeVoxelSize * 2.0;
+  hiPlanet.applyBrush(bx, by, bz, 'build', hiPlanet.nativeVoxelSize * 6, 3.0, MaterialId.Crystal);
+  assert.ok(hiPlanet.sampleDensity(bx, by, bz, true) > 0);
+});

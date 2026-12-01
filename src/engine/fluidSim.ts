@@ -586,6 +586,7 @@ export class FluidSim {
     planet: VoxelPlanet,
     onProgress?: (fraction: number, detail: string) => void,
     shouldAbort?: () => boolean,
+    options?: { skipCpuSettle?: boolean },
   ): Promise<boolean> {
     this.clear();
     const fill = planet.seedConfig.waterFill;
@@ -650,6 +651,11 @@ export class FluidSim {
           0,
         );
       }
+    }
+
+    if (options?.skipCpuSettle) {
+      onProgress?.(1, 'GPU 流体蓄水池初始化就绪');
+      return true;
     }
 
     const settleParams: PlanetaryGravityParams = {

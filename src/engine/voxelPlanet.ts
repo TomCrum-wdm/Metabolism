@@ -638,6 +638,7 @@ export class VoxelPlanet {
   public nonUniformChunks: Uint8Array;
 
   public readonly sparseChunks = new Map<string, SparseVoxelChunk>();
+  public hasSparseEdits = false;
   private brushOps: BrushOpRecord[] = [];
   private svRootBuilt = false;
   private streamFrame = 0;
@@ -1576,6 +1577,7 @@ export class VoxelPlanet {
     this.seedConfig = cfg;
     this.updateBoundsForRadius(cfg.radius, cfg.voxelRadius);
     this.sparseChunks.clear();
+    this.hasSparseEdits = false;
     this.brushOps = [];
     this.svRootBuilt = false;
     this.clearHistory();
@@ -1676,6 +1678,7 @@ export class VoxelPlanet {
     this.seedConfig = cfg;
     this.updateBoundsForRadius(cfg.radius, cfg.voxelRadius);
     this.sparseChunks.clear();
+    this.hasSparseEdits = false;
     this.brushOps = [];
     this.svRootBuilt = false;
     this.clearHistory();
@@ -1825,6 +1828,7 @@ export class VoxelPlanet {
     this.preCutawayMaterial = null;
     this.genCtx = this.buildAnalyticalContext(this.seedConfig);
     this.sparseChunks.clear();
+    this.hasSparseEdits = Boolean(snapshot.editedChunks && snapshot.editedChunks.length > 0);
     this.brushOps = [];
     this.svRootBuilt = false;
     this.clearHistory();
@@ -2290,7 +2294,11 @@ export class VoxelPlanet {
     wz: number,
     fastMacro = false,
   ): number {
-    if (this.isHighResStreaming && this.sparseChunks.size > 0) {
+    if (
+      this.isHighResStreaming &&
+      this.sparseChunks.size > 0 &&
+      (!fastMacro || this.hasSparseEdits)
+    ) {
       const sparseD = this.sampleSparseDensity(wx, wy, wz);
       if (sparseD !== null) return sparseD;
     }
@@ -2698,6 +2706,7 @@ export class VoxelPlanet {
         }
       }
       chunk.edited = direction === 'undo' ? sc.wasEditedBefore : true;
+      if (chunk.edited) this.hasSparseEdits = true;
       chunk.dirty = true;
       chunk.isEmpty = false;
       chunk.lastSeamMask = -1;
@@ -2967,6 +2976,7 @@ export class VoxelPlanet {
         if (didEdit) {
           deltaVolume += 0.001;
           chunk.edited = true;
+          this.hasSparseEdits = true;
           chunk.dirty = true;
           chunk.built = true;
           chunk.isEmpty = false;

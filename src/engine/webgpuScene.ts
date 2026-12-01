@@ -162,6 +162,8 @@ import {
   computeOfflineSubsteps,
   computeRgbHistogram,
   normalizeReadbackRgbaToTopDown,
+  shouldEmitOfflineScopePreview,
+  shouldYieldOfflineFrame,
 } from './directorCapture';
 import {
   assembleDirectorJobBlob,
@@ -2465,27 +2467,33 @@ export class PlanetarySandboxEngine {
 
   private applyMetabolismFluidOp(fop: GeologicalFluidOp): void {
     const scale = this.getPlanetScale();
+    const gpuFluidOn = this.isGpuMultiphaseFluidActive();
     if (fop.kind === 'spawn_rain') {
       const len = Math.hypot(fop.wx, fop.wy, fop.wz) || 1;
       const count = clamp(Math.round(fop.count), 1, 32);
       const nx = -fop.wx / len;
       const ny = -fop.wy / len;
       const nz = -fop.wz / len;
-      this.fluid.emitStream(fop.wx, fop.wy, fop.wz, nx, ny, nz, count, fop.radius, scale);
-      this.gpuMultiphaseFluid?.emitBurst(
-        fop.wx,
-        fop.wy,
-        fop.wz,
-        nx,
-        ny,
-        nz,
-        FluidPhase.Water,
-        count * 4,
-        fop.radius,
-        2.2 * Math.sqrt(scale),
-        286,
-      );
-      this.waterMeshDirty = true;
+      if (gpuFluidOn) {
+        this.gpuMultiphaseFluid?.emitBurst(
+          fop.wx,
+          fop.wy,
+          fop.wz,
+          nx,
+          ny,
+          nz,
+          FluidPhase.Water,
+          count * 4,
+          fop.radius,
+          2.2 * Math.sqrt(scale),
+          286,
+        );
+      } else {
+        this.fluid.emitStream(fop.wx, fop.wy, fop.wz, nx, ny, nz, count, fop.radius, scale);
+        this.waterMeshDirty = true;
+      }
+    } else if (gpuFluidOn) {
+      this.gpuMultiphaseFluid?.drainWithinRadius(fop.wx, fop.wy, fop.wz, fop.radius);
     } else {
       const drained = this.fluid.drainWithinRadius(fop.wx, fop.wy, fop.wz, fop.radius);
       if (drained > 0) this.waterMeshDirty = true;
@@ -3841,6 +3849,13 @@ export class PlanetarySandboxEngine {
   }
 
   private rebuildWaterMesh(): void {
+    if (this.isGpuMultiphaseFluidActive()) {
+      this.waterMesh.visible = false;
+      this.syncOceanSeaMeshScale();
+      this.waterMeshDirty = false;
+      return;
+    }
+    this.waterMesh.visible = true;
     const blocky = this.config.terrainRenderMode === 'blocky';
     const wData = this.fluid.extractWaterSurface(this.planet, blocky);
     const geo = new THREE.BufferGeometry();
@@ -3854,6 +3869,12 @@ export class PlanetarySandboxEngine {
   }
 
   private updateSplashInstances(): void {
+    if (this.isGpuMultiphaseFluidActive()) {
+      this.splashMesh.count = 0;
+      this.splashMesh.visible = false;
+      return;
+    }
+    this.splashMesh.visible = true;
     const count = Math.min(this.fluid.splashCount, MAX_FLUID_PARTICLES);
     this.splashMesh.count = count;
     const scale = this.getPlanetScale();
@@ -4349,22 +4370,25 @@ export class PlanetarySandboxEngine {
     }
 
     const magmaTempK = clamp(this.config.magmaInjectionTempK ?? 1450, 950, 2400);
+    const gpuFluidOn = this.isGpuMultiphaseFluidActive();
     if (!burnOnly) {
       const fluidBurst = clamp(Math.round(count * 3), 4, 48);
-      this.fluid.emitMultiphaseStream(
-        cx,
-        cy,
-        cz,
-        nx,
-        ny,
-        nz,
-        FluidPhase.Magma,
-        fluidBurst,
-        Math.max(rad, 0.35 * scale),
-        scale,
-        speedMult * 1.8,
-        magmaTempK,
-      );
+      if (!gpuFluidOn) {
+        this.fluid.emitMultiphaseStream(
+          cx,
+          cy,
+          cz,
+          nx,
+          ny,
+          nz,
+          FluidPhase.Magma,
+          fluidBurst,
+          Math.max(rad, 0.35 * scale),
+          scale,
+          speedMult * 1.8,
+          magmaTempK,
+        );
+      }
       this.gpuMultiphaseFluid?.emitBurst(
         cx,
         cy,
@@ -4847,7 +4871,11 @@ export class PlanetarySandboxEngine {
           });
         });
         this.telemetryTimer = 1;
-        this.fluid.applyRadialImpulse(m.x, m.y, m.z, m.radius * 2.2, 16 * Math.sqrt(scale), 7 * Math.sqrt(scale));
+        if (this.isGpuMultiphaseFluidActive()) {
+          this.gpuMultiphaseFluid?.applyRadialImpulse(m.x, m.y, m.z, m.radius * 2.2, 16 * Math.sqrt(scale), 7 * Math.sqrt(scale));
+        } else {
+          this.fluid.applyRadialImpulse(m.x, m.y, m.z, m.radius * 2.2, 16 * Math.sqrt(scale), 7 * Math.sqrt(scale));
+        }
         this.spawnShockwave(m.x, m.y, m.z, nrmX, nrmY, nrmZ, m.radius * 2.6, true, false);
         this.spawnDebrisBurst(m.x, m.y, m.z, nrmX, nrmY, nrmZ, m.debrisCount);
         this.addThermalHotspot(m.x, m.y, m.z, m.radius * 2.4, m.thermalDeltaC, 65);
@@ -5072,8 +5100,13 @@ export class PlanetarySandboxEngine {
       }
 
       if (vx.kind === 'blackHole') {
-        this.fluid.applyRadialImpulse(vx.x, vx.y, vx.z, vx.radius * 3.4, -22 * Math.sqrt(scale) * dt * 10, 0);
-        this.fluid.drainWithinRadius(vx.x, vx.y, vx.z, Math.max(vx.radius * 0.45, 0.5 * scale));
+        if (this.isGpuMultiphaseFluidActive()) {
+          this.gpuMultiphaseFluid?.applyRadialImpulse(vx.x, vx.y, vx.z, vx.radius * 3.4, -22 * Math.sqrt(scale) * dt * 10, 0);
+          this.gpuMultiphaseFluid?.drainWithinRadius(vx.x, vx.y, vx.z, Math.max(vx.radius * 0.45, 0.5 * scale));
+        } else {
+          this.fluid.applyRadialImpulse(vx.x, vx.y, vx.z, vx.radius * 3.4, -22 * Math.sqrt(scale) * dt * 10, 0);
+          this.fluid.drainWithinRadius(vx.x, vx.y, vx.z, Math.max(vx.radius * 0.45, 0.5 * scale));
+        }
         vx.carveTimer -= dt;
         if (vx.carveTimer <= 0) {
           vx.carveTimer = 0.35;
@@ -5093,17 +5126,31 @@ export class PlanetarySandboxEngine {
         }
       } else {
         // Tornado: drifts tangentially across planet surface, lifting fluid & scouring dirt
-        this.fluid.applySwirlVortex(
-          vx.x,
-          vx.y,
-          vx.z,
-          vx.nx,
-          vx.ny,
-          vx.nz,
-          vx.radius * 2.4,
-          14 * Math.sqrt(scale) * dt * 10,
-          9 * Math.sqrt(scale) * dt * 10,
-        );
+        if (this.isGpuMultiphaseFluidActive()) {
+          this.gpuMultiphaseFluid?.applySwirlVortex(
+            vx.x,
+            vx.y,
+            vx.z,
+            vx.nx,
+            vx.ny,
+            vx.nz,
+            vx.radius * 2.4,
+            14 * Math.sqrt(scale) * dt * 10,
+            9 * Math.sqrt(scale) * dt * 10,
+          );
+        } else {
+          this.fluid.applySwirlVortex(
+            vx.x,
+            vx.y,
+            vx.z,
+            vx.nx,
+            vx.ny,
+            vx.nz,
+            vx.radius * 2.4,
+            14 * Math.sqrt(scale) * dt * 10,
+            9 * Math.sqrt(scale) * dt * 10,
+          );
+        }
         vx.carveTimer -= dt;
         if (vx.carveTimer <= 0) {
           vx.carveTimer = 0.25;
@@ -5649,12 +5696,14 @@ export class PlanetarySandboxEngine {
         this.genCoreGroup.visible = false;
       }
 
+      const useGpuFluidAtSpawn =
+        this.isHardwareWebGpu() && (this.config.gpuMultiphaseFluidEnabled ?? true);
       let lastWaterVisualMs = 0;
       const okFluid = await this.fluid.seedInitialLakesAsync(
         this.planet,
         (fraction, detail) => {
           const now = performance.now();
-          if (now - lastWaterVisualMs >= 90 || fraction >= 0.99) {
+          if (!useGpuFluidAtSpawn && (now - lastWaterVisualMs >= 90 || fraction >= 0.99)) {
             this.rebuildWaterMesh();
             this.updateSplashInstances();
             lastWaterVisualMs = now;
@@ -5665,12 +5714,22 @@ export class PlanetarySandboxEngine {
           });
         },
         shouldAbort,
+        { skipCpuSettle: useGpuFluidAtSpawn },
       );
       if (!okFluid || shouldAbort()) return false;
 
-      emit(85, '合成地表水体网格', '提取平滑水面与流体粒子', { phaseIndex: 2 });
-      this.rebuildWaterMesh();
-      this.updateSplashInstances();
+      if (useGpuFluidAtSpawn) {
+        this.fluid.clear();
+        this.waterMesh.visible = false;
+        this.splashMesh.visible = false;
+        this.splashMesh.count = 0;
+        this.syncOceanSeaMeshScale();
+        emit(85, 'GPU 流体管线预备', '准备 WebGPU Compute 多相流体粒子', { phaseIndex: 2 });
+      } else {
+        emit(85, '合成地表水体网格', '提取平滑水面与流体粒子', { phaseIndex: 2 });
+        this.rebuildWaterMesh();
+        this.updateSplashInstances();
+      }
       renderGenFrame(true);
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (shouldAbort()) return false;
@@ -5798,9 +5857,17 @@ export class PlanetarySandboxEngine {
     this.syncScaleDependentRig();
     this.resetPlayerToSpawn();
     this.rebuildAllChunks();
-    this.fluid.seedInitialLakes(this.planet);
-    this.rebuildWaterMesh();
-    this.updateSplashInstances();
+    if (this.isHardwareWebGpu() && (this.config.gpuMultiphaseFluidEnabled ?? true)) {
+      this.fluid.clear();
+      this.waterMesh.visible = false;
+      this.splashMesh.visible = false;
+      this.splashMesh.count = 0;
+      this.syncOceanSeaMeshScale();
+    } else {
+      this.fluid.seedInitialLakes(this.planet);
+      this.rebuildWaterMesh();
+      this.updateSplashInstances();
+    }
     this.refreshGravityVisualizer();
     this.bindMetabolismToCurrentPlanet();
     this.syncGpuPipelinesFullPlanet();
@@ -5853,7 +5920,14 @@ export class PlanetarySandboxEngine {
     this.planet.importSnapshot(payload.planet);
     this.rebuildChunkCenters();
     this.syncScaleDependentRig();
-    this.fluid.importState(payload.fluid);
+    if (this.isHardwareWebGpu() && (this.config.gpuMultiphaseFluidEnabled ?? true)) {
+      this.fluid.clear();
+      this.waterMesh.visible = false;
+      this.splashMesh.visible = false;
+      this.splashMesh.count = 0;
+    } else {
+      this.fluid.importState(payload.fluid);
+    }
 
     if (payload.playerPos) {
       this.playerPos.set(payload.playerPos[0], payload.playerPos[1], payload.playerPos[2]);
@@ -5867,8 +5941,10 @@ export class PlanetarySandboxEngine {
     this.syncPlayerTransform();
 
     this.rebuildAllChunks();
-    this.rebuildWaterMesh();
-    this.updateSplashInstances();
+    if (!(this.isHardwareWebGpu() && (this.config.gpuMultiphaseFluidEnabled ?? true))) {
+      this.rebuildWaterMesh();
+      this.updateSplashInstances();
+    }
 
     this.updateConfig({
       gravityScale: payload.gravityScale ?? this.config.gravityScale,
@@ -7211,6 +7287,7 @@ export class PlanetarySandboxEngine {
     includeEditorVisuals: boolean,
   ): void {
     const scale = this.getPlanetScale();
+    const gpuFluidOn = this.isGpuMultiphaseFluidActive();
     if (advanceClock && simDt > 0) {
       const { subSteps, subDt } = computeOfflineSubsteps(simDt, 0.02);
       const gravParams = this.getGravityParams();
@@ -7233,9 +7310,26 @@ export class PlanetarySandboxEngine {
             this.syncPlayerTransform();
           }
           const activeFluidTractor = this.updateTractorBeamSolver(subDt);
-          this.fluid.step(subDt, this.planet, gravParams, 2, activeFluidTractor);
-          if (this.isTractorDragging && this.fluid.tractorCapturedCount > 0) {
-            this.waterMeshDirty = true;
+          if (gpuFluidOn && this.gpuMultiphaseFluid) {
+            if (s === 0) {
+              this.gpuMultiphaseFluid.syncUniforms({
+                planetRadius: this.planet.baseRadius,
+                surfaceAtm: this.config.atmosphere.surfacePressureAtm,
+                gravityScale: this.config.gravityScale,
+                pressureScale: this.config.fluidPressureScale ?? 1.0,
+                ambientTempK: 288.0 + computeGreenhouseBoostC(this.config.atmosphere),
+                fluidGeoCoupling: this.config.fluidGeoCouplingEnabled ?? true,
+                cutawayActive: this.planet.isInteriorCutawayEnabled(),
+              });
+            }
+            if (s < 4) {
+              this.gpuMultiphaseFluid.dispatchStep(this.renderer, subDt, false);
+            }
+          } else {
+            this.fluid.step(subDt, this.planet, gravParams, 2, activeFluidTractor);
+            if (this.isTractorDragging && this.fluid.tractorCapturedCount > 0) {
+              this.waterMeshDirty = true;
+            }
           }
           this.updateDebris(subDt);
           this.updateDynamicEntities(subDt);
@@ -7253,9 +7347,16 @@ export class PlanetarySandboxEngine {
       }
     }
 
-    this.updateSplashInstances();
-    if (this.fluid.activeCount > 0 || this.waterMeshDirty) {
-      this.rebuildWaterMesh();
+    if (gpuFluidOn) {
+      this.waterMesh.visible = false;
+      this.splashMesh.visible = false;
+      this.splashMesh.count = 0;
+      this.syncOceanSeaMeshScale();
+    } else {
+      this.updateSplashInstances();
+      if (this.fluid.activeCount > 0 || this.waterMeshDirty) {
+        this.rebuildWaterMesh();
+      }
     }
     this.syncLaserBeamVisuals();
     if (includeEditorVisuals) {
@@ -7273,9 +7374,10 @@ export class PlanetarySandboxEngine {
     abortSignal?: AbortSignal,
   ): Promise<void> {
     const rebuiltMacro = this.updateChunksWithLod(this.planet.totalChunks);
-    let rebuiltAny = forceCompile || rebuiltMacro > 0 || this.fluid.activeCount > 0;
+    let rebuiltAny = forceCompile || rebuiltMacro > 0;
 
     if (this.planet.isHighResStreaming) {
+      let lastYield = performance.now();
       for (let pass = 0; pass < 1200; pass++) {
         if (abortSignal?.aborted) {
           throw new DOMException('Director offline render aborted', 'AbortError');
@@ -7285,7 +7387,9 @@ export class PlanetarySandboxEngine {
           rebuiltAny = true;
         }
         if (!batch || batch.pendingTotal === 0) break;
-        if (pass % 10 === 9) {
+        const now = performance.now();
+        if (now - lastYield >= 20) {
+          lastYield = now;
           await new Promise((r) => setTimeout(r, 0));
         }
       }
@@ -7311,18 +7415,12 @@ export class PlanetarySandboxEngine {
     });
   }
 
-  private async renderTargetToRgbaTopDown(
+  private async readCaptureTargetToRgbaTopDown(
     captureRT: THREE.RenderTarget,
     width: number,
     height: number,
     outRgba?: Uint8ClampedArray,
   ): Promise<Uint8ClampedArray> {
-    this.renderer.setOutputRenderTarget(captureRT);
-    try {
-      this.renderActiveScene();
-    } finally {
-      this.renderer.setOutputRenderTarget(null);
-    }
     const rawPixels = await this.renderer.readRenderTargetPixelsAsync(
       captureRT,
       0,
@@ -7341,6 +7439,21 @@ export class PlanetarySandboxEngine {
       this.isUsingWebGLBackend(),
       outRgba,
     );
+  }
+
+  private async renderTargetToRgbaTopDown(
+    captureRT: THREE.RenderTarget,
+    width: number,
+    height: number,
+    outRgba?: Uint8ClampedArray,
+  ): Promise<Uint8ClampedArray> {
+    this.renderer.setOutputRenderTarget(captureRT);
+    try {
+      this.renderActiveScene();
+    } finally {
+      this.renderer.setOutputRenderTarget(null);
+    }
+    return this.readCaptureTargetToRgbaTopDown(captureRT, width, height, outRgba);
   }
 
   private async renderTargetAccumulatedRgbaTopDown(
@@ -7569,16 +7682,23 @@ export class PlanetarySandboxEngine {
     this.isOfflineRendering = true;
     const renderT0 = performance.now();
 
-    // Dedicated GPU RenderTarget & CPU 2D staging buffers (immune to WebGL/WebGPU swapchain clears & alpha YUV green-screen)
-    const captureRT = this.createOfflineCaptureTarget(renderW, renderH);
-    const rgbaBuf = new Uint8ClampedArray(renderW * renderH * 4);
+    // Double-buffered ping-pong RenderTargets & CPU staging buffers to overlap GPU readback with next frame render
+    const captureRTs: [THREE.RenderTarget, THREE.RenderTarget] = [
+      this.createOfflineCaptureTarget(renderW, renderH),
+      this.createOfflineCaptureTarget(renderW, renderH),
+    ];
+    const rgbaBufs: [Uint8ClampedArray, Uint8ClampedArray] = [
+      new Uint8ClampedArray(renderW * renderH * 4),
+      new Uint8ClampedArray(renderW * renderH * 4),
+    ];
 
     const srcCanvas2D = document.createElement('canvas');
     srcCanvas2D.width = renderW;
     srcCanvas2D.height = renderH;
     const srcCtx2D = srcCanvas2D.getContext('2d', { alpha: false, willReadFrequently: true });
     if (!srcCtx2D) {
-      captureRT.dispose();
+      captureRTs[0].dispose();
+      captureRTs[1].dispose();
       throw new Error('Failed to create offline staging 2D canvas context');
     }
 
@@ -7608,6 +7728,10 @@ export class PlanetarySandboxEngine {
 
     let encoder: WebCodecsEnc | null = null;
     let encoderClosed = false;
+    let pendingRead: {
+      frameIdx: number;
+      readPromise: Promise<Uint8ClampedArray>;
+    } | null = null;
 
     try {
       const offlineQual = resolveDirectorOfflineQuality(savedQuality, plan.offlineQuality);
@@ -7633,7 +7757,7 @@ export class PlanetarySandboxEngine {
         isConfigSupported: (cfg: Record<string, unknown>) => Promise<{ supported?: boolean }>;
       };
       type VideoFrameCtor = new (
-        source: BufferSource | HTMLCanvasElement,
+        source: BufferSource | Uint8ClampedArray | HTMLCanvasElement,
         init: Record<string, unknown>,
       ) => { close: () => void };
 
@@ -7764,6 +7888,107 @@ export class PlanetarySandboxEngine {
       const keyframeInterval = Math.max(12, Math.min(120, fps));
       const frameDurUs = Math.round(1_000_000 / fps);
       const needsResample = activeEncodeW !== renderW || activeEncodeH !== renderH;
+      const usePipelinedReadback = offlineQual.offlineAccumSamples <= 1;
+      let lastYieldMs = performance.now();
+
+      const processEncodedFrame = async (fIdx: number, rgbaPixels: Uint8ClampedArray) => {
+        const wantScopePreview = shouldEmitOfflineScopePreview(
+          fIdx,
+          0,
+          totalFrames - 1,
+          fps,
+          false,
+        );
+        const wantsCanvasFrame =
+          needsResample || !encoder || !muxer || !g.VideoFrame || wantScopePreview;
+
+        if (wantsCanvasFrame) {
+          cachedImageData = blitRgbaTopDownToCanvas2D(
+            rgbaPixels,
+            renderW,
+            renderH,
+            srcCanvas2D,
+            srcCtx2D,
+            needsResample ? encodeCanvas2D : undefined,
+            needsResample ? encodeCtx2D : null,
+            cachedImageData,
+          );
+        }
+
+        if (encoder && muxer && g.VideoFrame) {
+          while (encoder.encodeQueueSize >= 16) {
+            await new Promise((r) => setTimeout(r, 2));
+          }
+          const timestampUs = Math.round((fIdx * 1_000_000) / fps);
+          const framePixels = needsResample
+            ? encodeCtx2D.getImageData(0, 0, activeEncodeW, activeEncodeH).data
+            : rgbaPixels;
+
+          let vf: { close: () => void };
+          try {
+            vf = new g.VideoFrame(framePixels, {
+              format: 'RGBA',
+              codedWidth: activeEncodeW,
+              codedHeight: activeEncodeH,
+              timestamp: timestampUs,
+              duration: frameDurUs,
+            });
+          } catch {
+            if (!wantsCanvasFrame) {
+              cachedImageData = blitRgbaTopDownToCanvas2D(
+                rgbaPixels,
+                renderW,
+                renderH,
+                srcCanvas2D,
+                srcCtx2D,
+                needsResample ? encodeCanvas2D : undefined,
+                needsResample ? encodeCtx2D : null,
+                cachedImageData,
+              );
+            }
+            vf = new g.VideoFrame(encodeCanvas2D, {
+              timestamp: timestampUs,
+              duration: frameDurUs,
+            });
+          }
+          encoder.encode(vf, { keyFrame: fIdx % keyframeInterval === 0 });
+          vf.close();
+        } else {
+          const pngBlob = await this.canvasToBlob(encodeCanvas2D, 'image/png');
+          const ab = await pngBlob.arrayBuffer();
+          const numStr = String(fIdx).padStart(5, '0');
+          tarEntries.push({
+            name: `frame_${numStr}.png`,
+            data: new Uint8Array(ab),
+          });
+        }
+
+        const nowMs = performance.now();
+        const elapsedSec = (nowMs - renderT0) / 1000;
+        const doneCount = fIdx + 1;
+        const etaSec = doneCount > 0 ? (elapsedSec / doneCount) * (totalFrames - doneCount) : 0;
+
+        let previewDataUrl: string | undefined;
+        if (thumbCtx && wantScopePreview) {
+          thumbCtx.fillStyle = '#040711';
+          thumbCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+          thumbCtx.drawImage(srcCanvas2D, 0, 0, thumbCanvas.width, thumbCanvas.height);
+          previewDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
+        }
+
+        onProgress({
+          frame: doneCount,
+          totalFrames,
+          percent: Math.round((doneCount / totalFrames) * 1000) / 10,
+          elapsedSec,
+          etaSec,
+          actualWidth: activeEncodeW,
+          actualHeight: activeEncodeH,
+          encoderLabel,
+          statusText: `GPU 全量加速渲染中 · 第 ${doneCount}/${totalFrames} 帧`,
+          previewDataUrl,
+        });
+      };
 
       for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
         if (abortSignal?.aborted) {
@@ -7822,7 +8047,6 @@ export class PlanetarySandboxEngine {
           focusDist,
         );
 
-        // Zero-budget-cap full convergence: wait until ALL pending macro & SVO chunks complete
         await this.convergeOfflineGeometryAndShaders(
           frameIdx === 0,
           {
@@ -7833,118 +8057,56 @@ export class PlanetarySandboxEngine {
           abortSignal,
         );
 
-        // GPU-synchronized offscreen render with optional subpixel Halton jitter accumulation & RGBA top-down readback
-        await this.renderTargetAccumulatedRgbaTopDown(
-          captureRT,
-          renderW,
-          renderH,
-          offlineQual.offlineAccumSamples,
-          rgbaBuf,
-          abortSignal,
-        );
+        if (usePipelinedReadback) {
+          const slot = frameIdx & 1;
+          this.camera.clearViewOffset();
+          this.renderer.setOutputRenderTarget(captureRTs[slot]);
+          try {
+            this.renderActiveScene();
+          } finally {
+            this.renderer.setOutputRenderTarget(null);
+          }
 
-        const wantsCanvasFrame =
-          needsResample ||
-          !encoder ||
-          !muxer ||
-          !g.VideoFrame ||
-          frameIdx === 0 ||
-          frameIdx === totalFrames - 1 ||
-          frameIdx % Math.max(4, Math.floor(fps / 6)) === 0;
+          if (pendingRead) {
+            const prevPixels = await pendingRead.readPromise;
+            const prevIdx = pendingRead.frameIdx;
+            pendingRead = null;
+            await processEncodedFrame(prevIdx, prevPixels);
+          }
 
-        if (wantsCanvasFrame) {
-          cachedImageData = blitRgbaTopDownToCanvas2D(
-            rgbaBuf,
+          pendingRead = {
+            frameIdx,
+            readPromise: this.readCaptureTargetToRgbaTopDown(
+              captureRTs[slot],
+              renderW,
+              renderH,
+              rgbaBufs[slot],
+            ),
+          };
+        } else {
+          await this.renderTargetAccumulatedRgbaTopDown(
+            captureRTs[0],
             renderW,
             renderH,
-            srcCanvas2D,
-            srcCtx2D,
-            needsResample ? encodeCanvas2D : undefined,
-            needsResample ? encodeCtx2D : null,
-            cachedImageData,
+            offlineQual.offlineAccumSamples,
+            rgbaBufs[0],
+            abortSignal,
           );
+          await processEncodedFrame(frameIdx, rgbaBufs[0]);
         }
 
-        if (encoder && muxer && g.VideoFrame) {
-          while (encoder.encodeQueueSize >= 6) {
-            await new Promise((r) => setTimeout(r, 4));
-          }
-          const timestampUs = Math.round((frameIdx * 1_000_000) / fps);
-          const framePixels = needsResample
-            ? encodeCtx2D.getImageData(0, 0, activeEncodeW, activeEncodeH).data
-            : rgbaBuf;
-
-          let vf: { close: () => void };
-          try {
-            vf = new g.VideoFrame(framePixels, {
-              format: 'RGBA',
-              codedWidth: activeEncodeW,
-              codedHeight: activeEncodeH,
-              timestamp: timestampUs,
-              duration: frameDurUs,
-            });
-          } catch {
-            if (!wantsCanvasFrame) {
-              cachedImageData = blitRgbaTopDownToCanvas2D(
-                rgbaBuf,
-                renderW,
-                renderH,
-                srcCanvas2D,
-                srcCtx2D,
-                needsResample ? encodeCanvas2D : undefined,
-                needsResample ? encodeCtx2D : null,
-                cachedImageData,
-              );
-            }
-            vf = new g.VideoFrame(encodeCanvas2D, {
-              timestamp: timestampUs,
-              duration: frameDurUs,
-            });
-          }
-          encoder.encode(vf, { keyFrame: frameIdx % keyframeInterval === 0 });
-          vf.close();
-        } else {
-          const pngBlob = await this.canvasToBlob(encodeCanvas2D, 'image/png');
-          const ab = await pngBlob.arrayBuffer();
-          const numStr = String(frameIdx).padStart(5, '0');
-          tarEntries.push({
-            name: `frame_${numStr}.png`,
-            data: new Uint8Array(ab),
-          });
+        const nowYieldCheck = performance.now();
+        if (shouldYieldOfflineFrame(lastYieldMs, nowYieldCheck, 24)) {
+          lastYieldMs = nowYieldCheck;
+          await new Promise((r) => setTimeout(r, 0));
         }
+      }
 
-        const nowMs = performance.now();
-        const elapsedSec = (nowMs - renderT0) / 1000;
-        const doneCount = frameIdx + 1;
-        const etaSec = doneCount > 0 ? (elapsedSec / doneCount) * (totalFrames - doneCount) : 0;
-
-        let previewDataUrl: string | undefined;
-        if (
-          thumbCtx &&
-          (frameIdx === 0 ||
-            frameIdx === totalFrames - 1 ||
-            frameIdx % Math.max(4, Math.floor(fps / 6)) === 0)
-        ) {
-          thumbCtx.fillStyle = '#040711';
-          thumbCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
-          thumbCtx.drawImage(srcCanvas2D, 0, 0, thumbCanvas.width, thumbCanvas.height);
-          previewDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
-        }
-
-        onProgress({
-          frame: doneCount,
-          totalFrames,
-          percent: Math.round((doneCount / totalFrames) * 1000) / 10,
-          elapsedSec,
-          etaSec,
-          actualWidth: activeEncodeW,
-          actualHeight: activeEncodeH,
-          encoderLabel,
-          statusText: `全量物理&体素逐帧渲染中 · 第 ${doneCount}/${totalFrames} 帧`,
-          previewDataUrl,
-        });
-
-        await new Promise((r) => setTimeout(r, 0));
+      if (pendingRead) {
+        const finalPixels = await pendingRead.readPromise;
+        const finalIdx = pendingRead.frameIdx;
+        pendingRead = null;
+        await processEncodedFrame(finalIdx, finalPixels);
       }
 
       const seedTag = this.planet.seedConfig.seed;
@@ -7994,6 +8156,13 @@ export class PlanetarySandboxEngine {
         encoderLabel,
       };
     } finally {
+      if (pendingRead) {
+        try {
+          await pendingRead.readPromise;
+        } catch {
+          // ignore pending readback cleanup failure on abort/error
+        }
+      }
       if (encoder && !encoderClosed) {
         try {
           encoder.close();
@@ -8003,7 +8172,8 @@ export class PlanetarySandboxEngine {
       }
       this.renderer.setOutputRenderTarget(null);
       this.renderer.setRenderTarget(null);
-      captureRT.dispose();
+      captureRTs[0].dispose();
+      captureRTs[1].dispose();
 
       this.camera.clearViewOffset();
       this.camera.position.copy(savedPos);
@@ -8240,15 +8410,20 @@ export class PlanetarySandboxEngine {
             floorMaterial: MaterialId.Crystal,
           });
         });
-        this.fluid.applyRadialImpulse(hx, hy, hz, effRad * 2.8, 28 * Math.sqrt(scale), 14 * Math.sqrt(scale));
-        this.fluid.drainWithinRadius(hx, hy, hz, effRad * 0.9);
+        if (this.isGpuMultiphaseFluidActive()) {
+          this.gpuMultiphaseFluid!.applyRadialImpulse(hx, hy, hz, effRad * 2.8, 28 * Math.sqrt(scale), 14 * Math.sqrt(scale));
+          this.gpuMultiphaseFluid!.drainWithinRadius(hx, hy, hz, effRad * 0.9);
+        } else {
+          this.fluid.applyRadialImpulse(hx, hy, hz, effRad * 2.8, 28 * Math.sqrt(scale), 14 * Math.sqrt(scale));
+          this.fluid.drainWithinRadius(hx, hy, hz, effRad * 0.9);
+          this.waterMeshDirty = true;
+        }
         this.spawnMagmaBurst(hx, hy, hz, nx, ny, nz, 14, effRad * 0.35, 1.35, false);
         this.spawnShockwave(hx, hy, hz, nx, ny, nz, effRad * 2.9, true, true);
         this.spawnDebrisBurst(hx, hy, hz, nx, ny, nz, 14, 18, effStr);
         this.addThermalHotspot(hx, hy, hz, effRad * 2.8, 860 * effStr, 55);
         this.updateChunksWithLod(64);
         this.updateHighResStreaming({ hit: true, distance: 0, x: hx, y: hy, z: hz, nx, ny, nz }, 64);
-        this.waterMeshDirty = true;
         break;
       }
       case 'crater': {
@@ -8264,7 +8439,7 @@ export class PlanetarySandboxEngine {
         this.addThermalHotspot(hx, hy, hz, effRad * 2.0, 260 * effStr, 60);
         this.updateChunksWithLod(56);
         this.updateHighResStreaming({ hit: true, distance: 0, x: hx, y: hy, z: hz, nx, ny, nz }, 56);
-        this.waterMeshDirty = true;
+        if (!this.isGpuMultiphaseFluidActive()) this.waterMeshDirty = true;
         break;
       }
       case 'meteorShower': {
@@ -8304,25 +8479,58 @@ export class PlanetarySandboxEngine {
       }
       case 'waterFlood': {
         const streamCount = clamp(Math.round(18 * ev.strength), 8, 64);
-        this.fluid.emitStream(hx, hy, hz, nx, ny, nz, streamCount, effRad * 0.85, scale);
-        this.fluid.applyRadialImpulse(hx, hy, hz, effRad * 1.5, 4.5 * Math.sqrt(scale), 3.0 * Math.sqrt(scale));
-        this.waterMeshDirty = true;
+        if (this.isGpuMultiphaseFluidActive()) {
+          this.gpuMultiphaseFluid!.emitBurst(
+            hx,
+            hy,
+            hz,
+            nx,
+            ny,
+            nz,
+            FluidPhase.Water,
+            streamCount * 5,
+            effRad * 0.85,
+            3.2 * Math.sqrt(scale),
+            289,
+          );
+          this.gpuMultiphaseFluid!.applyRadialImpulse(hx, hy, hz, effRad * 1.5, 4.5 * Math.sqrt(scale), 3.0 * Math.sqrt(scale));
+        } else {
+          this.fluid.emitStream(hx, hy, hz, nx, ny, nz, streamCount, effRad * 0.85, scale);
+          this.fluid.applyRadialImpulse(hx, hy, hz, effRad * 1.5, 4.5 * Math.sqrt(scale), 3.0 * Math.sqrt(scale));
+          this.waterMeshDirty = true;
+        }
         break;
       }
       case 'drain': {
-        this.fluid.drainWithinRadius(hx, hy, hz, Math.max(effRad * 1.35, 1.2 * scale));
-        this.waterMeshDirty = true;
+        const drainRad = Math.max(effRad * 1.35, 1.2 * scale);
+        if (this.isGpuMultiphaseFluidActive()) {
+          this.gpuMultiphaseFluid!.drainWithinRadius(hx, hy, hz, drainRad);
+        } else {
+          this.fluid.drainWithinRadius(hx, hy, hz, drainRad);
+          this.waterMeshDirty = true;
+        }
         break;
       }
       case 'tractorBurst': {
-        this.fluid.applyRadialImpulse(
-          hx,
-          hy,
-          hz,
-          effRad * 2.2,
-          16 * effStr * Math.sqrt(scale),
-          14 * effStr * Math.sqrt(scale),
-        );
+        if (this.isGpuMultiphaseFluidActive()) {
+          this.gpuMultiphaseFluid!.applyRadialImpulse(
+            hx,
+            hy,
+            hz,
+            effRad * 2.2,
+            16 * effStr * Math.sqrt(scale),
+            14 * effStr * Math.sqrt(scale),
+          );
+        } else {
+          this.fluid.applyRadialImpulse(
+            hx,
+            hy,
+            hz,
+            effRad * 2.2,
+            16 * effStr * Math.sqrt(scale),
+            14 * effStr * Math.sqrt(scale),
+          );
+        }
         this.spawnDebrisBurst(hx, hy, hz, nx, ny, nz, 10, 14 * effStr, effStr);
         this.spawnShockwave(hx, hy, hz, nx, ny, nz, effRad * 2.0, false, false);
         break;
@@ -8347,13 +8555,18 @@ export class PlanetarySandboxEngine {
   public setDirectorTimelineLocked(locked: boolean): void {
     this.directorTimelineLocked = locked;
     if (locked) {
+      const gpuFluidCount = this.isGpuMultiphaseFluidActive()
+        ? (this.gpuMultiphaseFluid?.getActiveSlotCeiling() ?? 0)
+        : 0;
       this.directorWaterBaseCount = Math.max(
         this.fluid.activeCount,
+        gpuFluidCount,
         Math.round(560 * this.planet.seedConfig.waterFill),
         320,
       );
     } else {
       this.directorWaterBaseCount = null;
+      this.gpuMultiphaseFluid?.setVolumeScale(1.0);
       this.activeSolarIntensity = 1.0;
       this.solarIntensityNode.value = 1.0;
       if (this.sunLight) {
@@ -8419,21 +8632,25 @@ export class PlanetarySandboxEngine {
       this.syncEnvironmentUniforms();
 
       if (env.waterVolume !== null) {
-        const baseWater =
-          this.directorWaterBaseCount ??
-          Math.max(480, Math.round(560 * this.planet.seedConfig.waterFill));
-        const targetWater = Math.round(
-          clamp(baseWater * clamp(env.waterVolume, 0, 2.5), 0, MAX_FLUID_PARTICLES),
-        );
-        const waterChanged = this.fluid.setTargetParticleCount(
-          this.planet,
-          targetWater,
-          Math.round(t * 10) + 1,
-        );
-        if (waterChanged) {
-          this.rebuildWaterMesh();
-          this.updateSplashInstances();
-          this.waterMeshDirty = false;
+        if (this.isGpuMultiphaseFluidActive()) {
+          this.gpuMultiphaseFluid!.setVolumeScale(clamp(env.waterVolume, 0, 2.5));
+        } else {
+          const baseWater =
+            this.directorWaterBaseCount ??
+            Math.max(480, Math.round(560 * this.planet.seedConfig.waterFill));
+          const targetWater = Math.round(
+            clamp(baseWater * clamp(env.waterVolume, 0, 2.5), 0, MAX_FLUID_PARTICLES),
+          );
+          const waterChanged = this.fluid.setTargetParticleCount(
+            this.planet,
+            targetWater,
+            Math.round(t * 10) + 1,
+          );
+          if (waterChanged) {
+            this.rebuildWaterMesh();
+            this.updateSplashInstances();
+            this.waterMeshDirty = false;
+          }
         }
       }
     }
@@ -8556,15 +8773,22 @@ export class PlanetarySandboxEngine {
     this.isOfflineRendering = true;
     const renderT0 = performance.now();
 
-    const captureRT = this.createOfflineCaptureTarget(renderW, renderH);
-    const rgbaBuf = new Uint8ClampedArray(renderW * renderH * 4);
+    const captureRTs: [THREE.RenderTarget, THREE.RenderTarget] = [
+      this.createOfflineCaptureTarget(renderW, renderH),
+      this.createOfflineCaptureTarget(renderW, renderH),
+    ];
+    const rgbaBufs: [Uint8ClampedArray, Uint8ClampedArray] = [
+      new Uint8ClampedArray(renderW * renderH * 4),
+      new Uint8ClampedArray(renderW * renderH * 4),
+    ];
 
     const srcCanvas2D = document.createElement('canvas');
     srcCanvas2D.width = renderW;
     srcCanvas2D.height = renderH;
     const srcCtx2D = srcCanvas2D.getContext('2d', { alpha: false, willReadFrequently: true });
     if (!srcCtx2D) {
-      captureRT.dispose();
+      captureRTs[0].dispose();
+      captureRTs[1].dispose();
       throw new Error('Failed to create offline staging 2D canvas context');
     }
 
@@ -8596,6 +8820,14 @@ export class PlanetarySandboxEngine {
     let encoderClosed = false;
     const jobId = options.resumeJob?.id ?? `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     let jobRecord: RenderCheckpointJob | null = null;
+    let pendingRead: {
+      frameIdx: number;
+      isCpBoundary: boolean;
+      aspectMask: EvaluatedPostFxState['aspectMask'];
+      frameStartMs: number;
+      readPromise: Promise<Uint8ClampedArray>;
+    } | null = null;
+    let pendingCpSavePromise: Promise<void> | null = null;
 
     try {
       const offlineQual = resolveDirectorOfflineQuality(savedQuality, project.offlineQuality);
@@ -8622,7 +8854,7 @@ export class PlanetarySandboxEngine {
         isConfigSupported: (cfg: Record<string, unknown>) => Promise<{ supported?: boolean }>;
       };
       type VideoFrameCtor = new (
-        source: BufferSource | HTMLCanvasElement,
+        source: BufferSource | Uint8ClampedArray | HTMLCanvasElement,
         init: Record<string, unknown>,
       ) => { close: () => void };
 
@@ -8798,7 +9030,13 @@ export class PlanetarySandboxEngine {
         if (latestCp) {
           this.planet.importSnapshot(latestCp.planet);
           this.rebuildChunkCenters();
-          this.fluid.importState(latestCp.fluid);
+          if (this.isGpuMultiphaseFluidActive()) {
+            this.fluid.clear();
+            this.syncGpuPipelinesFullPlanet();
+          } else {
+            this.fluid.importState(latestCp.fluid);
+            this.rebuildWaterMesh();
+          }
           this.thermalHotspots = latestCp.hotspots.map((h) => ({ ...h }));
           this.simTimeSec = latestCp.simTimeSec;
           this.simTimeNode.value = latestCp.simTimeSec;
@@ -8811,7 +9049,6 @@ export class PlanetarySandboxEngine {
           this.playerPos.set(latestCp.playerPos[0], latestCp.playerPos[1], latestCp.playerPos[2]);
           this.playerFwd.set(latestCp.playerFwd[0], latestCp.playerFwd[1], latestCp.playerFwd[2]).normalize();
           this.rebuildAllChunks();
-          this.rebuildWaterMesh();
         }
       }
 
@@ -8839,9 +9076,199 @@ export class PlanetarySandboxEngine {
       };
       await saveRenderJobToDb(jobRecord);
 
+      const usePipelinedReadback = offlineQual.offlineAccumSamples <= 1;
+      let lastYieldMs = performance.now();
+      let lastHistogram: ReturnType<typeof computeRgbHistogram> | null = null;
+
+      const processProjectFrame = async (
+        fIdx: number,
+        cpBoundary: boolean,
+        aspectMask: EvaluatedPostFxState['aspectMask'],
+        fStartMs: number,
+        rgbaPixels: Uint8ClampedArray,
+      ) => {
+        const wantScopePreview =
+          shouldEmitOfflineScopePreview(fIdx, startFrame, endFrame, fps, cpBoundary) ||
+          !lastHistogram;
+        const wantsAspectMatte = aspectMask !== 'none';
+        const wantsCanvasFrame =
+          needsResample ||
+          wantsAspectMatte ||
+          !useWebm ||
+          !encoder ||
+          !g.VideoFrame ||
+          wantScopePreview;
+
+        if (wantsCanvasFrame) {
+          cachedImageData = blitRgbaTopDownToCanvas2D(
+            rgbaPixels,
+            renderW,
+            renderH,
+            srcCanvas2D,
+            srcCtx2D,
+            needsResample ? encodeCanvas2D : undefined,
+            needsResample ? encodeCtx2D : null,
+            cachedImageData,
+          );
+          if (wantsAspectMatte) {
+            applyAspectMatteToCanvas2D(
+              encodeCtx2D,
+              activeEncodeW,
+              activeEncodeH,
+              aspectMask,
+            );
+          }
+        }
+
+        const histogram = wantScopePreview
+          ? computeRgbHistogram(rgbaPixels, 32, 48)
+          : lastHistogram!;
+        lastHistogram = histogram;
+
+        let thumbDataUrl = '';
+        if (thumbCtx && wantScopePreview) {
+          thumbCtx.fillStyle = '#040711';
+          thumbCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+          thumbCtx.drawImage(
+            wantsAspectMatte ? encodeCanvas2D : srcCanvas2D,
+            0,
+            0,
+            thumbCanvas.width,
+            thumbCanvas.height,
+          );
+          thumbDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
+        }
+
+        const frameRenderMs = performance.now() - fStartMs;
+
+        if (useWebm && encoder && g.VideoFrame) {
+          while (encoder.encodeQueueSize >= 16) {
+            await new Promise((r) => setTimeout(r, 2));
+          }
+          const timestampUs = Math.round((fIdx * 1_000_000) / fps);
+          pendingChunkQueue.push({
+            frameIdx: fIdx,
+            timestampUs,
+            thumbDataUrl,
+            renderMs: frameRenderMs,
+            meanLuma: histogram.meanLuma,
+            alphaMin: histogram.alphaMin,
+            histogram,
+          });
+
+          const framePixels =
+            needsResample || wantsAspectMatte
+              ? encodeCtx2D.getImageData(0, 0, activeEncodeW, activeEncodeH).data
+              : rgbaPixels;
+
+          let vf: { close: () => void };
+          try {
+            vf = new g.VideoFrame(framePixels, {
+              format: 'RGBA',
+              codedWidth: activeEncodeW,
+              codedHeight: activeEncodeH,
+              timestamp: timestampUs,
+              duration: frameDurUs,
+            });
+          } catch {
+            if (!wantsCanvasFrame) {
+              cachedImageData = blitRgbaTopDownToCanvas2D(
+                rgbaPixels,
+                renderW,
+                renderH,
+                srcCanvas2D,
+                srcCtx2D,
+                needsResample ? encodeCanvas2D : undefined,
+                needsResample ? encodeCtx2D : null,
+                cachedImageData,
+              );
+            }
+            vf = new g.VideoFrame(encodeCanvas2D, {
+              timestamp: timestampUs,
+              duration: frameDurUs,
+            });
+          }
+          const forceKey = cpBoundary || fIdx === startFrame;
+          encoder.encode(vf, { keyFrame: forceKey });
+          vf.close();
+        } else {
+          const pngBlob = await this.canvasToBlob(encodeCanvas2D, 'image/png');
+          const ab = await pngBlob.arrayBuffer();
+          await saveEncodedFrameChunkToDb({
+            jobId,
+            frameIdx: fIdx,
+            timestampUs: Math.round((fIdx * 1_000_000) / fps),
+            isKeyFrame: true,
+            isPng: true,
+            payload: ab,
+            thumbDataUrl,
+            renderMs: frameRenderMs,
+            meanLuma: histogram.meanLuma,
+            alphaMin: histogram.alphaMin,
+            histogram,
+          });
+        }
+
+        if (chunkSavePromises.length >= 12) {
+          await Promise.all(chunkSavePromises);
+          chunkSavePromises = [];
+        }
+
+        const completedInRange = fIdx - startFrame + 1;
+        if (jobRecord) {
+          jobRecord.completedFrames = completedInRange;
+          jobRecord.updatedAt = Date.now();
+          if (cpBoundary || fIdx === endFrame) {
+            await saveRenderJobToDb(jobRecord);
+          }
+        }
+
+        const elapsedSec = (performance.now() - renderT0) / 1000;
+        const processedThisRun = fIdx - resumeFrame + 1;
+        const etaSec =
+          processedThisRun > 0 ? (elapsedSec / processedThisRun) * (endFrame - fIdx) : 0;
+
+        options.onProgress({
+          jobId,
+          frame: fIdx,
+          totalFrames: range.totalFrames,
+          completedInRange,
+          rangeTotal: totalRangeFrames,
+          percent: Math.round((completedInRange / totalRangeFrames) * 1000) / 10,
+          elapsedSec,
+          etaSec,
+          frameRenderMs,
+          actualWidth: activeEncodeW,
+          actualHeight: activeEncodeH,
+          encoderLabel,
+          statusText: `GPU 流水线渲染 · 帧 ${fIdx + 1}/${endFrame + 1} (${offlineQual.offlineAccumSamples}×SSAA)`,
+          previewDataUrl: thumbDataUrl || undefined,
+          histogram,
+          meanLuma: histogram.meanLuma,
+          alphaMin: histogram.alphaMin,
+          checkpointSaved: cpBoundary,
+        });
+      };
+
       let prevTimeSec = resumeFrame * dt;
       for (let frameIdx = resumeFrame; frameIdx <= endFrame; frameIdx++) {
         if (options.shouldPause?.()) {
+          if (pendingRead) {
+            const prevPixels = await pendingRead.readPromise;
+            const prev = pendingRead;
+            pendingRead = null;
+            await processProjectFrame(
+              prev.frameIdx,
+              prev.isCpBoundary,
+              prev.aspectMask,
+              prev.frameStartMs,
+              prevPixels,
+            );
+          }
+          if (pendingCpSavePromise) {
+            await pendingCpSavePromise;
+            pendingCpSavePromise = null;
+          }
           // Save clean simulation checkpoint right before yielding pause
           if (encoder && !encoderClosed) {
             await encoder.flush();
@@ -8874,6 +9301,22 @@ export class PlanetarySandboxEngine {
         }
 
         if (options.abortSignal?.aborted) {
+          if (pendingRead) {
+            try {
+              await pendingRead.readPromise;
+            } catch {
+              // ignore pending readback error on abort
+            }
+            pendingRead = null;
+          }
+          if (pendingCpSavePromise) {
+            try {
+              await pendingCpSavePromise;
+            } catch {
+              // ignore
+            }
+            pendingCpSavePromise = null;
+          }
           if (encoder && !encoderClosed) {
             try {
               await encoder.flush();
@@ -8901,9 +9344,13 @@ export class PlanetarySandboxEngine {
         const isCpBoundary =
           frameIdx === startFrame || (frameIdx - startFrame) % keyframeInterval === 0;
 
-        // Save IndexedDB physical snapshot at every checkpoint/keyframe boundary before advancing
+        // Overlap IndexedDB simulation snapshot save without stalling GPU pipeline
         if (isCpBoundary) {
-          await saveSimulationCheckpointToDb({
+          if (pendingCpSavePromise) {
+            await pendingCpSavePromise;
+            pendingCpSavePromise = null;
+          }
+          const cpSnapshot = {
             jobId,
             frameIdx,
             createdAt: Date.now(),
@@ -8914,10 +9361,12 @@ export class PlanetarySandboxEngine {
             fluid: this.fluid.exportState(),
             hotspots: this.thermalHotspots.map((h) => ({ ...h })),
             firedEventIds: Array.from(firedEventIds),
-            playerPos: [this.playerPos.x, this.playerPos.y, this.playerPos.z],
-            playerFwd: [this.playerFwd.x, this.playerFwd.y, this.playerFwd.z],
+            playerPos: [this.playerPos.x, this.playerPos.y, this.playerPos.z] as [number, number, number],
+            playerFwd: [this.playerFwd.x, this.playerFwd.y, this.playerFwd.z] as [number, number, number],
+          };
+          pendingCpSavePromise = saveSimulationCheckpointToDb(cpSnapshot).then(() => {
+            if (jobRecord) jobRecord.lastCheckpointFrame = frameIdx;
           });
-          jobRecord.lastCheckpointFrame = frameIdx;
         }
 
         // Advance simulation + evaluate timeline tracks & timed world events
@@ -8959,152 +9408,81 @@ export class PlanetarySandboxEngine {
           options.abortSignal,
         );
 
-        await this.renderTargetAccumulatedRgbaTopDown(
-          captureRT,
-          renderW,
-          renderH,
-          offlineQual.offlineAccumSamples,
-          rgbaBuf,
-          options.abortSignal,
-        );
-
-        const wantsAspectMatte = evaluated.pfx.aspectMask !== 'none';
-        const wantsCanvasFrame =
-          needsResample || wantsAspectMatte || !useWebm || !encoder || !g.VideoFrame;
-
-        // Always update srcCanvas2D when resampled/matted or generating thumbnail
-        cachedImageData = blitRgbaTopDownToCanvas2D(
-          rgbaBuf,
-          renderW,
-          renderH,
-          srcCanvas2D,
-          srcCtx2D,
-          needsResample ? encodeCanvas2D : undefined,
-          needsResample ? encodeCtx2D : null,
-          cachedImageData,
-        );
-        if (wantsAspectMatte) {
-          applyAspectMatteToCanvas2D(
-            encodeCtx2D,
-            activeEncodeW,
-            activeEncodeH,
-            evaluated.pfx.aspectMask,
-          );
-        }
-
-        const histogram = computeRgbHistogram(rgbaBuf, 32, 48);
-        let thumbDataUrl = '';
-        if (thumbCtx) {
-          thumbCtx.fillStyle = '#040711';
-          thumbCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
-          thumbCtx.drawImage(
-            wantsAspectMatte ? encodeCanvas2D : srcCanvas2D,
-            0,
-            0,
-            thumbCanvas.width,
-            thumbCanvas.height,
-          );
-          thumbDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
-        }
-
-        const frameRenderMs = performance.now() - frameStartMs;
-
-        if (useWebm && encoder && g.VideoFrame) {
-          while (encoder.encodeQueueSize >= 6) {
-            await new Promise((r) => setTimeout(r, 4));
-          }
-          const timestampUs = Math.round((frameIdx * 1_000_000) / fps);
-          pendingChunkQueue.push({
-            frameIdx,
-            timestampUs,
-            thumbDataUrl,
-            renderMs: frameRenderMs,
-            meanLuma: histogram.meanLuma,
-            alphaMin: histogram.alphaMin,
-            histogram,
-          });
-
-          const framePixels =
-            needsResample || wantsAspectMatte
-              ? encodeCtx2D.getImageData(0, 0, activeEncodeW, activeEncodeH).data
-              : rgbaBuf;
-
-          let vf: { close: () => void };
+        if (usePipelinedReadback) {
+          const slot = (frameIdx - startFrame) & 1;
+          this.camera.clearViewOffset();
+          this.renderer.setOutputRenderTarget(captureRTs[slot]);
           try {
-            vf = new g.VideoFrame(framePixels, {
-              format: 'RGBA',
-              codedWidth: activeEncodeW,
-              codedHeight: activeEncodeH,
-              timestamp: timestampUs,
-              duration: frameDurUs,
-            });
-          } catch {
-            vf = new g.VideoFrame(encodeCanvas2D, {
-              timestamp: timestampUs,
-              duration: frameDurUs,
-            });
+            this.renderActiveScene();
+          } finally {
+            this.renderer.setOutputRenderTarget(null);
           }
-          const forceKey = isCpBoundary || frameIdx === startFrame;
-          encoder.encode(vf, { keyFrame: forceKey });
-          vf.close();
-          void wantsCanvasFrame;
-        } else {
-          const pngBlob = await this.canvasToBlob(encodeCanvas2D, 'image/png');
-          const ab = await pngBlob.arrayBuffer();
-          await saveEncodedFrameChunkToDb({
-            jobId,
+
+          if (pendingRead) {
+            const prevPixels = await pendingRead.readPromise;
+            const prev = pendingRead;
+            pendingRead = null;
+            await processProjectFrame(
+              prev.frameIdx,
+              prev.isCpBoundary,
+              prev.aspectMask,
+              prev.frameStartMs,
+              prevPixels,
+            );
+          }
+
+          pendingRead = {
             frameIdx,
-            timestampUs: Math.round((frameIdx * 1_000_000) / fps),
-            isKeyFrame: true,
-            isPng: true,
-            payload: ab,
-            thumbDataUrl,
-            renderMs: frameRenderMs,
-            meanLuma: histogram.meanLuma,
-            alphaMin: histogram.alphaMin,
-            histogram,
-          });
+            isCpBoundary,
+            aspectMask: evaluated.pfx.aspectMask,
+            frameStartMs,
+            readPromise: this.readCaptureTargetToRgbaTopDown(
+              captureRTs[slot],
+              renderW,
+              renderH,
+              rgbaBufs[slot],
+            ),
+          };
+        } else {
+          await this.renderTargetAccumulatedRgbaTopDown(
+            captureRTs[0],
+            renderW,
+            renderH,
+            offlineQual.offlineAccumSamples,
+            rgbaBufs[0],
+            options.abortSignal,
+          );
+          await processProjectFrame(
+            frameIdx,
+            isCpBoundary,
+            evaluated.pfx.aspectMask,
+            frameStartMs,
+            rgbaBufs[0],
+          );
         }
 
-        if (chunkSavePromises.length >= 6) {
-          await Promise.all(chunkSavePromises);
-          chunkSavePromises = [];
+        const nowYieldCheck = performance.now();
+        if (shouldYieldOfflineFrame(lastYieldMs, nowYieldCheck, 24)) {
+          lastYieldMs = nowYieldCheck;
+          await new Promise((r) => setTimeout(r, 0));
         }
+      }
 
-        const completedInRange = frameIdx - startFrame + 1;
-        jobRecord.completedFrames = completedInRange;
-        jobRecord.updatedAt = Date.now();
-        if (isCpBoundary || frameIdx === endFrame) {
-          await saveRenderJobToDb(jobRecord);
-        }
-
-        const elapsedSec = (performance.now() - renderT0) / 1000;
-        const processedThisRun = frameIdx - resumeFrame + 1;
-        const etaSec =
-          processedThisRun > 0 ? (elapsedSec / processedThisRun) * (endFrame - frameIdx) : 0;
-
-        options.onProgress({
-          jobId,
-          frame: frameIdx,
-          totalFrames: range.totalFrames,
-          completedInRange,
-          rangeTotal: totalRangeFrames,
-          percent: Math.round((completedInRange / totalRangeFrames) * 1000) / 10,
-          elapsedSec,
-          etaSec,
-          frameRenderMs,
-          actualWidth: activeEncodeW,
-          actualHeight: activeEncodeH,
-          encoderLabel,
-          statusText: `非线性断点渲染 · 帧 ${frameIdx + 1}/${endFrame + 1} (${offlineQual.offlineAccumSamples}×SSAA)`,
-          previewDataUrl: thumbDataUrl,
-          histogram,
-          meanLuma: histogram.meanLuma,
-          alphaMin: histogram.alphaMin,
-          checkpointSaved: isCpBoundary,
-        });
-
-        await new Promise((r) => setTimeout(r, 0));
+      if (pendingRead) {
+        const finalPixels = await pendingRead.readPromise;
+        const finalPrev = pendingRead;
+        pendingRead = null;
+        await processProjectFrame(
+          finalPrev.frameIdx,
+          finalPrev.isCpBoundary,
+          finalPrev.aspectMask,
+          finalPrev.frameStartMs,
+          finalPixels,
+        );
+      }
+      if (pendingCpSavePromise) {
+        await pendingCpSavePromise;
+        pendingCpSavePromise = null;
       }
 
       if (encoder && !encoderClosed) {
@@ -9154,6 +9532,22 @@ export class PlanetarySandboxEngine {
       }
       throw err;
     } finally {
+      if (pendingRead) {
+        try {
+          await pendingRead.readPromise;
+        } catch {
+          // ignore
+        }
+        pendingRead = null;
+      }
+      if (pendingCpSavePromise) {
+        try {
+          await pendingCpSavePromise;
+        } catch {
+          // ignore
+        }
+        pendingCpSavePromise = null;
+      }
       if (encoder && !encoderClosed) {
         try {
           encoder.close();
@@ -9163,7 +9557,8 @@ export class PlanetarySandboxEngine {
       }
       this.renderer.setOutputRenderTarget(null);
       this.renderer.setRenderTarget(null);
-      captureRT.dispose();
+      captureRTs[0].dispose();
+      captureRTs[1].dispose();
 
       this.camera.clearViewOffset();
       this.camera.position.copy(savedPos);
@@ -9624,6 +10019,7 @@ export class PlanetarySandboxEngine {
     const dy = dir.y;
     const dz = dir.z;
 
+    const gpuFluidOn = this.isGpuMultiphaseFluidActive();
     let bestScore = Infinity;
     let pickX = 0;
     let pickY = 0;
@@ -9631,16 +10027,18 @@ export class PlanetarySandboxEngine {
     let pickT = 0;
     let foundNonTerrain = false;
 
-    const fHit = this.fluid.findClosestParticleToRay(ox, oy, oz, dx, dy, dz, captureRadius);
-    if (fHit) {
-      const score = fHit.distSq + fHit.rayT * 0.015;
-      if (score < bestScore) {
-        bestScore = score;
-        pickX = fHit.x;
-        pickY = fHit.y;
-        pickZ = fHit.z;
-        pickT = fHit.rayT;
-        foundNonTerrain = true;
+    if (!gpuFluidOn) {
+      const fHit = this.fluid.findClosestParticleToRay(ox, oy, oz, dx, dy, dz, captureRadius);
+      if (fHit) {
+        const score = fHit.distSq + fHit.rayT * 0.015;
+        if (score < bestScore) {
+          bestScore = score;
+          pickX = fHit.x;
+          pickY = fHit.y;
+          pickZ = fHit.z;
+          pickT = fHit.rayT;
+          foundNonTerrain = true;
+        }
       }
     }
 
@@ -9760,16 +10158,24 @@ export class PlanetarySandboxEngine {
     const axY = pLen > 1e-5 ? pickY / pLen : 1;
     const axZ = pLen > 1e-5 ? pickZ / pLen : 0;
 
-    const fluidCount = this.fluid.captureParticlesForTractor(
-      pickX,
-      pickY,
-      pickZ,
-      captureRadius,
-      axX,
-      axY,
-      axZ,
-      340,
-    );
+    const nearGpuFluid =
+      gpuFluidOn &&
+      pLen <= this.planet.baseRadius * 1.03 &&
+      (this.gpuMultiphaseFluid?.getActiveSlotCeiling() ?? 0) > 0;
+    const fluidCount = gpuFluidOn
+      ? nearGpuFluid
+        ? 240
+        : 0
+      : this.fluid.captureParticlesForTractor(
+          pickX,
+          pickY,
+          pickZ,
+          captureRadius,
+          axX,
+          axY,
+          axZ,
+          340,
+        );
 
     this.debrisGrabbed.fill(0);
     this.magmaGrabbed.fill(0);
@@ -9948,6 +10354,21 @@ export class PlanetarySandboxEngine {
     const anchorFollow = 1 - Math.exp(-1.9 * dt);
     this.tractorAnchor.lerp(this.tractorTarget, anchorFollow);
 
+    const beamPower = Math.max(0.25, this.config.brushStrength * attrs.strengthMult);
+    if (this.isGpuMultiphaseFluidActive()) {
+      this.gpuMultiphaseFluid!.setTractorField({
+        targetX: this.tractorTarget.x,
+        targetY: this.tractorTarget.y,
+        targetZ: this.tractorTarget.z,
+        dragVelX: this.tractorDragVel.x,
+        dragVelY: this.tractorDragVel.y,
+        dragVelZ: this.tractorDragVel.z,
+        radius: captureRadius,
+        beamPower,
+      });
+      return null;
+    }
+
     this.fluid.entrainParticlesNearTractor(
       this.tractorTarget.x,
       this.tractorTarget.y,
@@ -9959,7 +10380,6 @@ export class PlanetarySandboxEngine {
       360,
     );
 
-    const beamPower = Math.max(0.25, this.config.brushStrength * attrs.strengthMult);
     this._tractorField.anchorX = this.tractorAnchor.x;
     this._tractorField.anchorY = this.tractorAnchor.y;
     this._tractorField.anchorZ = this.tractorAnchor.z;
@@ -9990,6 +10410,7 @@ export class PlanetarySandboxEngine {
       w.grabbedWeight = 0;
     }
     this.fluid.releaseTractorCapture();
+    this.gpuMultiphaseFluid?.setTractorField(null);
     if (this.tractorBeamGroup) this.tractorBeamGroup.visible = false;
     if (this.tractorStretchLine) this.tractorStretchLine.visible = false;
     this.tractorTelemetry = createIdleTractorTelemetry();
@@ -10254,7 +10675,10 @@ export class PlanetarySandboxEngine {
     ) {
       const worldPos: [number, number, number] = [hit.x, hit.y, hit.z];
       const attitude = this.sampleAttitudeAt(hit.x, hit.y, hit.z);
-      const hasWater = this.fluid.sampleWaterAt(hit.x, hit.y, hit.z) > 0.02;
+      const hasWater = this.isGpuMultiphaseFluidActive()
+        ? Math.hypot(hit.x, hit.y, hit.z) <= this.planet.baseRadius * 1.02 &&
+          this.planet.seedConfig.waterFill > 0.05
+        : this.fluid.sampleWaterAt(hit.x, hit.y, hit.z) > 0.02;
       this.lastProbe = this.planet.probeVoxelCell(hit.x, hit.y, hit.z);
       this.lastHoveredWorldPos = worldPos;
       this.lastHoveredAttitude = attitude;
@@ -10288,111 +10712,128 @@ export class PlanetarySandboxEngine {
       return;
     }
 
+    const gpuFluidOn = this.isGpuMultiphaseFluidActive();
+
     if (bhv === 'water' || bhv === 'geyser') {
       const streamCount = clamp(Math.round(attrs.entityCount), 4, 48);
       if (bhv === 'geyser') {
-        this.fluid.emitMultiphaseStream(
-          hit.x,
-          hit.y,
-          hit.z,
-          hit.nx,
-          hit.ny,
-          hit.nz,
-          FluidPhase.Water,
-          streamCount,
-          effRad * 0.45,
-          scale,
-          2.2 * attrs.entitySpeed,
-          368,
-        );
-        this.fluid.emitMultiphaseStream(
-          hit.x,
-          hit.y,
-          hit.z,
-          hit.nx,
-          hit.ny,
-          hit.nz,
-          FluidPhase.Steam,
-          Math.max(4, Math.round(streamCount * 0.5)),
-          effRad * 0.35,
-          scale,
-          3.4 * attrs.entitySpeed,
-          445,
-        );
-        this.gpuMultiphaseFluid?.emitBurst(
-          hit.x,
-          hit.y,
-          hit.z,
-          hit.nx,
-          hit.ny,
-          hit.nz,
-          FluidPhase.Water,
-          streamCount * 5,
-          effRad * 0.45,
-          6.5 * Math.sqrt(scale) * attrs.entitySpeed,
-          368,
-        );
-        this.gpuMultiphaseFluid?.emitBurst(
-          hit.x,
-          hit.y,
-          hit.z,
-          hit.nx,
-          hit.ny,
-          hit.nz,
-          FluidPhase.Steam,
-          streamCount * 4,
-          effRad * 0.35,
-          8.5 * Math.sqrt(scale) * attrs.entitySpeed,
-          450,
-        );
-        this.fluid.applyRadialImpulse(
-          hit.x,
-          hit.y,
-          hit.z,
-          effRad * 1.4,
-          3.5 * Math.sqrt(scale) * attrs.entitySpeed,
-          12 * Math.sqrt(scale) * attrs.entitySpeed,
-        );
+        if (gpuFluidOn) {
+          this.gpuMultiphaseFluid!.emitBurst(
+            hit.x,
+            hit.y,
+            hit.z,
+            hit.nx,
+            hit.ny,
+            hit.nz,
+            FluidPhase.Water,
+            streamCount * 5,
+            effRad * 0.45,
+            6.5 * Math.sqrt(scale) * attrs.entitySpeed,
+            368,
+          );
+          this.gpuMultiphaseFluid!.emitBurst(
+            hit.x,
+            hit.y,
+            hit.z,
+            hit.nx,
+            hit.ny,
+            hit.nz,
+            FluidPhase.Steam,
+            streamCount * 4,
+            effRad * 0.35,
+            8.5 * Math.sqrt(scale) * attrs.entitySpeed,
+            450,
+          );
+          this.gpuMultiphaseFluid!.applyRadialImpulse(
+            hit.x,
+            hit.y,
+            hit.z,
+            effRad * 1.4,
+            3.5 * Math.sqrt(scale) * attrs.entitySpeed,
+            12 * Math.sqrt(scale) * attrs.entitySpeed,
+          );
+        } else {
+          this.fluid.emitMultiphaseStream(
+            hit.x,
+            hit.y,
+            hit.z,
+            hit.nx,
+            hit.ny,
+            hit.nz,
+            FluidPhase.Water,
+            streamCount,
+            effRad * 0.45,
+            scale,
+            2.2 * attrs.entitySpeed,
+            368,
+          );
+          this.fluid.emitMultiphaseStream(
+            hit.x,
+            hit.y,
+            hit.z,
+            hit.nx,
+            hit.ny,
+            hit.nz,
+            FluidPhase.Steam,
+            Math.max(4, Math.round(streamCount * 0.5)),
+            effRad * 0.35,
+            scale,
+            3.4 * attrs.entitySpeed,
+            445,
+          );
+          this.fluid.applyRadialImpulse(
+            hit.x,
+            hit.y,
+            hit.z,
+            effRad * 1.4,
+            3.5 * Math.sqrt(scale) * attrs.entitySpeed,
+            12 * Math.sqrt(scale) * attrs.entitySpeed,
+          );
+          this.waterMeshDirty = true;
+        }
         this.addThermalHotspot(hit.x, hit.y, hit.z, effRad * 1.8, attrs.thermalDeltaC, 40);
       } else {
-        this.fluid.emitStream(
-          hit.x,
-          hit.y,
-          hit.z,
-          hit.nx,
-          hit.ny,
-          hit.nz,
-          streamCount,
-          effRad * 0.65,
-          scale,
-        );
-        this.gpuMultiphaseFluid?.emitBurst(
-          hit.x,
-          hit.y,
-          hit.z,
-          hit.nx,
-          hit.ny,
-          hit.nz,
-          FluidPhase.Water,
-          streamCount * 5,
-          effRad * 0.65,
-          2.6 * Math.sqrt(scale),
-          289,
-        );
+        if (gpuFluidOn) {
+          this.gpuMultiphaseFluid!.emitBurst(
+            hit.x,
+            hit.y,
+            hit.z,
+            hit.nx,
+            hit.ny,
+            hit.nz,
+            FluidPhase.Water,
+            streamCount * 5,
+            effRad * 0.65,
+            2.6 * Math.sqrt(scale),
+            289,
+          );
+        } else {
+          this.fluid.emitStream(
+            hit.x,
+            hit.y,
+            hit.z,
+            hit.nx,
+            hit.ny,
+            hit.nz,
+            streamCount,
+            effRad * 0.65,
+            scale,
+          );
+          this.waterMeshDirty = true;
+        }
       }
-      this.waterMeshDirty = true;
       this.sound.playWater();
       return;
     }
 
     if (bhv === 'drain') {
-      this.fluid.drainWithinRadius(
-        hit.x,
-        hit.y,
-        hit.z,
-        Math.max(effRad, 0.9 * scale),
-      );
-      this.waterMeshDirty = true;
+      const drainRad = Math.max(effRad, 0.9 * scale);
+      if (gpuFluidOn) {
+        this.gpuMultiphaseFluid!.drainWithinRadius(hit.x, hit.y, hit.z, drainRad);
+      } else {
+        this.fluid.drainWithinRadius(hit.x, hit.y, hit.z, drainRad);
+        this.waterMeshDirty = true;
+      }
       this.sound.playWater();
       return;
     }
@@ -10456,16 +10897,33 @@ export class PlanetarySandboxEngine {
         rimMaterial: rimMat ?? MaterialId.Basalt,
         floorMaterial: depMat,
       });
-      this.fluid.applyRadialImpulse(
-        hit.x,
-        hit.y,
-        hit.z,
-        effRad * 2.6,
-        (isNuke ? 28 : 16) * Math.sqrt(scale),
-        (isNuke ? 14 : 6) * Math.sqrt(scale),
-      );
+      if (gpuFluidOn) {
+        this.gpuMultiphaseFluid!.applyRadialImpulse(
+          hit.x,
+          hit.y,
+          hit.z,
+          effRad * 2.6,
+          (isNuke ? 28 : 16) * Math.sqrt(scale),
+          (isNuke ? 14 : 6) * Math.sqrt(scale),
+        );
+        if (isNuke) {
+          this.gpuMultiphaseFluid!.drainWithinRadius(hit.x, hit.y, hit.z, effRad * 0.85);
+        }
+      } else {
+        this.fluid.applyRadialImpulse(
+          hit.x,
+          hit.y,
+          hit.z,
+          effRad * 2.6,
+          (isNuke ? 28 : 16) * Math.sqrt(scale),
+          (isNuke ? 14 : 6) * Math.sqrt(scale),
+        );
+        if (isNuke) {
+          this.fluid.drainWithinRadius(hit.x, hit.y, hit.z, effRad * 0.85);
+        }
+        this.waterMeshDirty = true;
+      }
       if (isNuke) {
-        this.fluid.drainWithinRadius(hit.x, hit.y, hit.z, effRad * 0.85);
         this.spawnMagmaBurst(hit.x, hit.y, hit.z, hit.nx, hit.ny, hit.nz, 14, effRad * 0.3, 1.3, false);
       }
       this.spawnShockwave(hit.x, hit.y, hit.z, hit.nx, hit.ny, hit.nz, effRad * (isNuke ? 2.8 : 2.1), true, isNuke);
@@ -10474,7 +10932,6 @@ export class PlanetarySandboxEngine {
       this.metabolism.syncLocalTerrainPorosity(hit.x, hit.y, hit.z, effRad, this.planet);
       this.updateChunksWithLod(56);
       this.updateHighResStreaming(hit, 64);
-      this.waterMeshDirty = true;
       this.sound.playExplosion(isNuke);
       return;
     }
@@ -10488,7 +10945,11 @@ export class PlanetarySandboxEngine {
         floorMaterial: magmaCoreMat,
       });
       if (isMagma) {
-        this.fluid.drainWithinRadius(hit.x, hit.y, hit.z, effRad * 0.8);
+        if (gpuFluidOn) {
+          this.gpuMultiphaseFluid!.drainWithinRadius(hit.x, hit.y, hit.z, effRad * 0.8);
+        } else {
+          this.fluid.drainWithinRadius(hit.x, hit.y, hit.z, effRad * 0.8);
+        }
       }
       if (this.gpuVoxelPipeline && this.isHardwareWebGpu()) {
         this.gpuVoxelPipeline.dispatchBrush(
@@ -10519,7 +10980,7 @@ export class PlanetarySandboxEngine {
       this.metabolism.syncLocalTerrainPorosity(hit.x, hit.y, hit.z, effRad, this.planet);
       this.updateChunksWithLod(36);
       this.updateHighResStreaming(hit, 48);
-      this.waterMeshDirty = true;
+      if (!gpuFluidOn) this.waterMeshDirty = true;
       this.sound.playBurnOrMagma();
       return;
     }
@@ -10747,11 +11208,28 @@ export class PlanetarySandboxEngine {
     if (bhv === 'terraform') {
       this.planet.applyBrush(hit.x, hit.y, hit.z, 'paint', effRad, effStr, depMat);
       this.planet.applyBrush(hit.x, hit.y, hit.z, 'smooth', effRad, effStr * 0.65, depMat);
-      this.fluid.emitStream(hit.x, hit.y, hit.z, hit.nx, hit.ny, hit.nz, clamp(Math.round(attrs.entityCount), 2, 14), effRad * 0.5, scale);
+      const tfCount = clamp(Math.round(attrs.entityCount), 2, 14);
+      if (gpuFluidOn) {
+        this.gpuMultiphaseFluid!.emitBurst(
+          hit.x,
+          hit.y,
+          hit.z,
+          hit.nx,
+          hit.ny,
+          hit.nz,
+          FluidPhase.Water,
+          tfCount * 4,
+          effRad * 0.5,
+          2.4 * Math.sqrt(scale),
+          289,
+        );
+      } else {
+        this.fluid.emitStream(hit.x, hit.y, hit.z, hit.nx, hit.ny, hit.nz, tfCount, effRad * 0.5, scale);
+        this.waterMeshDirty = true;
+      }
       this.addThermalHotspot(hit.x, hit.y, hit.z, effRad * 1.6, attrs.thermalDeltaC, 25);
       this.updateChunksWithLod(40);
       this.updateHighResStreaming(hit, 48);
-      this.waterMeshDirty = true;
       this.sound.playBuild();
       return;
     }
@@ -11977,26 +12455,36 @@ export class PlanetarySandboxEngine {
         }
       }
 
+      const gpuFluidOn = this.isGpuMultiphaseFluidActive();
       if (simActive) {
         const simT0 = performance.now();
         const gravParams = this.getGravityParams();
         const activeFluidTractor = this.updateTractorBeamSolver(dt);
-        this.fluid.step(dt, this.planet, gravParams, 2, activeFluidTractor);
-        if (this.isTractorDragging && this.fluid.tractorCapturedCount > 0) {
-          this.waterMeshDirty = true;
+        if (gpuFluidOn) {
+          this.waterMesh.visible = false;
+          this.splashMesh.visible = false;
+          this.splashMesh.count = 0;
+          this.waterMeshDirty = false;
+        } else {
+          this.fluid.step(dt, this.planet, gravParams, 2, activeFluidTractor);
+          if (this.isTractorDragging && this.fluid.tractorCapturedCount > 0) {
+            this.waterMeshDirty = true;
+          }
+          this.updateSplashInstances();
         }
-        this.updateSplashInstances();
 
         this.dispatchGpuVoxelAndFluidStep(dt);
 
-        this.waterRebuildCooldown -= dt;
-        if (this.waterRebuildCooldown <= 0 || this.waterMeshDirty) {
-          if (this.fluid.activeCount > 0 || this.waterMeshDirty) {
-            const wT0 = performance.now();
-            this.rebuildWaterMesh();
-            meshBuildMsThisFrame += performance.now() - wT0;
+        if (!gpuFluidOn) {
+          this.waterRebuildCooldown -= dt;
+          if (this.waterRebuildCooldown <= 0 || this.waterMeshDirty) {
+            if (this.fluid.activeCount > 0 || this.waterMeshDirty) {
+              const wT0 = performance.now();
+              this.rebuildWaterMesh();
+              meshBuildMsThisFrame += performance.now() - wT0;
+            }
+            this.waterRebuildCooldown = this.isSoftware ? 0.16 : 0.07;
           }
-          this.waterRebuildCooldown = this.isSoftware ? 0.16 : 0.07;
         }
         const debrisStats = this.updateDebris(dt);
         const entityStats = this.updateDynamicEntities(dt);
@@ -12109,7 +12597,7 @@ export class PlanetarySandboxEngine {
 
         simStepMsThisFrame = performance.now() - simT0;
         this.simStepMsSmooth = this.simStepMsSmooth * 0.85 + simStepMsThisFrame * 0.15;
-      } else if (this.waterMeshDirty) {
+      } else if (!gpuFluidOn && this.waterMeshDirty) {
         const wT0 = performance.now();
         this.rebuildWaterMesh();
         meshBuildMsThisFrame += performance.now() - wT0;
@@ -12169,7 +12657,7 @@ export class PlanetarySandboxEngine {
         }
       }
     } else if (this.phase === 'title') {
-      if (this.waterMeshDirty) {
+      if (!this.isGpuMultiphaseFluidActive() && this.waterMeshDirty) {
         const wT0 = performance.now();
         this.rebuildWaterMesh();
         meshBuildMsThisFrame += performance.now() - wT0;
@@ -12419,11 +12907,15 @@ export class PlanetarySandboxEngine {
       this.sunDirUniform.y,
       this.sunDirUniform.z,
     ];
-    const nearWater = clamp(
-      (this.fluid.sampleWaterAt(refPos.x, refPos.y, refPos.z) + 0.15) * 2.5,
-      0,
-      1,
-    );
+    const nearWater = this.isGpuMultiphaseFluidActive()
+      ? clamp(
+          (1.0 -
+            Math.abs(r - this.planet.baseRadius) / Math.max(0.8, this.planet.baseRadius * 0.12)) *
+            this.planet.seedConfig.waterFill,
+          0,
+          1,
+        )
+      : clamp((this.fluid.sampleWaterAt(refPos.x, refPos.y, refPos.z) + 0.15) * 2.5, 0, 1);
     const localMat = this.planet.sampleNearestMaterial(
       refPos.x,
       refPos.y,
@@ -12721,6 +13213,11 @@ export class PlanetarySandboxEngine {
     if (this.gpuMultiphaseFluid) {
       this.gpuMultiphaseFluid.particleMesh.visible = gpuFluidOn;
     }
+    if (gpuFluidOn) {
+      this.waterMesh.visible = false;
+      this.splashMesh.visible = false;
+      this.splashMesh.count = 0;
+    }
     if (gpuInstancingOn) {
       for (const m of this.chunkMeshes) {
         if (m) m.visible = false;
@@ -12756,6 +13253,9 @@ export class PlanetarySandboxEngine {
     }
     if (this.gpuMultiphaseFluid) {
       this.gpuMultiphaseFluid.seedLakesFromPlanet(this.planet);
+      if ((this.config.gpuMultiphaseFluidEnabled ?? true) && this.renderer) {
+        this.gpuMultiphaseFluid.preSettle(this.renderer, 12);
+      }
     }
     this.syncGpuVoxelMeshVisibility();
   }

@@ -30,6 +30,9 @@ export function computeOfflineSubsteps(
   };
 }
 
+const IS_LITTLE_ENDIAN =
+  new Uint8Array(new Uint32Array([0x11223344]).buffer)[0] === 0x44;
+
 /**
  * Normalizes GPU readback RGBA pixel data into top-down row order and enforces opaque alpha (255)
  * so WebCodecs VideoEncoder / 2D Canvas encoders never emit transparent-black or YUV green frames.
@@ -46,7 +49,31 @@ export function normalizeReadbackRgbaToTopDown(
   const dst =
     out && out.length === totalBytes ? out : new Uint8ClampedArray(totalBytes);
 
-  if (pixels.length < totalBytes) {
+  if (pixels.length < totalBytes || width <= 0 || height <= 0) {
+    return dst;
+  }
+
+  if (
+    IS_LITTLE_ENDIAN &&
+    pixels.byteOffset % 4 === 0 &&
+    dst.byteOffset % 4 === 0
+  ) {
+    const src32 = new Uint32Array(pixels.buffer, pixels.byteOffset, width * height);
+    const dst32 = new Uint32Array(dst.buffer, dst.byteOffset, width * height);
+    if (!flipY) {
+      const len = width * height;
+      for (let i = 0; i < len; i++) {
+        dst32[i] = src32[i] | 0xff000000;
+      }
+    } else {
+      for (let y = 0; y < height; y++) {
+        const srcRow = (height - 1 - y) * width;
+        const dstRow = y * width;
+        for (let x = 0; x < width; x++) {
+          dst32[dstRow + x] = src32[srcRow + x] | 0xff000000;
+        }
+      }
+    }
     return dst;
   }
 
@@ -63,6 +90,36 @@ export function normalizeReadbackRgbaToTopDown(
   }
 
   return dst;
+}
+
+/**
+ * Returns true when offline frame rendering should yield to the browser event loop
+ * so UI progress remains smooth without sleeping 4–16ms after every fast GPU frame.
+ */
+export function shouldYieldOfflineFrame(
+  lastYieldMs: number,
+  nowMs: number,
+  sliceBudgetMs = 24,
+): boolean {
+  return nowMs - lastYieldMs >= Math.max(4, sliceBudgetMs);
+}
+
+/**
+ * Throttles expensive JPEG thumbnail + 32-bin RGB histogram generation during fast GPU export
+ * while guaranteeing coverage on first, last, checkpoint/keyframe, and ~4Hz preview intervals.
+ */
+export function shouldEmitOfflineScopePreview(
+  frameIdx: number,
+  startFrame: number,
+  endFrame: number,
+  fps: number,
+  isCheckpointBoundary: boolean,
+): boolean {
+  if (isCheckpointBoundary || frameIdx === startFrame || frameIdx === endFrame) {
+    return true;
+  }
+  const stride = Math.max(1, Math.round(Math.max(1, fps) / 4));
+  return (frameIdx - startFrame) % stride === 0;
 }
 
 export interface RgbaFrameStats {

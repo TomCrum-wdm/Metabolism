@@ -21,6 +21,7 @@ import {
   Layers,
   Magnet,
   Map as MapIcon,
+  Menu,
   Navigation,
   Pause,
   Play,
@@ -37,6 +38,7 @@ import {
   VolumeX,
   Wind,
   Wrench,
+  X,
 } from 'lucide-react';
 import { COORD_SYSTEM_SPECS, CoordSystemId } from '../engine/coordinates';
 import {
@@ -81,7 +83,9 @@ interface SporeHudOverlayProps {
   benchmarks: ReadonlyArray<SurveyBenchmark>;
   rightTab: RightInspectorTab | null;
   touchEnabled: boolean;
+  isMobileMode?: boolean;
   onSelectRightTab: (tab: RightInspectorTab) => void;
+  onCloseRightTab?: () => void;
   onSelectTool: (tool: PlanetToolDef) => void;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
@@ -172,7 +176,9 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
   benchmarks,
   rightTab,
   touchEnabled,
+  isMobileMode = false,
   onSelectRightTab,
+  onCloseRightTab,
   onSelectTool,
   onUpdateConfig,
   onChangeLocomotionMode,
@@ -195,6 +201,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
 }) => {
   const [topCollapsed, setTopCollapsed] = useState(false);
   const [toolboxCollapsed, setToolboxCollapsed] = useState(false);
+  const [mobilePodDrawer, setMobilePodDrawer] = useState<'geo' | 'toolbox' | 'system' | null>(null);
   const [toolFilter, setToolFilter] = useState<SporeToolboxFilter>('all');
   const [minimapProj, setMinimapProj] = useState<MinimapViewShape>('equirectangular');
   const [showMinimapGraticule, setShowMinimapGraticule] = useState(true);
@@ -218,19 +225,671 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
     onVirtualOrthoChange(x, y, z);
   };
 
+  if (isMobileMode) {
+    return (
+      <div
+        data-testid="spore-hud-overlay"
+        className="fixed inset-0 z-20 pointer-events-none select-none flex flex-col justify-between"
+      >
+        {/* Slim Mobile Spore Top Bar (h-9) */}
+        <div
+          data-testid="spore-mobile-top-bar"
+          className="pointer-events-auto h-9 px-2 border-b border-cyan-500/30 bg-[#070b14]/92 backdrop-blur-md flex items-center justify-between gap-1.5 text-slate-200"
+        >
+          <div className="flex items-center gap-1.5 min-w-0 font-mono-tabular text-[10.5px]">
+            <Globe2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span className="font-display font-semibold text-white truncate">
+              Spore · #{telemetry.seed}
+            </span>
+            <span className="text-cyan-300 shrink-0">{Math.round(telemetry.fps)}FPS</span>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="spore-to-workstation-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onChangeUiLayoutMode('workstation');
+              }}
+              className="h-7 px-2 rounded-sm border border-sky-400/60 bg-sky-950/75 text-[10px] text-sky-200 cursor-pointer whitespace-nowrap"
+            >
+              工作台
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="spore-mobile-system-btn"
+              onClick={() =>
+                setMobilePodDrawer((prev) => (prev === 'system' ? null : 'system'))
+              }
+              className={`h-7 px-2 rounded-sm border text-[10.5px] flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                mobilePodDrawer === 'system'
+                  ? 'border-cyan-400 bg-cyan-950/80 text-white'
+                  : 'border-slate-700 bg-[#0d1424] text-slate-200'
+              }`}
+            >
+              <Menu className="w-3.5 h-3.5 text-cyan-400" />
+              <span>系统菜单</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Slim Mobile Spore Bottom Pod Launchers (h-11) */}
+        <div
+          data-testid="spore-mobile-bottom-bar"
+          className="pointer-events-auto h-11 px-2 border-t border-cyan-500/30 bg-[#070b14]/92 backdrop-blur-md flex items-center justify-between gap-1.5"
+        >
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="spore-mobile-geo-btn"
+            onClick={() =>
+              setMobilePodDrawer((prev) => (prev === 'geo' ? null : 'geo'))
+            }
+            className={`flex-1 min-w-0 h-8 px-2 rounded-lg border flex items-center gap-1.5 text-left cursor-pointer ${
+              mobilePodDrawer === 'geo'
+                ? 'border-cyan-400 bg-cyan-950/80 text-white'
+                : 'border-cyan-500/40 bg-[#0b1120] text-cyan-200'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span className="text-[10px] font-mono-tabular truncate">
+              {telemetry.playerCoord.compact}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+            className={`h-8 px-2 rounded-lg border text-[10px] flex items-center gap-1 shrink-0 cursor-pointer ${
+              config.simPaused
+                ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+                : 'border-slate-700 bg-[#0b1120] text-slate-200'
+            }`}
+          >
+            {config.simPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+            <span>{config.simPaused ? '恢复' : '冻结'}</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="spore-mobile-toolbox-btn"
+            onClick={() =>
+              setMobilePodDrawer((prev) => (prev === 'toolbox' ? null : 'toolbox'))
+            }
+            className={`flex-1 min-w-0 h-8 px-2 rounded-lg border flex items-center justify-between gap-1.5 cursor-pointer ${
+              mobilePodDrawer === 'toolbox'
+                ? 'border-amber-400 bg-amber-950/80 text-white'
+                : 'border-amber-500/40 bg-[#0b1120] text-amber-100'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+                style={{ color: activeTool.attributes.colorHex }}
+              >
+                <ToolIcon iconName={activeTool.iconName} className="w-3.5 h-3.5" />
+              </span>
+              <span className="text-[10.5px] font-medium truncate">{activeTool.name}</span>
+            </span>
+            <Wrench className="w-3 h-3 text-amber-300 shrink-0" />
+          </button>
+        </div>
+
+        {/* Mobile Drawer Backdrop for Geo / Toolbox / System */}
+        {mobilePodDrawer && (
+          <div
+            className="pointer-events-auto fixed inset-0 z-40 bg-black/55 backdrop-blur-[2px] flex flex-col justify-end"
+            onClick={() => setMobilePodDrawer(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-h-[82dvh] rounded-t-2xl border-t border-cyan-500/40 bg-[#070b14] text-slate-200 shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 h-11 px-3 border-b border-slate-800 bg-[#0b1120] flex items-center justify-between">
+                <span className="font-display text-sm font-semibold text-white">
+                  {mobilePodDrawer === 'geo'
+                    ? 'Spore 地学仪表盘 · 经纬网与机动'
+                    : mobilePodDrawer === 'toolbox'
+                      ? 'Spore 造物工具箱与科学舱'
+                      : 'Spore 系统、视角与 PWA'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobilePodDrawer(null)}
+                  className="min-h-9 px-3 rounded-sm border border-slate-700 bg-[#080c15] text-xs text-slate-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>收起</span>
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+                {mobilePodDrawer === 'geo' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <select
+                        value={config.coordSystem}
+                        onChange={(e) =>
+                          onUpdateConfig({ coordSystem: e.target.value as CoordSystemId })
+                        }
+                        className="flex-1 bg-[#0b1120] border border-slate-700 rounded-sm px-2 min-h-9 text-xs font-mono-tabular text-cyan-200"
+                      >
+                        {COORD_SYSTEM_SPECS.map((spec) => (
+                          <option key={spec.id} value={spec.id}>
+                            {spec.code} · {spec.shortName}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !config.showCoordGrid;
+                          onUpdateConfig({ showCoordGrid: next });
+                          if (next) setShowMinimapGraticule(true);
+                        }}
+                        className={`min-h-9 px-2.5 rounded-sm border text-xs cursor-pointer ${
+                          config.showCoordGrid
+                            ? 'border-cyan-400 bg-cyan-950/80 text-cyan-200'
+                            : 'border-slate-700 bg-[#0c1322] text-slate-300'
+                        }`}
+                      >
+                        3D网格
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!showMinimapGraticule) setShowMinimapGraticule(true);
+                          else if (gridStepDeg === 30) setGridStepDeg(15);
+                          else if (gridStepDeg === 15) setGridStepDeg(45);
+                          else setShowMinimapGraticule(false);
+                        }}
+                        className="min-h-9 px-2.5 rounded-sm border border-sky-400/60 bg-sky-950/60 text-xs font-mono-tabular text-sky-200 cursor-pointer"
+                      >
+                        {showMinimapGraticule ? `${gridStepDeg}°` : '无格'}
+                      </button>
+                    </div>
+
+                    <div className="flex justify-center">
+                      <SporeGeospatialMinimap
+                        engine={engine}
+                        telemetry={telemetry}
+                        config={config}
+                        benchmarks={benchmarks}
+                        projection={minimapProj}
+                        gridStepDeg={gridStepDeg}
+                        showGraticule={showMinimapGraticule}
+                        onChangeProjection={setMinimapProj}
+                        onTeleport={(latDeg, lonDeg) => {
+                          engine?.teleportToLatLon(latDeg, lonDeg);
+                          setMobilePodDrawer(null);
+                        }}
+                      />
+                    </div>
+
+                    <div className="rounded-lg border border-slate-800 bg-[#090f1c] p-2.5 space-y-1 text-xs font-mono-tabular">
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">玩家坐标</span>
+                        <span className="text-cyan-200">{telemetry.playerCoord.compact}</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-800/80 text-[11px]">
+                        <div>海拔 {telemetry.altitude.toFixed(2)}m</div>
+                        <div className="text-emerald-300">速度 {formatSpeedMetric(telemetry.playerSpeedMs)}</div>
+                        <div className="text-amber-300">俯仰 {telemetry.playerPitchDeg.toFixed(0)}°</div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {LOCOMOTION_MODES.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => onChangeLocomotionMode(m.id)}
+                          className={`min-h-11 rounded-md border text-xs flex items-center justify-center gap-1 cursor-pointer ${
+                            telemetry.locomotionMode === m.id
+                              ? 'border-cyan-400 bg-cyan-950/85 text-white'
+                              : 'border-slate-700 bg-[#0b1120] text-slate-300'
+                          }`}
+                        >
+                          {LOCO_ICON[m.id]}
+                          <span>{m.shortLabel}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {isOrtho ? (
+                      <div className="grid grid-cols-6 gap-1">
+                        {(
+                          [
+                            { label: '-X', vec: [-1, 0, 0] },
+                            { label: '+X', vec: [1, 0, 0] },
+                            { label: '-Y', vec: [0, -1, 0] },
+                            { label: '+Y', vec: [0, 1, 0] },
+                            { label: '-Z', vec: [0, 0, -1] },
+                            { label: '+Z', vec: [0, 0, 1] },
+                          ] as const
+                        ).map((btn) => (
+                          <button
+                            key={btn.label}
+                            type="button"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              pulseOrtho(btn.vec[0], btn.vec[1], btn.vec[2]);
+                            }}
+                            onPointerUp={() => pulseOrtho(0, 0, 0)}
+                            onPointerLeave={() => pulseOrtho(0, 0, 0)}
+                            className="min-h-10 rounded-xs border border-amber-400/50 bg-[#0d1424] text-xs font-mono-tabular text-amber-200 cursor-pointer"
+                          >
+                            {btn.label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-slate-400">角色大小</span>
+                          <span className="text-cyan-300 font-mono-tabular">
+                            {formatPlayerScaleLabel(config.playerScale)}×
+                          </span>
+                        </div>
+                        <NumericCadInput
+                          value={config.playerScale}
+                          minValid={MIN_PLAYER_SCALE}
+                          maxValid={MAX_PLAYER_SCALE}
+                          unit="×"
+                          ariaLabel="角色比例"
+                          sliderScale="log"
+                          sliderMin={1e-7}
+                          sliderMax={1e6}
+                          className="w-full"
+                          onChangeValue={(v) => onUpdateConfig({ playerScale: v })}
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onToggleMaps();
+                        }}
+                        className="min-h-11 rounded-md border border-slate-700 bg-[#0c1322] text-xs text-cyan-200 cursor-pointer"
+                      >
+                        全景地图/剖面 [N]
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onSelectRightTab('survey');
+                        }}
+                        className="min-h-11 rounded-md border border-slate-700 bg-[#0c1322] text-xs text-teal-200 cursor-pointer"
+                      >
+                        地质测绘 ({benchmarks.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {mobilePodDrawer === 'toolbox' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-1 overflow-x-auto pb-1">
+                      {TOOLBOX_TABS.map((tab) => {
+                        if (tab.id === 'custom' && customCount === 0) return null;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setToolFilter(tab.id)}
+                            className={`min-h-9 px-2.5 rounded-md border text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                              toolFilter === tab.id
+                                ? 'border-amber-400 bg-amber-950/65 text-amber-100'
+                                : 'border-slate-800 bg-[#0d1322] text-slate-400'
+                            }`}
+                          >
+                            {tab.icon}
+                            <span>{tab.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+                      {filteredTools.map((tool) => (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectTool(tool);
+                            setMobilePodDrawer(null);
+                          }}
+                          className={`min-h-12 p-2 rounded-md border flex items-center gap-1.5 text-left cursor-pointer ${
+                            config.tool === tool.id
+                              ? 'border-amber-400 bg-amber-950/70 text-white'
+                              : 'border-slate-800 bg-[#0d1424] text-slate-300'
+                          }`}
+                        >
+                          <span style={{ color: tool.attributes.colorHex }}>
+                            <ToolIcon iconName={tool.iconName} className="w-4 h-4" />
+                          </span>
+                          <span className="text-[11px] truncate">{tool.name}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-1 pt-1 border-t border-slate-800">
+                      {EDITOR_MATERIALS.map((mat) => (
+                        <button
+                          key={mat.id}
+                          type="button"
+                          onClick={() => onUpdateConfig({ material: mat.id })}
+                          className={`min-h-9 rounded-sm border flex items-center justify-center cursor-pointer ${
+                            config.material === mat.id
+                              ? 'border-emerald-400 bg-slate-800'
+                              : 'border-slate-800 bg-[#0b1120]'
+                          }`}
+                          title={mat.label}
+                        >
+                          <span
+                            className="w-4 h-4 rounded-xs"
+                            style={{ backgroundColor: mat.swatch }}
+                          />
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <label className="space-y-1">
+                        <span className="text-slate-400 block">笔刷半径</span>
+                        <SmartRangeSlider
+                          value={config.brushRadius}
+                          min={Math.max(1e-7, Number((telemetry.nativeVoxelSize * 1.5).toPrecision(2)))}
+                          max={Math.max(10, Number((telemetry.planetRadius * 0.6).toFixed(1)))}
+                          scale="log"
+                          title="笔刷半径 (m)"
+                          unit="m"
+                          accentColor="#f59e0b"
+                          className="w-full"
+                          onChangeValue={(v) => onUpdateConfig({ brushRadius: v })}
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-slate-400 block">笔刷强度</span>
+                        <SmartRangeSlider
+                          value={config.brushStrength}
+                          min={0.1}
+                          max={6}
+                          step={0.05}
+                          title="笔刷强度"
+                          accentColor="#38bdf8"
+                          className="w-full"
+                          onChangeValue={(v) => onUpdateConfig({ brushStrength: v })}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-800 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateConfig({
+                            terrainRenderMode:
+                              config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
+                          })
+                        }
+                        className="min-h-10 rounded-md border border-slate-700 bg-[#0d1424] cursor-pointer"
+                      >
+                        {config.terrainRenderMode === 'blocky' ? '切换平滑' : '方块化 [V]'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateConfig({ terrainOverlay: NEXT_OVERLAY[config.terrainOverlay] })
+                        }
+                        className="min-h-10 rounded-md border border-slate-700 bg-[#0d1424] cursor-pointer"
+                      >
+                        着色: {OVERLAY_LABEL[config.terrainOverlay]}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onSelectRightTab('studio');
+                        }}
+                        className="min-h-10 rounded-md border border-sky-500/60 bg-sky-950/60 text-sky-200 cursor-pointer"
+                      >
+                        工具工坊
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onSelectRightTab('atmos');
+                        }}
+                        className="min-h-10 rounded-md border border-slate-700 bg-[#0d1424] cursor-pointer"
+                      >
+                        大气 [C]
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onSelectRightTab('metabolism');
+                        }}
+                        className="min-h-10 rounded-md border border-slate-700 bg-[#0d1424] cursor-pointer"
+                      >
+                        代谢 [J]
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onSelectRightTab('system');
+                        }}
+                        className="min-h-10 rounded-md border border-slate-700 bg-[#0d1424] cursor-pointer"
+                      >
+                        设置 [F2]
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {mobilePodDrawer === 'system' && (
+                  <div className="space-y-3 text-xs">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateConfig({ cameraMode: NEXT_CAMERA_MODE[config.cameraMode] })
+                        }
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Camera className="w-4 h-4 text-sky-400" />
+                        <span>视角: {CAMERA_LABEL[config.cameraMode]}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onSelectRightTab('companion');
+                        }}
+                        className="min-h-11 px-3 rounded-md border border-amber-500/60 bg-amber-950/60 text-amber-100 flex items-center gap-2 cursor-pointer"
+                      >
+                        <HeartHandshake className="w-4 h-4 text-amber-400" />
+                        <span>{kidSafeGuard ? '陪娃·安全锁' : '亲子陪娃 [F6]'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onSelectRightTab('debug');
+                        }}
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Terminal className="w-4 h-4 text-emerald-400" />
+                        <span>性能与体素 [F3]</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onToggleDirector();
+                        }}
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Clapperboard className="w-4 h-4 text-rose-400" />
+                        <span>导演录制 [F9]</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onOpenSeedModal();
+                        }}
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Sliders className="w-4 h-4 text-emerald-400" />
+                        <span>种子与存档 [B]</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onQuickScreenshot()}
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Aperture className="w-4 h-4 text-sky-400" />
+                        <span>截屏 [F10]</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onUndo}
+                        disabled={!telemetry.canUndo}
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer disabled:opacity-40"
+                      >
+                        <Undo2 className="w-4 h-4" />
+                        <span>撤销 ({telemetry.undoCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onRedo}
+                        disabled={!telemetry.canRedo}
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer disabled:opacity-40"
+                      >
+                        <Redo2 className="w-4 h-4" />
+                        <span>重做 ({telemetry.redoCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateConfig({ showGravityVectors: !config.showGravityVectors })
+                        }
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Magnet className="w-4 h-4 text-sky-300" />
+                        <span>引力场 [G]</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onToggleTouch}
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Hand className="w-4 h-4 text-cyan-300" />
+                        <span>触屏: {touchEnabled ? '开' : '关'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateConfig({ muted: !config.muted })}
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer"
+                      >
+                        {config.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                        <span>{config.muted ? '已静音' : '声音开'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
+                          onPause();
+                        }}
+                        className="min-h-11 px-3 rounded-md border border-slate-700 bg-[#0c1322] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Pause className="w-4 h-4" />
+                        <span>暂停菜单 [P]</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={onClearWater}
+                        className="min-h-10 rounded-md border border-slate-700 bg-[#0c1322] text-cyan-200 cursor-pointer"
+                      >
+                        排空水体
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onResetPlanet}
+                        className="min-h-10 rounded-md border border-slate-700 bg-[#0c1322] text-amber-200 cursor-pointer"
+                      >
+                        随机重置星球
+                      </button>
+                    </div>
+
+                    <div className="rounded-md border border-slate-800 bg-[#0b1120] p-2.5 flex flex-wrap items-center gap-2">
+                      <AppUpdateControl launchUrl={newTabUrl} />
+                      <PWAInstallButton launchUrl={newTabUrl} />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Floating Inspector Drawer when any rightTab is active */}
+        {rightTab && inspectorContent && (
+          <div
+            className="pointer-events-auto fixed inset-0 z-45 bg-black/55 backdrop-blur-[2px] flex flex-col justify-end"
+            onClick={() => onCloseRightTab?.()}
+          >
+            <div
+              data-testid="spore-floating-inspector"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-h-[84dvh] rounded-t-2xl border-t border-cyan-500/40 bg-[#080c15] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 h-10 px-3 border-b border-slate-800 bg-[#0b1120] flex items-center justify-between">
+                <span className="text-xs font-semibold text-white">科学模块检查器</span>
+                <button
+                  type="button"
+                  onClick={() => onCloseRightTab?.()}
+                  className="h-7 px-2.5 rounded-sm border border-slate-700 bg-[#080c15] text-xs text-slate-200 cursor-pointer"
+                >
+                  关闭
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
+                {inspectorContent}
+              </div>
+              {legendNode && (
+                <div className="shrink-0 max-h-40 overflow-y-auto border-t border-slate-800">
+                  {legendNode}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="spore-hud-overlay"
       className="fixed inset-0 z-20 pointer-events-none select-none flex flex-col justify-between"
     >
-      {/* Subtle center targeting reticle */}
-      <div
-        className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-        aria-hidden="true"
-      >
-        <div className="w-2 h-2 rounded-full border border-cyan-300/75 bg-sky-400/35" />
-      </div>
-
       {/* Top-Left Spore Compact Planetary Card + Top-Right UI Layout Switch */}
       <div className="flex items-start justify-between p-2.5 gap-2">
         <div

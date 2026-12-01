@@ -75,7 +75,10 @@ import {
   createDefaultBackendDiagnostic,
   createDefaultPerfSnapshot,
 } from './engine/perfMonitor';
-import { DEFAULT_RENDER_QUALITY } from './engine/renderQuality';
+import {
+  buildRenderQualityConfig,
+  DEFAULT_RENDER_QUALITY,
+} from './engine/renderQuality';
 import { clampPlayerScale, DEFAULT_PLAYER_SCALE } from './engine/cameraMath';
 import {
   CoordDatum,
@@ -108,6 +111,16 @@ import {
   loadCompanionProgress,
   saveCompanionProgress,
 } from './engine/parentChildCompanion';
+import {
+  computeResponsiveWorkspaceLayout,
+  computeSquareStageSize,
+} from './engine/viewportLayout';
+import {
+  MobileCompactBottomDock,
+  MobileCompactTopBar,
+  MobileSheetKind,
+  MobileWorkspaceSheets,
+} from './components/MobileWorkspaceShell';
 
 const NEXT_CAMERA: Record<CameraMode, CameraMode> = {
   explorer: 'firstPerson',
@@ -368,6 +381,19 @@ export default function App() {
     () => loadCompanionProgress(),
   );
 
+  // Responsive viewport & strict 1:1 square stage tracking
+  const mainRef = useRef<HTMLElement | null>(null);
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
+  const [stageBoxSize, setStageBoxSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [mobileSheet, setMobileSheet] = useState<MobileSheetKind>(null);
+
   const systemOpen = rightTab === 'system';
   const debugOpen = rightTab === 'debug';
   const atmosPanelOpen = rightTab === 'atmos';
@@ -375,6 +401,80 @@ export default function App() {
   const surveyOpen = rightTab === 'survey';
   const studioOpen = rightTab === 'studio';
   const companionOpen = rightTab === 'companion';
+
+  useEffect(() => {
+    const syncWindowSize = () => {
+      const mainEl = mainRef.current;
+      const w = mainEl ? mainEl.clientWidth : window.innerWidth;
+      const h = mainEl ? mainEl.clientHeight : window.innerHeight;
+      if (w > 0 && h > 0) {
+        setViewportSize((prev) =>
+          prev.width === w && prev.height === h ? prev : { width: w, height: h },
+        );
+      }
+    };
+    syncWindowSize();
+    window.addEventListener('resize', syncWindowSize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && mainRef.current) {
+      ro = new ResizeObserver(syncWindowSize);
+      ro.observe(mainRef.current);
+    }
+    return () => {
+      window.removeEventListener('resize', syncWindowSize);
+      ro?.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    const stageEl = stageBoxRef.current;
+    if (!stageEl) return;
+    const syncStage = () => {
+      const w = stageEl.clientWidth;
+      const h = stageEl.clientHeight;
+      setStageBoxSize((prev) =>
+        prev.width === w && prev.height === h ? prev : { width: w, height: h },
+      );
+    };
+    syncStage();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncStage);
+    ro.observe(stageEl);
+    return () => ro.disconnect();
+  }, [uiLayoutMode, phase, directorOpen, leftDockOpen, paletteExpanded, dockOpen, rightTab]);
+
+  const layoutPlan = useMemo(
+    () =>
+      computeResponsiveWorkspaceLayout({
+        viewportWidth: viewportSize.width,
+        viewportHeight: viewportSize.height,
+        uiLayoutMode,
+        wantLeftDock: leftDockOpen,
+        leftExpanded: paletteExpanded,
+        rightTabOpen: rightTab !== null,
+        wantBottomDock: dockOpen,
+      }),
+    [
+      viewportSize.width,
+      viewportSize.height,
+      uiLayoutMode,
+      leftDockOpen,
+      paletteExpanded,
+      rightTab,
+      dockOpen,
+    ],
+  );
+
+  useEffect(() => {
+    if (!layoutPlan.isMobileMode && mobileSheet !== null) {
+      setMobileSheet(null);
+    }
+  }, [layoutPlan.isMobileMode, mobileSheet]);
+
+  const stageSquarePx = useMemo(
+    () => computeSquareStageSize(stageBoxSize.width, stageBoxSize.height),
+    [stageBoxSize.width, stageBoxSize.height],
+  );
 
   const companionProgressRef = useRef<CompanionProgress>(companionProgress);
   companionProgressRef.current = companionProgress;
@@ -1820,12 +1920,20 @@ export default function App() {
     ) : null;
 
   const showHud = phase === 'playing' && !directorOpen;
+  const isMobileUi = layoutPlan.isMobileMode;
   const showWorkstationChrome = showHud && uiLayoutMode === 'workstation';
+  const showDesktopWorkstationChrome = showWorkstationChrome && !isMobileUi;
+  const showMobileWorkstationChrome = showWorkstationChrome && isMobileUi;
   const showSporeHud = showHud && uiLayoutMode === 'spore';
+  const isDirectorProgramPinned =
+    phase === 'playing' && directorOpen && Boolean(directorProgramRect);
 
   return (
-    <main className="relative w-full h-full overflow-hidden bg-[#050810] flex flex-col">
-      {showWorkstationChrome && (
+    <main
+      ref={mainRef}
+      className="relative w-full h-full overflow-hidden bg-[#050810] flex flex-col"
+    >
+      {showDesktopWorkstationChrome && (
         <TopCommandBar
           telemetry={telemetry}
           config={config}
@@ -1862,15 +1970,32 @@ export default function App() {
         />
       )}
 
+      {showMobileWorkstationChrome && (
+        <MobileCompactTopBar
+          telemetry={telemetry}
+          config={config}
+          kidSafeGuard={companionProgress.kidSafeGuard}
+          directorPreviewing={directorPreviewing}
+          activeSheet={mobileSheet}
+          onChangeActiveSheet={setMobileSheet}
+          onSelectRightTab={setRightTab}
+          onUpdateConfig={handleUpdateConfig}
+          onOpenSeedModal={() => setSeedModalOpen(true)}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onStopDirectorPreview={handleStopDirectorPreview}
+        />
+      )}
+
       {/* Main Docked Middle Workstation Area (Canvas stays continuously mounted) */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">
-        {showWorkstationChrome && leftDockOpen && (
+        {showDesktopWorkstationChrome && leftDockOpen && (
           <LeftToolPalette
             config={config}
             telemetry={telemetry}
             tools={allTools}
             activeTool={activeTool}
-            expanded={paletteExpanded}
+            expanded={paletteExpanded && !layoutPlan.collapseLeftDockToCompact}
             studioOpen={studioOpen}
             onToggleExpanded={() => setPaletteExpanded((v) => !v)}
             onToggleStudio={() => selectRightTab('studio')}
@@ -1879,9 +2004,13 @@ export default function App() {
           />
         )}
 
-        {/* Center Pane: Docked Telemetry Header + Unobstructed 3D Viewport Stage */}
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col relative bg-[#04070e]">
-          {showWorkstationChrome && (
+        {/* Center Pane: Docked Telemetry Header + 1:1 Square 3D Viewport Stage */}
+        <div
+          className={`flex-1 min-w-0 min-h-0 flex flex-col relative bg-[#04070e] ${
+            showSporeHud && isMobileUi ? 'pt-9 pb-11' : ''
+          }`}
+        >
+          {showDesktopWorkstationChrome && (
             <ViewportContextStrip
               telemetry={telemetry}
               config={config}
@@ -1900,46 +2029,65 @@ export default function App() {
             />
           )}
 
-          {/* Unobstructed 3D Canvas Stage */}
-          <div className="flex-1 min-h-0 relative overflow-hidden">
-            <div
-              ref={mountRef}
-              data-testid="planet-canvas-mount"
-              className={
-                phase === 'playing' && directorOpen && directorProgramRect
-                  ? 'fixed z-[32]'
-                  : 'absolute inset-0 w-full h-full'
-              }
-              style={
-                phase === 'playing' && directorOpen && directorProgramRect
-                  ? {
-                      top: `${directorProgramRect.top}px`,
-                      left: `${directorProgramRect.left}px`,
-                      width: `${directorProgramRect.width}px`,
-                      height: `${directorProgramRect.height}px`,
-                      touchAction: 'none',
-                    }
-                  : { touchAction: 'none' }
-              }
-            />
-
-            {showHud && (
+          {/* Unobstructed Centered 1:1 Square 3D Canvas Stage */}
+          <div
+            ref={stageBoxRef}
+            data-testid="planet-stage-wrapper"
+            className="flex-1 min-w-0 min-h-0 flex items-center justify-center relative overflow-hidden bg-[#04070e]"
+          >
+            {isDirectorProgramPinned && directorProgramRect ? (
               <div
-                className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
+                ref={mountRef}
+                data-testid="planet-canvas-mount"
+                className="fixed z-[32]"
+                style={{
+                  top: `${directorProgramRect.top}px`,
+                  left: `${directorProgramRect.left}px`,
+                  width: `${directorProgramRect.width}px`,
+                  height: `${directorProgramRect.height}px`,
+                  touchAction: 'none',
+                }}
+              />
+            ) : (
+              <div
+                data-testid="planet-square-frame"
+                className="relative shrink-0 border border-slate-800/60 bg-[#03050a]"
+                style={
+                  stageSquarePx > 0
+                    ? {
+                        width: `${stageSquarePx}px`,
+                        height: `${stageSquarePx}px`,
+                      }
+                    : { width: '100%', height: '100%' }
+                }
               >
-                <div className="w-1.5 h-1.5 rounded-full border border-white/70 bg-sky-400/50" />
+                <div
+                  ref={mountRef}
+                  data-testid="planet-canvas-mount"
+                  className="w-full h-full"
+                  style={{ touchAction: 'none' }}
+                />
+
+                {showHud && (
+                  <div
+                    className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  >
+                    <div className="w-1.5 h-1.5 rounded-full border border-white/70 bg-sky-400/50" />
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
 
-        {showWorkstationChrome && (
+        {showDesktopWorkstationChrome && (
           <RightInspectorDock
             activeTab={rightTab}
             onSelectTab={selectRightTab}
             config={config}
             surveyBenchmarkCount={benchmarks.length}
+            overlayMode={layoutPlan.overlayInspector}
             legendNode={legendElement}
           >
             {renderActiveInspectorContent()}
@@ -1947,7 +2095,7 @@ export default function App() {
         )}
       </div>
 
-      {showWorkstationChrome && (
+      {showDesktopWorkstationChrome && (
         <BottomParameterBench
           telemetry={telemetry}
           config={config}
@@ -1963,6 +2111,62 @@ export default function App() {
         />
       )}
 
+      {showMobileWorkstationChrome && (
+        <>
+          <MobileCompactBottomDock
+            config={config}
+            activeTool={activeTool}
+            rightTab={rightTab}
+            activeSheet={mobileSheet}
+            onChangeActiveSheet={setMobileSheet}
+            onSelectRightTab={setRightTab}
+            onUpdateConfig={handleUpdateConfig}
+          />
+          <MobileWorkspaceSheets
+            telemetry={telemetry}
+            config={config}
+            tools={allTools}
+            activeTool={activeTool}
+            benchmarks={benchmarks}
+            rightTab={rightTab}
+            touchEnabled={touchEnabled}
+            uiLayoutMode={uiLayoutMode}
+            studioOpen={studioOpen}
+            mapsOpen={mapsOpen}
+            directorOpen={directorOpen}
+            directorPreviewing={directorPreviewing}
+            kidSafeGuard={companionProgress.kidSafeGuard}
+            newTabUrl={newTabUrl}
+            activeSheet={mobileSheet}
+            onChangeActiveSheet={setMobileSheet}
+            onSelectRightTab={setRightTab}
+            onSelectTool={handleSelectTool}
+            onUpdateConfig={handleUpdateConfig}
+            onChangeLocomotionMode={handleChangeLocomotionMode}
+            onVirtualOrthoChange={(x, y, z) =>
+              engineRef.current?.setVirtualOrtho(x, y, z)
+            }
+            onChangeUiLayoutMode={handleChangeUiLayoutMode}
+            onToggleDirector={() => setDirectorOpen((v) => !v)}
+            onQuickScreenshot={() => void handleQuickScreenshot()}
+            onPrepareNewTab={handlePrepareNewTab}
+            onOpenSeedModal={() => setSeedModalOpen(true)}
+            onToggleMaps={() => setMapsOpen((v) => !v)}
+            onToggleTouch={handleToggleTouch}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onClearWater={handleClearWater}
+            onResetPlanet={handleResetPlanet}
+            onPause={() => setPhase('paused')}
+            onReselectLanding={() => engineRef.current?.reselectLandingSite()}
+            onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
+            onStopDirectorPreview={handleStopDirectorPreview}
+            legendNode={legendElement}
+            inspectorContent={renderActiveInspectorContent()}
+          />
+        </>
+      )}
+
       {showSporeHud && (
         <SporeHudOverlay
           engine={engineRef.current}
@@ -1973,7 +2177,9 @@ export default function App() {
           benchmarks={benchmarks}
           rightTab={rightTab}
           touchEnabled={touchEnabled}
+          isMobileMode={isMobileUi}
           onSelectRightTab={selectRightTab}
+          onCloseRightTab={() => setRightTab(null)}
           onSelectTool={handleSelectTool}
           onUpdateConfig={handleUpdateConfig}
           onChangeLocomotionMode={handleChangeLocomotionMode}
@@ -2015,9 +2221,26 @@ export default function App() {
           initialSeedConfig={launchParams.seedConfig}
           isGenerating={Boolean(genProgress?.active)}
           backendInfo={telemetry.backendInfo}
+          uiLayoutMode={uiLayoutMode}
+          locomotionMode={config.locomotionMode}
+          gravityScale={config.gravityScale}
+          playerScale={config.playerScale}
+          qualityTier={config.renderQuality.preset}
           onGenerateAndEnter={(cfg, openComp) => void handleGenerateWithSeed(cfg, openComp)}
           onLoadSaveSlot={(id) => void handleLoadSlot(id)}
           onDeleteSaveSlot={(id) => void handleDeleteSlot(id)}
+          onChangeUiLayoutMode={handleChangeUiLayoutMode}
+          onChangeLocomotionMode={handleChangeLocomotionMode}
+          onChangeGravityScale={(v) => handleUpdateConfig({ gravityScale: v })}
+          onChangePlayerScale={(v) => handleUpdateConfig({ playerScale: v })}
+          onChangeQualityTier={(preset) =>
+            handleUpdateConfig({
+              renderQuality: buildRenderQualityConfig(
+                preset,
+                telemetry.backendInfo.isSoftwareRenderer,
+              ),
+            })
+          }
         />
       )}
 
@@ -2026,6 +2249,7 @@ export default function App() {
           cameraMode={config.cameraMode}
           locomotionMode={config.locomotionMode}
           uiLayoutMode={uiLayoutMode}
+          isCompactMobile={isMobileUi}
           touchActionMode={touchActionMode}
           dockOpen={dockOpen}
           onChangeTouchActionMode={setTouchActionMode}

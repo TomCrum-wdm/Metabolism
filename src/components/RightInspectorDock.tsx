@@ -24,6 +24,7 @@ interface RightInspectorDockProps {
   onSelectTab: (tab: RightInspectorTab) => void;
   config: SandboxConfig;
   surveyBenchmarkCount: number;
+  overlayMode?: boolean;
   legendNode?: React.ReactNode;
   children?: React.ReactNode;
 }
@@ -91,6 +92,7 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
   onSelectTab,
   config,
   surveyBenchmarkCount,
+  overlayMode = false,
   legendNode,
   children,
 }) => {
@@ -99,13 +101,17 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
   return (
     <div
       data-testid="right-inspector-dock"
-      className="h-full shrink-0 flex overflow-hidden bg-[#080c15]"
+      className="h-full shrink-0 flex overflow-visible bg-[#080c15] relative"
     >
-      {/* Docked Content Column (Never overlaps 3D canvas) */}
+      {/* Docked or Overlaid Content Column */}
       {activeTab !== null && children && (
         <div
           data-testid="right-inspector-pane"
-          className="w-[388px] xl:w-[416px] max-w-[44vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col min-h-0 overflow-hidden"
+          className={
+            overlayMode
+              ? 'absolute right-11 top-0 bottom-0 z-30 w-[388px] max-w-[calc(100vw-3rem)] border-l border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-2xl flex flex-col min-h-0 overflow-hidden'
+              : 'w-[388px] xl:w-[416px] max-w-[44vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col min-h-0 overflow-hidden'
+          }
         >
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {children}
@@ -122,7 +128,11 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
       {hasDockedLegendOnly && (
         <div
           data-testid="right-legend-dock"
-          className="w-[292px] max-w-[34vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col justify-between overflow-y-auto"
+          className={
+            overlayMode
+              ? 'absolute right-11 bottom-0 z-25 w-[292px] max-w-[calc(100vw-3rem)] max-h-[60vh] border-l border-t border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-xl flex flex-col justify-between overflow-y-auto'
+              : 'w-[292px] max-w-[34vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col justify-between overflow-y-auto'
+          }
         >
           <div className="p-2.5 text-[10px] text-slate-400 border-b border-slate-800 bg-[#0b101d] shrink-0">
             实时物理场可视化已启用，体素数值图例停靠在侧边栏以避免遮挡 3D 视口。

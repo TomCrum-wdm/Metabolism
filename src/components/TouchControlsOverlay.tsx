@@ -7,6 +7,7 @@ interface TouchControlsOverlayProps {
   cameraMode: CameraMode;
   locomotionMode: PlayerLocomotionMode;
   uiLayoutMode?: UiLayoutMode;
+  isCompactMobile?: boolean;
   touchActionMode: 'sculpt' | 'look';
   dockOpen: boolean;
   onChangeTouchActionMode: (mode: 'sculpt' | 'look') => void;
@@ -22,6 +23,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   cameraMode,
   locomotionMode,
   uiLayoutMode = 'workstation',
+  isCompactMobile = false,
   touchActionMode,
   dockOpen,
   onChangeTouchActionMode,
@@ -68,8 +70,9 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     onJoystickMove(0, 0);
   }, [onJoystickMove]);
 
-  const bottomOffset =
-    uiLayoutMode === 'spore'
+  const bottomOffset = isCompactMobile
+    ? 'bottom-14'
+    : uiLayoutMode === 'spore'
       ? 'bottom-56 sm:bottom-52'
       : dockOpen
         ? 'bottom-36 sm:bottom-28'

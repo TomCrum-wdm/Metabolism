@@ -4,7 +4,8 @@ import {
   PlanetSeedConfig,
 } from './voxelPlanet';
 
-const TILES_STORAGE_KEY = 'terrasphere_seed_tiles_v1';
+const TILES_STORAGE_KEY = 'terrasphere_seed_tiles_v2';
+const LEGACY_TILES_STORAGE_KEY = 'terrasphere_seed_tiles_v1';
 
 export const TILE_ACCENT_PALETTE = [
   '#38bdf8',
@@ -15,11 +16,27 @@ export const TILE_ACCENT_PALETTE = [
   '#fb7185',
 ] as const;
 
+export type DesktopTileKind =
+  | 'planet'
+  | 'dice'
+  | 'scale_gravity'
+  | 'theme_loco'
+  | 'companion'
+  | 'gpu_quality'
+  | 'thermal_hydro'
+  | 'ts3_codec'
+  | 'saves_clock'
+  | 'pwa_update'
+  | 'new_tab';
+
 export interface PlanetTileItem {
   id: string;
+  kind?: DesktopTileKind;
   title: string;
   notes: string;
   accent: string;
+  colSpan?: number;
+  rowSpan?: number;
   builtIn?: boolean;
   pinned?: boolean;
   config: PlanetSeedConfig;
@@ -39,6 +56,111 @@ export interface TilePlanetPreview {
   continentShiftY: number;
 }
 
+export interface TileSpanPreset {
+  id: string;
+  label: string;
+  colSpan: number;
+  rowSpan: number;
+}
+
+export const TILE_SPAN_PRESETS: ReadonlyArray<TileSpanPreset> = [
+  { id: '1x1', label: '1×1 小方', colSpan: 1, rowSpan: 1 },
+  { id: '2x1', label: '2×1 横条', colSpan: 2, rowSpan: 1 },
+  { id: '2x2', label: '2×2 标准', colSpan: 2, rowSpan: 2 },
+  { id: '3x2', label: '3×2 中宽', colSpan: 3, rowSpan: 2 },
+  { id: '4x2', label: '4×2 宽贴', colSpan: 4, rowSpan: 2 },
+];
+
+export const FEATURE_TILE_TEMPLATES: ReadonlyArray<{
+  kind: Exclude<DesktopTileKind, 'planet'>;
+  title: string;
+  notes: string;
+  accent: string;
+  colSpan: number;
+  rowSpan: number;
+}> = [
+  {
+    kind: 'dice',
+    title: '随机造星骰子',
+    notes: '点击摇出新星球种子并直接启程',
+    accent: '#22d3ee',
+    colSpan: 2,
+    rowSpan: 2,
+  },
+  {
+    kind: 'saves_clock',
+    title: '星历时钟 · 存档',
+    notes: '本地存档状态与一键续玩入口',
+    accent: '#34d399',
+    colSpan: 2,
+    rowSpan: 2,
+  },
+  {
+    kind: 'scale_gravity',
+    title: '尺度与引力实验',
+    notes: '10⁻⁷× 至 10⁶× 比例与多星球重力',
+    accent: '#38bdf8',
+    colSpan: 3,
+    rowSpan: 2,
+  },
+  {
+    kind: 'theme_loco',
+    title: 'Spore · 三态机动',
+    notes: '切换桌面主题与飞行/步行控制',
+    accent: '#a855f7',
+    colSpan: 2,
+    rowSpan: 2,
+  },
+  {
+    kind: 'thermal_hydro',
+    title: '热力学 · 水圈调谐',
+    notes: '调节初始海洋倍率与体素精度',
+    accent: '#f59e0b',
+    colSpan: 3,
+    rowSpan: 2,
+  },
+  {
+    kind: 'companion',
+    title: '亲子陪娃探索舱',
+    notes: '护眼锁、防破坏与绘本探索入口',
+    accent: '#fb7185',
+    colSpan: 2,
+    rowSpan: 1,
+  },
+  {
+    kind: 'gpu_quality',
+    title: 'WebGPU 显卡画质',
+    notes: '查看图形后端并预设光追画质',
+    accent: '#34d399',
+    colSpan: 2,
+    rowSpan: 1,
+  },
+  {
+    kind: 'ts3_codec',
+    title: 'TS3 编码破译机',
+    notes: '导入/复制复合行星种子字符串',
+    accent: '#38bdf8',
+    colSpan: 2,
+    rowSpan: 1,
+  },
+  {
+    kind: 'pwa_update',
+    title: 'PWA · 版本检查',
+    notes: '离线安装与手动检测新版更新',
+    accent: '#22d3ee',
+    colSpan: 2,
+    rowSpan: 1,
+  },
+  {
+    kind: 'new_tab',
+    title: '新标签页直开',
+    notes: '在独立标签页直接载入选中星球',
+    accent: '#94a3b8',
+    colSpan: 1,
+    rowSpan: 1,
+  },
+];
+
 const PRESET_ACCENTS: Record<string, string> = {
   terran: '#34d399',
   titan: '#f59e0b',
@@ -47,24 +169,139 @@ const PRESET_ACCENTS: Record<string, string> = {
   pangaea_epic: '#fb7185',
 };
 
+export function clampTileSpan(
+  colSpan: number,
+  rowSpan: number,
+  maxCols = 4,
+): { colSpan: number; rowSpan: number } {
+  const safeMaxC = Math.max(1, Math.min(4, Math.round(maxCols)));
+  const c = Number.isFinite(colSpan) ? Math.max(1, Math.min(safeMaxC, Math.round(colSpan))) : 2;
+  const r = Number.isFinite(rowSpan) ? Math.max(1, Math.min(3, Math.round(rowSpan))) : 2;
+  return { colSpan: c, rowSpan: r };
+}
+
+export function cycleTileSizeSpan(
+  colSpan: number,
+  rowSpan: number,
+  maxCols = 4,
+): { colSpan: number; rowSpan: number } {
+  const valid = TILE_SPAN_PRESETS.filter((p) => p.colSpan <= maxCols);
+  const idx = valid.findIndex(
+    (p) => p.colSpan === colSpan && p.rowSpan === rowSpan,
+  );
+  const next = valid[(idx + 1) % valid.length] ?? valid[0];
+  return { colSpan: next.colSpan, rowSpan: next.rowSpan };
+}
+
+export function reorderDesktopTiles<T extends { id: string }>(
+  tiles: ReadonlyArray<T>,
+  dragId: string,
+  overId: string,
+): T[] {
+  if (dragId === overId) return [...tiles];
+  const fromIdx = tiles.findIndex((t) => t.id === dragId);
+  const toIdx = tiles.findIndex((t) => t.id === overId);
+  if (fromIdx === -1 || toIdx === -1) return [...tiles];
+  const next = [...tiles];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, moved);
+  return next;
+}
+
+/**
+ * Computes fixed-cell Windows Metro grid geometry so tiles maintain compact bounded widths
+ * (never stretching 1 giant card across a wide landscape viewport) while fitting nicely on mobile.
+ */
+export function computeTileBoardColumns(
+  containerWidthPx: number,
+  desiredUnitPx: number,
+  gapPx = 8,
+): { unitPx: number; cols: number } {
+  const w = Math.max(240, Math.round(containerWidthPx));
+  const clampedUnit = Math.max(64, Math.min(116, Math.round(desiredUnitPx)));
+  // On narrow viewports, ensure at least 4 base units fit per row so 2x2 tiles can sit 2-up
+  const maxUnitForFourCols = Math.floor((w - 3 * gapPx) / 4);
+  const effectiveUnit = Math.max(58, Math.min(clampedUnit, maxUnitForFourCols));
+  const cols = Math.max(4, Math.floor((w + gapPx) / (effectiveUnit + gapPx)));
+  return { unitPx: effectiveUnit, cols };
+}
+
 export function createStarterTiles(): PlanetTileItem[] {
   const now = Date.now();
-  return PLANET_PRESETS.map((p, idx) => ({
+  const planetTiles: PlanetTileItem[] = PLANET_PRESETS.map((p, idx) => ({
     id: `preset_${p.id}`,
+    kind: 'planet',
     title: p.label,
     notes: p.desc,
     accent: PRESET_ACCENTS[p.id] ?? TILE_ACCENT_PALETTE[idx % TILE_ACCENT_PALETTE.length],
+    colSpan: 2,
+    rowSpan: 2,
     builtIn: true,
     pinned: idx === 0,
     config: { ...p.config },
     updatedAt: now - idx * 1000,
   }));
+
+  const featureTiles: PlanetTileItem[] = FEATURE_TILE_TEMPLATES.map((tpl, idx) => ({
+    id: `feature_${tpl.kind}`,
+    kind: tpl.kind,
+    title: tpl.title,
+    notes: tpl.notes,
+    accent: tpl.accent,
+    colSpan: tpl.colSpan,
+    rowSpan: tpl.rowSpan,
+    builtIn: true,
+    pinned: idx < 2,
+    config: { ...DEFAULT_SEED_CONFIG },
+    updatedAt: now - (planetTiles.length + idx) * 1000,
+  }));
+
+  // Interleave starter planets and interactive live tiles like Windows Start desktop
+  const arranged: PlanetTileItem[] = [];
+  if (planetTiles[0]) arranged.push(planetTiles[0]);
+  if (featureTiles[0]) arranged.push(featureTiles[0]); // dice 2x2
+  if (featureTiles[2]) arranged.push(featureTiles[2]); // scale_gravity 3x2
+  if (planetTiles[1]) arranged.push(planetTiles[1]);
+  if (featureTiles[1]) arranged.push(featureTiles[1]); // saves_clock 2x2
+  if (featureTiles[3]) arranged.push(featureTiles[3]); // theme_loco 2x2
+  if (planetTiles[2]) arranged.push(planetTiles[2]);
+  if (featureTiles[4]) arranged.push(featureTiles[4]); // thermal_hydro 3x2
+  if (planetTiles[3]) arranged.push(planetTiles[3]);
+  if (featureTiles[5]) arranged.push(featureTiles[5]); // companion 2x1
+  if (featureTiles[6]) arranged.push(featureTiles[6]); // gpu_quality 2x1
+  if (planetTiles[4]) arranged.push(planetTiles[4]);
+  for (let i = 7; i < featureTiles.length; i++) {
+    arranged.push(featureTiles[i]);
+  }
+  return arranged;
+}
+
+export function createFeatureTile(
+  kind: Exclude<DesktopTileKind, 'planet'>,
+): PlanetTileItem {
+  const tpl =
+    FEATURE_TILE_TEMPLATES.find((t) => t.kind === kind) ?? FEATURE_TILE_TEMPLATES[0];
+  return {
+    id: `feature_${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    kind: tpl.kind,
+    title: tpl.title,
+    notes: tpl.notes,
+    accent: tpl.accent,
+    colSpan: tpl.colSpan,
+    rowSpan: tpl.rowSpan,
+    builtIn: false,
+    pinned: false,
+    config: { ...DEFAULT_SEED_CONFIG },
+    updatedAt: Date.now(),
+  };
 }
 
 export function loadSeedTiles(): PlanetTileItem[] {
   try {
     if (typeof localStorage === 'undefined') return createStarterTiles();
-    const raw = localStorage.getItem(TILES_STORAGE_KEY);
+    const rawV2 = localStorage.getItem(TILES_STORAGE_KEY);
+    const rawLegacy = rawV2 ? null : localStorage.getItem(LEGACY_TILES_STORAGE_KEY);
+    const raw = rawV2 ?? rawLegacy;
     if (!raw) return createStarterTiles();
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
@@ -79,20 +316,43 @@ export function loadSeedTiles(): PlanetTileItem[] {
           Boolean(item.config) &&
           typeof item.config.seed === 'number',
       )
-      .map((item, idx) => ({
-        id: item.id,
-        title: item.title || `星球方案 ${idx + 1}`,
-        notes: typeof item.notes === 'string' ? item.notes : '',
-        accent:
-          typeof item.accent === 'string'
-            ? item.accent
-            : TILE_ACCENT_PALETTE[idx % TILE_ACCENT_PALETTE.length],
-        builtIn: Boolean(item.builtIn),
-        pinned: Boolean(item.pinned),
-        config: { ...DEFAULT_SEED_CONFIG, ...item.config },
-        updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
+      .map((item, idx) => {
+        const span = clampTileSpan(item.colSpan ?? 2, item.rowSpan ?? 2);
+        return {
+          id: item.id,
+          kind: item.kind ?? 'planet',
+          title: item.title || `磁贴 ${idx + 1}`,
+          notes: typeof item.notes === 'string' ? item.notes : '',
+          accent:
+            typeof item.accent === 'string'
+              ? item.accent
+              : TILE_ACCENT_PALETTE[idx % TILE_ACCENT_PALETTE.length],
+          colSpan: span.colSpan,
+          rowSpan: span.rowSpan,
+          builtIn: Boolean(item.builtIn),
+          pinned: Boolean(item.pinned),
+          config: { ...DEFAULT_SEED_CONFIG, ...item.config },
+          updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
+        };
+      });
+    if (valid.length === 0) return createStarterTiles();
+    if (rawLegacy && !valid.some((t) => (t.kind ?? 'planet') !== 'planet')) {
+      const featureStarters = FEATURE_TILE_TEMPLATES.map((tpl, idx) => ({
+        id: `feature_${tpl.kind}`,
+        kind: tpl.kind as DesktopTileKind,
+        title: tpl.title,
+        notes: tpl.notes,
+        accent: tpl.accent,
+        colSpan: tpl.colSpan,
+        rowSpan: tpl.rowSpan,
+        builtIn: true,
+        pinned: idx < 2,
+        config: { ...DEFAULT_SEED_CONFIG },
+        updatedAt: Date.now() - idx * 500,
       }));
-    return valid.length > 0 ? valid : createStarterTiles();
+      return [...valid, ...featureStarters];
+    }
+    return valid;
   } catch {
     return createStarterTiles();
   }
@@ -118,6 +378,8 @@ export function createCustomSeedTile(
   title?: string,
   notes?: string,
   accent?: string,
+  colSpan = 2,
+  rowSpan = 2,
 ): PlanetTileItem {
   const randomSeed = Math.floor(100000 + Math.random() * 899999);
   const cfg: PlanetSeedConfig = {
@@ -126,11 +388,15 @@ export function createCustomSeedTile(
     seed: baseConfig?.seed ?? randomSeed,
   };
   const paletteIdx = cfg.seed % TILE_ACCENT_PALETTE.length;
+  const clamped = clampTileSpan(colSpan, rowSpan);
   return {
     id: `tile_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'planet',
     title: title ?? `自定义星球 #${cfg.seed}`,
     notes: notes ?? `R=${cfg.radius}m · 分辨率 ${cfg.voxelRadius} 块 · 水体 ${Math.round(cfg.waterFill * 100)}%`,
     accent: accent ?? TILE_ACCENT_PALETTE[paletteIdx],
+    colSpan: clamped.colSpan,
+    rowSpan: clamped.rowSpan,
     builtIn: false,
     pinned: false,
     config: cfg,

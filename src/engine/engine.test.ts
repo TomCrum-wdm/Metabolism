@@ -9,6 +9,10 @@ import {
   parallelTransportTangentFrame,
 } from './gravity';
 import {
+  computeResponsiveWorkspaceLayout,
+  computeSquareStageSize,
+} from './viewportLayout';
+import {
   decodeSeedCode,
   DEFAULT_SEED_CONFIG,
   encodeSeedCode,
@@ -196,6 +200,14 @@ import {
   SCIENCE_QUIZ_QUESTIONS,
   verifyParentGateAnswer,
 } from './parentChildCompanion';
+import {
+  clampTileSpan,
+  computeTileBoardColumns,
+  createFeatureTile,
+  createStarterTiles,
+  cycleTileSizeSpan,
+  reorderDesktopTiles,
+} from './seedTiles';
 
 const GRAVITY_PARAMS = {
   referenceRadius: DEFAULT_PLANET_RADIUS,
@@ -4206,3 +4218,145 @@ test('WebGPU fluid adaptive dispatch scaling, Director offline capture fast-path
   hiPlanet.applyBrush(bx, by, bz, 'build', hiPlanet.nativeVoxelSize * 6, 3.0, MaterialId.Crystal);
   assert.ok(hiPlanet.sampleDensity(bx, by, bz, true) > 0);
 });
+
+test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mobile mode when space is constrained', () => {
+  // 1. Strict 1:1 square computation across landscape, portrait, and degenerate inputs
+  assert.equal(computeSquareStageSize(1280, 720), 720);
+  assert.equal(computeSquareStageSize(390, 764), 390);
+  assert.equal(computeSquareStageSize(412.9, 640.7), 412);
+  assert.equal(computeSquareStageSize(0, 500), 0);
+  assert.equal(computeSquareStageSize(-10, 500), 0);
+  assert.equal(computeSquareStageSize(Number.NaN, 500), 0);
+
+  // 2. Wide desktop (1440x900): stays in workstation mode with docked inspector
+  const desktopWide = computeResponsiveWorkspaceLayout({
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    uiLayoutMode: 'workstation',
+    wantLeftDock: true,
+    leftExpanded: true,
+    rightTabOpen: true,
+    wantBottomDock: true,
+  });
+  assert.equal(desktopWide.isMobileMode, false);
+  assert.equal(desktopWide.mobileReason, 'desktop-ok');
+  assert.equal(desktopWide.overlayInspector, false);
+  assert.equal(desktopWide.collapseLeftDockToCompact, false);
+  assert.ok(desktopWide.estimatedSquareStagePx >= 650);
+
+  // 3. Medium desktop (1080x760) with right inspector open: floats inspector to protect 1:1 square viewport size
+  const desktopMed = computeResponsiveWorkspaceLayout({
+    viewportWidth: 1080,
+    viewportHeight: 760,
+    uiLayoutMode: 'workstation',
+    wantLeftDock: true,
+    leftExpanded: true,
+    rightTabOpen: true,
+    wantBottomDock: true,
+  });
+  assert.equal(desktopMed.isMobileMode, false);
+  assert.equal(desktopMed.overlayInspector, true);
+  assert.ok(desktopMed.estimatedSquareStagePx >= 520);
+
+  // 4. Narrow split-screen / tablet (860x900): automatically enters mobile mode
+  const narrowSplit = computeResponsiveWorkspaceLayout({
+    viewportWidth: 860,
+    viewportHeight: 900,
+    uiLayoutMode: 'workstation',
+    wantLeftDock: true,
+    leftExpanded: true,
+    rightTabOpen: false,
+    wantBottomDock: true,
+  });
+  assert.equal(narrowSplit.isMobileMode, true);
+  assert.equal(narrowSplit.mobileReason, 'narrow-width');
+  assert.ok(narrowSplit.estimatedSquareStagePx >= 800);
+
+  // 5. Short landscape window (1100x520): automatically enters mobile mode to recover square vertical room
+  const shortLandscape = computeResponsiveWorkspaceLayout({
+    viewportWidth: 1100,
+    viewportHeight: 520,
+    uiLayoutMode: 'workstation',
+    wantLeftDock: true,
+    leftExpanded: true,
+    rightTabOpen: false,
+    wantBottomDock: true,
+  });
+  assert.equal(shortLandscape.isMobileMode, true);
+  assert.equal(shortLandscape.mobileReason, 'short-height');
+  assert.equal(shortLandscape.estimatedSquareStagePx, 440);
+
+  // 6. Phone portrait (390x844): auto mobile mode yields crisp 390x390 square stage
+  const phonePortrait = computeResponsiveWorkspaceLayout({
+    viewportWidth: 390,
+    viewportHeight: 844,
+    uiLayoutMode: 'workstation',
+    wantLeftDock: true,
+    leftExpanded: true,
+    rightTabOpen: false,
+    wantBottomDock: true,
+  });
+  assert.equal(phonePortrait.isMobileMode, true);
+  assert.equal(phonePortrait.estimatedSquareStagePx, 390);
+
+  // 7. Spore HUD below comfortable corner-pod span (1000x720) folds corner pods into secondary drawers
+  const sporeTight = computeResponsiveWorkspaceLayout({
+    viewportWidth: 1000,
+    viewportHeight: 720,
+    uiLayoutMode: 'spore',
+    wantLeftDock: true,
+    leftExpanded: true,
+    rightTabOpen: false,
+    wantBottomDock: true,
+  });
+  assert.equal(sporeTight.isMobileMode, true);
+});
+
+test('Windows Metro desktop tile grid bounds widths in landscape and supports drag reorder & resize', () => {
+  // 1. Wide landscape board: unit width stays bounded so multiple columns sit side-by-side (never 1 giant full-width tile)
+  const landscape = computeTileBoardColumns(960, 88, 8);
+  assert.equal(landscape.unitPx, 88);
+  assert.ok(landscape.cols >= 9);
+
+  // 2. Narrow mobile board: scales unit width slightly so at least 4 base columns fit (2x2 tiles sit 2-up)
+  const mobile = computeTileBoardColumns(320, 88, 8);
+  assert.equal(mobile.cols, 4);
+  assert.ok(mobile.unitPx <= 74 && mobile.unitPx >= 58);
+
+  // 3. Span clamping & preset cycling respect maxCols and 1..4 x 1..3 limits
+  assert.deepEqual(clampTileSpan(10, 0, 4), { colSpan: 4, rowSpan: 1 });
+  assert.deepEqual(clampTileSpan(4, 2, 2), { colSpan: 2, rowSpan: 2 });
+  const cycled = cycleTileSizeSpan(2, 2, 4);
+  assert.deepEqual(cycled, { colSpan: 3, rowSpan: 2 });
+  const wrapped = cycleTileSizeSpan(4, 2, 4);
+  assert.deepEqual(wrapped, { colSpan: 1, rowSpan: 1 });
+
+  // 4. Drag-and-drop reordering returns a new reordered array without mutating source
+  const source = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+  const reordered = reorderDesktopTiles(source, 'a', 'c');
+  assert.deepEqual(
+    reordered.map((x) => x.id),
+    ['b', 'c', 'a', 'd'],
+  );
+  assert.deepEqual(
+    source.map((x) => x.id),
+    ['a', 'b', 'c', 'd'],
+  );
+
+  // 5. Starter tiles pack compact 2x2 planets + rich functional live tiles
+  const starters = createStarterTiles();
+  const planets = starters.filter((t) => (t.kind ?? 'planet') === 'planet');
+  const features = starters.filter((t) => (t.kind ?? 'planet') !== 'planet');
+  assert.ok(planets.length >= 4);
+  assert.ok(planets.every((p) => p.colSpan === 2 && p.rowSpan === 2));
+  assert.ok(features.length >= 8);
+  assert.ok(features.some((f) => f.kind === 'dice'));
+  assert.ok(features.some((f) => f.kind === 'scale_gravity'));
+  assert.ok(features.some((f) => f.kind === 'theme_loco'));
+
+  const extraDice = createFeatureTile('dice');
+  assert.equal(extraDice.kind, 'dice');
+  assert.ok(extraDice.id.startsWith('feature_dice_'));
+});
+
+

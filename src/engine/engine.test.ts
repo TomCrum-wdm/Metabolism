@@ -554,8 +554,12 @@ import {
   generateSmartFixedDetents,
   generateZoomableRulerTicks,
   getGlobalSliderPrefs,
+  isMobileUiActive,
   nudgeByMagnitudePlace,
   pushRecentSliderValue,
+  resolveEffectiveIconOnlyMode,
+  setMobileUiActive,
+  shouldLockNumericKeyboard,
   sliderNormToValue,
   stepInertiaMomentum,
   stepRotaryVernierAngle,
@@ -4360,4 +4364,33 @@ test('Windows Metro desktop tile grid bounds widths in landscape and supports dr
   assert.ok(extraDice.id.startsWith('feature_dice_'));
 });
 
+test('Mobile mode defaults to icon-only HUD and locks slider numeric IME until explicit unlock', () => {
+  // 1. Mobile UI defaults to icon-only even when desktop preference is false
+  assert.equal(resolveEffectiveIconOnlyMode(true, false, null), true);
+  assert.equal(resolveEffectiveIconOnlyMode(true, true, null), true);
+  // Explicit user toggle in mobile overrides cleanly without disturbing desktop preference
+  assert.equal(resolveEffectiveIconOnlyMode(true, false, false), false);
+  assert.equal(resolveEffectiveIconOnlyMode(true, false, true), true);
+  assert.equal(resolveEffectiveIconOnlyMode(false, false, false), false);
+  assert.equal(resolveEffectiveIconOnlyMode(false, true, false), true);
+
+  // 2. Numeric keyboard / IME lock gating
+  assert.equal(shouldLockNumericKeyboard(true, undefined, false), true);
+  assert.equal(shouldLockNumericKeyboard(true, undefined, true), false);
+  assert.equal(shouldLockNumericKeyboard(false, undefined, false), false);
+  assert.equal(shouldLockNumericKeyboard(false, true, false), true);
+  assert.equal(shouldLockNumericKeyboard(false, true, true), false);
+  assert.equal(shouldLockNumericKeyboard(true, false, false), false);
+
+  // 3. Global mobile active state synchronization
+  const prevState = isMobileUiActive();
+  try {
+    setMobileUiActive(true);
+    assert.equal(isMobileUiActive(), true);
+    setMobileUiActive(false);
+    assert.equal(isMobileUiActive(), false);
+  } finally {
+    setMobileUiActive(prevState);
+  }
+});
 

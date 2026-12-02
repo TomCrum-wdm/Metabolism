@@ -147,6 +147,56 @@ export function subscribeGlobalSliderPrefs(listener: () => void): () => void {
   };
 }
 
+let mobileUiActive = false;
+const mobileUiListeners = new Set<() => void>();
+
+export function setMobileUiActive(active: boolean): void {
+  if (mobileUiActive === active) return;
+  mobileUiActive = active;
+  for (const fn of mobileUiListeners) {
+    fn();
+  }
+}
+
+export function isMobileUiActive(): boolean {
+  return mobileUiActive;
+}
+
+export function subscribeMobileUiActive(listener: () => void): () => void {
+  mobileUiListeners.add(listener);
+  return () => {
+    mobileUiListeners.delete(listener);
+  };
+}
+
+/**
+ * Determines whether a slider/numeric field should suppress OS virtual keyboard popup (IME)
+ * unless the user explicitly clicked the Unlock button.
+ */
+export function shouldLockNumericKeyboard(
+  isMobileMode: boolean,
+  requireUnlockOverride: boolean | undefined,
+  userUnlocked: boolean,
+): boolean {
+  const requiresUnlock = requireUnlockOverride ?? isMobileMode;
+  return requiresUnlock && !userUnlocked;
+}
+
+/**
+ * Resolves effective icon-only mode: defaults to true automatically in Mobile Mode
+ * unless the user explicitly toggled it during the mobile session.
+ */
+export function resolveEffectiveIconOnlyMode(
+  isMobileMode: boolean,
+  desktopIconOnly: boolean,
+  mobileOverride: boolean | null,
+): boolean {
+  if (isMobileMode) {
+    return mobileOverride ?? true;
+  }
+  return desktopIconOnly;
+}
+
 export function clampNum(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }

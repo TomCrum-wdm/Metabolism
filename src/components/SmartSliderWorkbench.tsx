@@ -8,6 +8,7 @@ import {
   Eye,
   Gauge,
   History,
+  Lock,
   Magnet,
   Maximize2,
   Move,
@@ -17,6 +18,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Unlock,
   X,
   ZoomIn,
   ZoomOut,
@@ -35,9 +37,11 @@ import {
   generateSmartFixedDetents,
   generateZoomableRulerTicks,
   getGlobalSliderPrefs,
+  isMobileUiActive,
   LfoWaveform,
   nudgeByMagnitudePlace,
   pushRecentSliderValue,
+  shouldLockNumericKeyboard,
   SLIDER_CURVE_LABELS,
   SLIDER_SNAP_LABELS,
   SLIDER_SPEED_TABLE,
@@ -50,6 +54,7 @@ import {
   stepInertiaMomentum,
   stepRotaryVernierAngle,
   subscribeGlobalSliderPrefs,
+  subscribeMobileUiActive,
   valueToSliderNorm,
 } from '../engine/smartSlider';
 
@@ -112,6 +117,8 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
 
   const [globalPrefs, setGlobalPrefs] = useState(getGlobalSliderPrefs);
   useEffect(() => subscribeGlobalSliderPrefs(() => setGlobalPrefs(getGlobalSliderPrefs())), []);
+  const [mobileUi, setMobileUi] = useState(isMobileUiActive);
+  useEffect(() => subscribeMobileUiActive(() => setMobileUi(isMobileUiActive())), []);
 
   const [panelMode, setPanelMode] = useState<SliderPanelMode>(
     () => requestedPanelMode ?? globalPrefs.defaultPanelMode,
@@ -128,6 +135,9 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
   const [historyTrail, setHistoryTrail] = useState<number[]>([value]);
   const [exprText, setExprText] = useState<string>('');
   const [exprError, setExprError] = useState(false);
+  const [exprUnlocked, setExprUnlocked] = useState(false);
+  const exprInputRef = useRef<HTMLInputElement | null>(null);
+  const isExprLocked = shouldLockNumericKeyboard(mobileUi, undefined, exprUnlocked);
 
   // Zoomed sub-window on the ruler (multi-order magnification)
   const [winMin, setWinMin] = useState<number>(effMin);
@@ -184,8 +194,10 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
       setHistoryTrail((prev) => pushRecentSliderValue(prev, value, 6));
       setExprText('');
       setExprError(false);
+      setExprUnlocked(false);
     } else {
       setLfoActive(false);
+      setExprUnlocked(false);
     }
     // Only reset baseline when opening popover
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1523,26 +1535,86 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (isExprLocked) return;
               handleApplyExpression();
+              if (mobileUi) {
+                setExprUnlocked(false);
+                exprInputRef.current?.blur();
+              }
             }}
             className="flex items-center gap-1"
           >
+            {mobileUi && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="workbench-expr-unlock-btn"
+                aria-label={exprUnlocked ? '锁定公式输入法' : '解锁公式输入'}
+                title={
+                  exprUnlocked
+                    ? '公式键盘已解锁 · 点击或提交自动上锁'
+                    : '防误触锁定 · 点击解锁后方可输入公式'
+                }
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (exprUnlocked) {
+                    setExprUnlocked(false);
+                    exprInputRef.current?.blur();
+                  } else {
+                    setExprUnlocked(true);
+                    window.requestAnimationFrame(() => {
+                      exprInputRef.current?.focus();
+                    });
+                  }
+                }}
+                className={`w-6 h-6 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+                  exprUnlocked
+                    ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
+                    : 'border-slate-700 bg-[#050810] text-amber-400 hover:border-amber-400'
+                }`}
+              >
+                {exprUnlocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+              </button>
+            )}
             <input
+              ref={exprInputRef}
               type="text"
+              readOnly={isExprLocked}
+              inputMode={isExprLocked ? 'none' : 'text'}
+              tabIndex={isExprLocked ? -1 : 0}
               value={exprText}
+              onPointerDown={(e) => {
+                if (isExprLocked) e.preventDefault();
+              }}
+              onFocus={(e) => {
+                if (isExprLocked) e.currentTarget.blur();
+              }}
+              onBlur={() => {
+                if (mobileUi) setExprUnlocked(false);
+              }}
               onChange={(e) => {
+                if (isExprLocked) return;
                 setExprText(e.target.value);
                 if (exprError) setExprError(false);
               }}
-              placeholder="输入算式/单位: *2, +25%, 1/3, pi, 2.5k, 1e-5"
+              placeholder={
+                isExprLocked
+                  ? '已锁定防弹出键盘 · 点左侧锁解锁算式输入'
+                  : '输入算式/单位: *2, +25%, 1/3, pi, 2.5k, 1e-5'
+              }
               className={`flex-1 min-w-0 h-6 px-2 rounded-xs border bg-[#050810] text-[10px] font-mono-tabular text-slate-100 placeholder:text-slate-600 focus:outline-none ${
-                exprError ? 'border-rose-500' : 'border-slate-700 focus:border-cyan-400'
+                exprError
+                  ? 'border-rose-500'
+                  : exprUnlocked
+                    ? 'border-emerald-500/80'
+                    : 'border-slate-700 focus:border-cyan-400'
               }`}
             />
             <button
               type="submit"
               tabIndex={-1}
-              className="h-6 px-2 rounded-xs border border-cyan-500/60 bg-cyan-950/70 hover:bg-cyan-900/70 text-[9.5px] text-cyan-200 cursor-pointer shrink-0"
+              disabled={isExprLocked}
+              className="h-6 px-2 rounded-xs border border-cyan-500/60 bg-cyan-950/70 hover:bg-cyan-900/70 disabled:opacity-45 text-[9.5px] text-cyan-200 cursor-pointer shrink-0"
             >
               应用
             </button>

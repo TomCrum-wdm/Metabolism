@@ -4,20 +4,25 @@ import {
   Axis3d,
   Box,
   Camera,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clapperboard,
   Cloud,
   Compass,
+  Droplets,
   ExternalLink,
   Eye,
   EyeOff,
   FlaskConical,
+  Focus,
   Footprints,
   Globe2,
   Grid,
   Hammer,
   Hand,
   HeartHandshake,
+  Layers,
   LayoutGrid,
   Magnet,
   Map as MapIcon,
@@ -26,9 +31,11 @@ import {
   Play,
   Plus,
   Redo2,
+  RotateCcw,
   Sliders,
   SlidersHorizontal,
   Square,
+  Sun,
   Terminal,
   Thermometer,
   Undo2,
@@ -37,6 +44,8 @@ import {
   Wind,
   Wrench,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { COORD_SYSTEM_SPECS, CoordSystemId } from '../engine/coordinates';
 import {
@@ -117,6 +126,31 @@ const OVERLAY_OPTIONS: ReadonlyArray<{
   { id: 'density', label: '径向层析' },
   { id: 'metabolism', label: '耗散代谢场' },
   { id: 'lod', label: 'LOD网格' },
+];
+
+const NEXT_OVERLAY_MODE: Record<TerrainOverlayMode, TerrainOverlayMode> = {
+  material: 'temperature',
+  temperature: 'pressure',
+  pressure: 'density',
+  density: 'metabolism',
+  metabolism: 'lod',
+  lod: 'material',
+};
+
+const NEXT_LOCOMOTION_MODE: Record<PlayerLocomotionMode, PlayerLocomotionMode> = {
+  walk_jetpack: 'vector_flight',
+  vector_flight: 'xyz_ortho',
+  xyz_ortho: 'walk_jetpack',
+};
+
+const QUICK_MOBILE_TOOL_IDS: ReadonlyArray<string> = [
+  'probe',
+  'carve',
+  'build',
+  'water',
+  'magma',
+  'laser',
+  'tractorBeam',
 ];
 
 const TOOL_GROUPS: ReadonlyArray<{
@@ -246,6 +280,10 @@ export interface MobileWorkspaceShellProps {
   onReselectLanding: () => void;
   onFocusCamera: () => void;
   onStopDirectorPreview: () => void;
+  widgetRackOpen?: boolean;
+  onToggleWidgetRack?: () => void;
+  onChangeCameraZoomNorm?: (norm: number) => void;
+  onNudgeCameraZoom?: (delta: number) => void;
   legendNode?: React.ReactNode;
   inspectorContent?: React.ReactNode;
 }
@@ -256,6 +294,8 @@ export const MobileCompactTopBar: React.FC<
     | 'telemetry'
     | 'config'
     | 'kidSafeGuard'
+    | 'mapsOpen'
+    | 'directorOpen'
     | 'directorPreviewing'
     | 'activeSheet'
     | 'iconOnlyMode'
@@ -263,7 +303,11 @@ export const MobileCompactTopBar: React.FC<
     | 'onChangeActiveSheet'
     | 'onSelectRightTab'
     | 'onUpdateConfig'
+    | 'onChangeLocomotionMode'
     | 'onOpenSeedModal'
+    | 'onToggleMaps'
+    | 'onToggleDirector'
+    | 'onQuickScreenshot'
     | 'onUndo'
     | 'onRedo'
     | 'onStopDirectorPreview'
@@ -272,36 +316,45 @@ export const MobileCompactTopBar: React.FC<
   telemetry,
   config,
   kidSafeGuard,
+  mapsOpen,
+  directorOpen,
   directorPreviewing,
   activeSheet,
-  iconOnlyMode = false,
+  iconOnlyMode = true,
   onToggleIconOnlyMode,
   onChangeActiveSheet,
   onSelectRightTab,
   onUpdateConfig,
+  onChangeLocomotionMode,
   onOpenSeedModal,
+  onToggleMaps,
+  onToggleDirector,
+  onQuickScreenshot,
   onUndo,
   onRedo,
   onStopDirectorPreview,
 }) => {
   const isDowngraded =
     telemetry.backendInfo.isDowngraded || telemetry.backend === 'WebGL2';
+  const locMode = config.locomotionMode ?? 'walk_jetpack';
 
   return (
     <header
       data-testid="mobile-compact-top-bar"
-      className="shrink-0 w-full h-9 px-2 border-b border-slate-800 bg-[#080c15] flex items-center justify-between gap-1.5 z-20"
+      className="shrink-0 w-full h-9 px-1.5 border-b border-slate-800 bg-[#080c15] flex items-center justify-between gap-1 z-20"
     >
-      <div className="flex items-center gap-1.5 min-w-0 font-mono-tabular text-[10.5px]">
+      {/* Left compact telemetry pill group */}
+      <div className="flex items-center gap-1 min-w-0 font-mono-tabular text-[10px] shrink-0">
         <button
           type="button"
           tabIndex={-1}
           onClick={() => onOpenSeedModal()}
-          className="flex items-center gap-1 text-white font-display font-semibold truncate cursor-pointer"
+          className="h-7 px-1.5 rounded-xs border border-slate-800 bg-[#0b101d] flex items-center gap-1 text-white font-display font-semibold cursor-pointer"
           title="点击切换星球种子与存档"
+          aria-label="星球种子与存档"
         >
           <Globe2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          <span className="truncate">#{telemetry.seed}</span>
+          <span className="truncate max-w-[54px]">#{telemetry.seed}</span>
         </button>
 
         <button
@@ -311,72 +364,199 @@ export const MobileCompactTopBar: React.FC<
             onSelectRightTab('debug');
             onChangeActiveSheet('inspector');
           }}
-          className={`px-1 py-0.5 rounded-xs border text-[9px] shrink-0 cursor-pointer ${
+          title="打开 WebGPU 性能与体素探针 [F3]"
+          className={`h-7 px-1.5 rounded-xs border text-[9.5px] flex items-center gap-1 shrink-0 cursor-pointer ${
             isDowngraded
               ? 'border-amber-500/70 bg-amber-950/60 text-amber-200'
-              : 'border-emerald-500/50 bg-emerald-950/45 text-emerald-300'
+              : 'border-emerald-500/45 bg-emerald-950/40 text-emerald-300'
           }`}
         >
-          {isDowngraded ? 'WebGL2' : 'WebGPU'}
-        </button>
-
-        <span
-          className={`shrink-0 ${
-            telemetry.fps >= 55
-              ? 'text-emerald-300'
-              : telemetry.fps >= 30
-                ? 'text-amber-300'
-                : 'text-rose-300'
-          }`}
-        >
-          {Math.round(telemetry.fps)}FPS
-        </span>
-
-        {config.simPaused && (
-          <span className="px-1 py-0.5 rounded-xs border border-amber-500/60 bg-amber-950/60 text-[9px] text-amber-200 shrink-0">
-            冻结
+          <span>{isDowngraded ? 'GL2' : 'GPU'}</span>
+          <span
+            className={
+              telemetry.fps >= 55
+                ? 'text-emerald-200'
+                : telemetry.fps >= 30
+                  ? 'text-amber-200'
+                  : 'text-rose-200'
+            }
+          >
+            {Math.round(telemetry.fps)}
           </span>
-        )}
+        </button>
       </div>
 
-      <div className="flex items-center gap-1 shrink-0">
-        {onToggleIconOnlyMode && (
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="mobile-icon-only-btn"
-            aria-pressed={iconOnlyMode}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleIconOnlyMode();
-            }}
-            title={iconOnlyMode ? '恢复文字标签 [F8]' : '无字仅图标模式 [F8]'}
-            aria-label="无字仅图标模式"
-            className={`w-7 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
-              iconOnlyMode
-                ? 'border-cyan-400 bg-cyan-950/80 text-cyan-200'
-                : 'border-slate-700 bg-[#0d1322] text-slate-300'
-            }`}
-          >
-            {iconOnlyMode ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-          </button>
-        )}
-
+      {/* Right high-density icon toolbar strip (zero wasted void) */}
+      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar justify-end min-w-0">
         {directorPreviewing && (
           <button
             type="button"
             tabIndex={-1}
             onClick={onStopDirectorPreview}
-            title="停止预览"
+            title="停止导演预览 [Esc]"
             aria-label="停止预览"
-            className={`h-7 rounded-xs border border-rose-500/70 bg-rose-950/75 text-[10px] text-rose-100 flex items-center justify-center gap-1 cursor-pointer ${
+            className={`h-7 rounded-xs border border-rose-500/70 bg-rose-950/75 text-[10px] text-rose-100 flex items-center justify-center gap-1 shrink-0 cursor-pointer ${
               iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
             }`}
           >
-            <Square className="w-2.5 h-2.5" />
+            <Square className="w-3 h-3" />
             {!iconOnlyMode && <span>停播</span>}
           </button>
         )}
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-sim-pause-btn"
+          onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+          title={config.simPaused ? '恢复物理模拟 [K]' : '冻结物理模拟 [K]'}
+          aria-label={config.simPaused ? '恢复物理模拟' : '冻结物理模拟'}
+          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+            config.simPaused
+              ? 'border-amber-400 bg-amber-950/80 text-amber-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-emerald-300'
+          }`}
+        >
+          {config.simPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-locomotion-cycle-btn"
+          onClick={() => onChangeLocomotionMode(NEXT_LOCOMOTION_MODE[locMode])}
+          title={`切换机动模式：${locMode} [H]`}
+          aria-label="切换机动模式"
+          className={`h-7 rounded-xs border border-emerald-500/45 bg-[#0d1322] text-emerald-300 text-[10px] flex items-center justify-center gap-1 shrink-0 cursor-pointer ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
+          }`}
+        >
+          {locMode === 'walk_jetpack' ? (
+            <Footprints className="w-3.5 h-3.5 shrink-0" />
+          ) : locMode === 'vector_flight' ? (
+            <Wind className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <Axis3d className="w-3.5 h-3.5 shrink-0" />
+          )}
+          {!iconOnlyMode && (
+            <span>
+              {locMode === 'walk_jetpack'
+                ? '步喷'
+                : locMode === 'vector_flight'
+                  ? '飞'
+                  : '正交'}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-overlay-cycle-btn"
+          onClick={() =>
+            onUpdateConfig({ terrainOverlay: NEXT_OVERLAY_MODE[config.terrainOverlay] })
+          }
+          title={`表面物理场轮切：${config.terrainOverlay} [T]`}
+          aria-label="切换物理着色场"
+          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+            config.terrainOverlay !== 'material'
+              ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-slate-300'
+          }`}
+        >
+          <Thermometer className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={() => onUpdateConfig({ showCoordGrid: !config.showCoordGrid })}
+          title="三维经纬网开关"
+          aria-label="三维经纬网"
+          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+            config.showCoordGrid
+              ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-slate-300'
+          }`}
+        >
+          <Grid className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={() =>
+            onUpdateConfig({ showGravityVectors: !config.showGravityVectors })
+          }
+          title="牛顿引力场开关 [G]"
+          aria-label="牛顿引力场"
+          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+            config.showGravityVectors
+              ? 'border-sky-400 bg-sky-950/75 text-sky-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-slate-300'
+          }`}
+        >
+          <Magnet className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={onToggleMaps}
+          title="全景地质地图 [N]"
+          aria-label="全景地图"
+          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+            mapsOpen
+              ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-cyan-300'
+          }`}
+        >
+          <MapIcon className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={() => {
+            onSelectRightTab('companion');
+            onChangeActiveSheet('inspector');
+          }}
+          title="亲子陪娃探索舱 [F6]"
+          aria-label="亲子陪娃探索舱"
+          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+            kidSafeGuard
+              ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-rose-300'
+          }`}
+        >
+          <HeartHandshake className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={onToggleDirector}
+          title="导演影棚模式 [F9]"
+          aria-label="导演模式"
+          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+            directorOpen
+              ? 'border-rose-400 bg-rose-950/75 text-rose-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-rose-300'
+          }`}
+        >
+          <Clapperboard className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={onQuickScreenshot}
+          title="纯净截屏 [F10]"
+          aria-label="纯净截屏"
+          className="w-7 h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-sky-300 flex items-center justify-center shrink-0 cursor-pointer"
+        >
+          <Aperture className="w-3.5 h-3.5" />
+        </button>
 
         <button
           type="button"
@@ -386,13 +566,13 @@ export const MobileCompactTopBar: React.FC<
             e.currentTarget.blur();
             onUpdateConfig({ cameraMode: NEXT_CAMERA_MODE[config.cameraMode] });
           }}
-          className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-[10px] text-slate-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+          className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-[10px] text-slate-200 flex items-center justify-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
             iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
           }`}
-          title={`切换摄像机视角：${CAMERA_LABEL[config.cameraMode]}`}
+          title={`切换摄像机视角：${CAMERA_LABEL[config.cameraMode]} [Tab]`}
           aria-label={`摄像机视角：${CAMERA_LABEL[config.cameraMode]}`}
         >
-          <Camera className="w-3 h-3 text-sky-400 shrink-0" />
+          <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           {!iconOnlyMode && <span>{CAMERA_LABEL[config.cameraMode]}</span>}
         </button>
 
@@ -401,8 +581,9 @@ export const MobileCompactTopBar: React.FC<
           tabIndex={-1}
           disabled={!telemetry.canUndo}
           onClick={onUndo}
+          title="撤销 [Ctrl+Z]"
           aria-label="撤销"
-          className={`w-7 h-7 rounded-xs border flex items-center justify-center ${
+          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 ${
             telemetry.canUndo
               ? 'border-slate-700 bg-[#0d1322] text-slate-200 cursor-pointer'
               : 'border-slate-800/60 bg-[#090d18] text-slate-600 cursor-not-allowed'
@@ -416,8 +597,9 @@ export const MobileCompactTopBar: React.FC<
           tabIndex={-1}
           disabled={!telemetry.canRedo}
           onClick={onRedo}
+          title="重做 [Ctrl+Y]"
           aria-label="重做"
-          className={`w-7 h-7 rounded-xs border flex items-center justify-center ${
+          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 ${
             telemetry.canRedo
               ? 'border-slate-700 bg-[#0d1322] text-slate-200 cursor-pointer'
               : 'border-slate-800/60 bg-[#090d18] text-slate-600 cursor-not-allowed'
@@ -425,6 +607,28 @@ export const MobileCompactTopBar: React.FC<
         >
           <Redo2 className="w-3.5 h-3.5" />
         </button>
+
+        {onToggleIconOnlyMode && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-icon-only-btn"
+            aria-pressed={iconOnlyMode}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleIconOnlyMode();
+            }}
+            title={iconOnlyMode ? '恢复文字标签 [F8]' : '无字仅图标模式 [F8]'}
+            aria-label="无字仅图标模式"
+            className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+              iconOnlyMode
+                ? 'border-cyan-400 bg-cyan-950/80 text-cyan-200'
+                : 'border-slate-700 bg-[#0d1322] text-slate-300'
+            }`}
+          >
+            {iconOnlyMode ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          </button>
+        )}
 
         <button
           type="button"
@@ -437,7 +641,7 @@ export const MobileCompactTopBar: React.FC<
             e.currentTarget.blur();
             onChangeActiveSheet(activeSheet === 'menu' ? null : 'menu');
           }}
-          className={`h-7 rounded-xs border text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+          className={`h-7 rounded-xs border text-[10.5px] font-medium flex items-center justify-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
             iconOnlyMode ? 'w-7 px-0' : 'px-2'
           } ${
             activeSheet === 'menu'
@@ -446,10 +650,7 @@ export const MobileCompactTopBar: React.FC<
           }`}
         >
           <Menu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          {!iconOnlyMode && <span>功能菜单</span>}
-          {(kidSafeGuard || config.showCoordGrid || config.showGravityVectors) && (
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-          )}
+          {!iconOnlyMode && <span>菜单</span>}
         </button>
       </div>
     </header>
@@ -460,52 +661,69 @@ export const MobileCompactBottomDock: React.FC<
   Pick<
     MobileWorkspaceShellProps,
     | 'config'
+    | 'tools'
     | 'activeTool'
     | 'rightTab'
+    | 'uiLayoutMode'
     | 'activeSheet'
     | 'iconOnlyMode'
+    | 'widgetRackOpen'
+    | 'onToggleWidgetRack'
     | 'onChangeActiveSheet'
     | 'onSelectRightTab'
+    | 'onSelectTool'
     | 'onUpdateConfig'
+    | 'onChangeUiLayoutMode'
   >
 > = ({
   config,
+  tools,
   activeTool,
   rightTab,
+  uiLayoutMode,
   activeSheet,
-  iconOnlyMode = false,
+  iconOnlyMode = true,
+  widgetRackOpen = true,
+  onToggleWidgetRack,
   onChangeActiveSheet,
   onSelectRightTab,
+  onSelectTool,
   onUpdateConfig,
+  onChangeUiLayoutMode,
 }) => {
   const matSpec =
     EDITOR_MATERIALS.find((m) => m.id === config.material) ?? EDITOR_MATERIALS[0];
+  const quickTools = useMemo(
+    () =>
+      QUICK_MOBILE_TOOL_IDS.map((id) => tools.find((t) => t.id === id)).filter(
+        (t): t is PlanetToolDef => Boolean(t),
+      ),
+    [tools],
+  );
 
   return (
     <footer
       data-testid="mobile-compact-bottom-dock"
-      className="shrink-0 w-full h-11 px-2 border-t border-slate-800 bg-[#080c15] flex items-center justify-between gap-1.5 z-20"
+      className="shrink-0 w-full h-11 px-1.5 border-t border-slate-800 bg-[#080c15] flex items-center justify-between gap-1 z-20"
     >
-      {/* Active Tool & Material Launcher */}
-      <button
-        type="button"
-        tabIndex={-1}
-        data-testid="mobile-tools-sheet-btn"
-        title={`工具：${activeTool.name} · 材质：${matSpec.label}`}
-        aria-label={`工具：${activeTool.name}`}
-        onClick={(e) => {
-          e.currentTarget.blur();
-          onChangeActiveSheet(activeSheet === 'tools' ? null : 'tools');
-        }}
-        className={`h-8 px-2 rounded-xs border flex items-center justify-between gap-1.5 cursor-pointer ${
-          iconOnlyMode ? 'shrink-0 gap-2' : 'flex-1 min-w-0'
-        } ${
-          activeSheet === 'tools'
-            ? 'border-amber-400 bg-amber-950/70 text-white'
-            : 'border-slate-700/80 bg-[#0d1322] text-slate-200'
-        }`}
-      >
-        <span className="flex items-center gap-1.5 min-w-0">
+      {/* Left: Active Tool Drawer + Quick Core Tools + 7 Material Swatches */}
+      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-tools-sheet-btn"
+          title={`全部工具 (${tools.length})：${activeTool.name} · 材质：${matSpec.label}`}
+          aria-label={`工具：${activeTool.name}`}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onChangeActiveSheet(activeSheet === 'tools' ? null : 'tools');
+          }}
+          className={`h-8 px-2 rounded-xs border flex items-center gap-1.5 shrink-0 cursor-pointer ${
+            activeSheet === 'tools'
+              ? 'border-amber-400 bg-amber-950/70 text-white'
+              : 'border-slate-700/80 bg-[#0d1322] text-slate-200'
+          }`}
+        >
           <span
             className="w-4 h-4 flex items-center justify-center shrink-0"
             style={{ color: activeTool.attributes.colorHex }}
@@ -513,93 +731,754 @@ export const MobileCompactBottomDock: React.FC<
             <ToolIcon iconName={activeTool.iconName} className="w-3.5 h-3.5" />
           </span>
           {!iconOnlyMode && (
-            <span className="text-[11px] font-medium truncate">{activeTool.name}</span>
+            <span className="text-[11px] font-medium truncate max-w-[64px]">
+              {activeTool.name}
+            </span>
           )}
-        </span>
-        <span
-          className="w-2.5 h-2.5 rounded-xs shrink-0 border border-slate-600"
-          style={{ backgroundColor: matSpec.swatch }}
-          title={`材质：${matSpec.label}`}
-        />
-      </button>
+          <span
+            className="w-2.5 h-2.5 rounded-xs shrink-0 border border-slate-500"
+            style={{ backgroundColor: matSpec.swatch }}
+          />
+        </button>
 
-      {/* Parameter Bench Sheet Launcher */}
-      <button
-        type="button"
-        tabIndex={-1}
-        data-testid="mobile-params-sheet-btn"
-        title="笔刷与世界参数台"
-        aria-label="参数台"
-        onClick={(e) => {
-          e.currentTarget.blur();
-          onChangeActiveSheet(activeSheet === 'params' ? null : 'params');
-        }}
-        className={`h-8 px-2 rounded-xs border font-mono-tabular text-[10px] flex items-center gap-1.5 cursor-pointer shrink-0 ${
-          activeSheet === 'params'
-            ? 'border-sky-400 bg-sky-950/75 text-white'
-            : 'border-slate-700/80 bg-[#0d1322] text-slate-200'
-        }`}
-      >
-        <Sliders className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-        <span className="whitespace-nowrap">
-          {(config.brushRadius * activeTool.attributes.radiusMult).toPrecision(2)}m · {formatPlayerScaleLabel(config.playerScale)}×
-        </span>
-      </button>
+        {/* High-density Quick Core Tool Icons */}
+        <div className="flex items-center gap-0.5 shrink-0">
+          {quickTools.map((tool) => {
+            const active = config.tool === tool.id;
+            return (
+              <button
+                key={tool.id}
+                type="button"
+                tabIndex={-1}
+                title={tool.name}
+                aria-label={tool.name}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onSelectTool(tool);
+                }}
+                className={`w-7 h-8 rounded-xs border flex items-center justify-center cursor-pointer ${
+                  active
+                    ? 'border-amber-400 bg-amber-950/75 text-white'
+                    : 'border-slate-800 bg-[#0b101d] text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                <span style={{ color: tool.attributes.colorHex }}>
+                  <ToolIcon iconName={tool.iconName} className="w-3.5 h-3.5" />
+                </span>
+              </button>
+            );
+          })}
+        </div>
 
-      {/* Blocky Quick Toggle */}
-      <button
-        type="button"
-        tabIndex={-1}
-        data-testid="mobile-blocky-btn"
-        aria-label="方块化切换"
-        onClick={(e) => {
-          e.currentTarget.blur();
-          onUpdateConfig({
-            terrainRenderMode:
-              config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
-          });
-        }}
-        className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
-          iconOnlyMode ? 'w-8 px-0' : 'px-2'
-        } ${
-          config.terrainRenderMode === 'blocky'
-            ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
-            : 'border-slate-700/80 bg-[#0d1322] text-slate-300'
-        }`}
-        title="切换方块化/平滑地形 [V]"
-      >
-        <Box className="w-3.5 h-3.5 shrink-0" />
-        {!iconOnlyMode && <span className="hidden sm:inline">方块</span>}
-      </button>
+        {/* High-density 7 Material Micro-Swatches */}
+        <div className="flex items-center gap-0.5 pl-1 border-l border-slate-800 shrink-0">
+          {EDITOR_MATERIALS.map((mat) => {
+            const active = config.material === mat.id;
+            return (
+              <button
+                key={mat.id}
+                type="button"
+                tabIndex={-1}
+                title={mat.label}
+                aria-label={mat.label}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onUpdateConfig({ material: mat.id });
+                }}
+                className={`w-5 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                  active
+                    ? 'border-emerald-400 bg-slate-800 scale-105'
+                    : 'border-slate-800 bg-[#0b101d]'
+                }`}
+              >
+                <span
+                  className="w-3 h-3 rounded-[1px]"
+                  style={{ backgroundColor: mat.swatch }}
+                />
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
-      {/* Inspector Panels Launcher */}
-      <button
-        type="button"
-        tabIndex={-1}
-        data-testid="mobile-inspector-sheet-btn"
-        title="打开科学检查器面板"
-        aria-label="面板"
-        onClick={(e) => {
-          e.currentTarget.blur();
-          if (activeSheet === 'inspector') {
-            onChangeActiveSheet(null);
-          } else {
-            if (!rightTab) onSelectRightTab('system');
-            onChangeActiveSheet('inspector');
-          }
-        }}
-        className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
-          iconOnlyMode ? 'w-8 px-0' : 'px-2'
-        } ${
-          activeSheet === 'inspector' || rightTab !== null
-            ? 'border-teal-400 bg-teal-950/75 text-teal-100'
-            : 'border-slate-700/80 bg-[#0d1322] text-slate-200'
-        }`}
-      >
-        <FlaskConical className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-        {!iconOnlyMode && <span>面板</span>}
-      </button>
+      {/* Right: Widget Rack Toggle + Params + Blocky + Theme + Inspector */}
+      <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-slate-800">
+        {onToggleWidgetRack && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-widget-rack-toggle-btn"
+            aria-pressed={widgetRackOpen}
+            title={widgetRackOpen ? '收起移动操控微件栏 (12项)' : '展开移动操控微件栏 (12项)'}
+            aria-label="移动操控微件栏"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleWidgetRack();
+            }}
+            className={`h-8 rounded-xs border flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
+              iconOnlyMode ? 'w-8 px-0 relative' : 'px-2 text-[10px]'
+            } ${
+              widgetRackOpen
+                ? 'border-cyan-400 bg-cyan-950/80 text-cyan-200'
+                : 'border-slate-700/80 bg-[#0d1322] text-slate-300'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            {iconOnlyMode ? (
+              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-cyan-400" />
+            ) : (
+              <span>微件</span>
+            )}
+          </button>
+        )}
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-params-sheet-btn"
+          title="笔刷与世界参数抽屉"
+          aria-label="参数抽屉"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onChangeActiveSheet(activeSheet === 'params' ? null : 'params');
+          }}
+          className={`h-8 rounded-xs border font-mono-tabular text-[10px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
+            iconOnlyMode ? 'w-8 px-0' : 'px-2'
+          } ${
+            activeSheet === 'params'
+              ? 'border-sky-400 bg-sky-950/75 text-white'
+              : 'border-slate-700/80 bg-[#0d1322] text-slate-200'
+          }`}
+        >
+          <Sliders className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          {!iconOnlyMode && (
+            <span className="whitespace-nowrap">
+              {(config.brushRadius * activeTool.attributes.radiusMult).toPrecision(2)}m · {formatPlayerScaleLabel(config.playerScale)}×
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-blocky-btn"
+          aria-label="方块化切换"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onUpdateConfig({
+              terrainRenderMode:
+                config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
+            });
+          }}
+          className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
+            iconOnlyMode ? 'w-8 px-0' : 'px-2'
+          } ${
+            config.terrainRenderMode === 'blocky'
+              ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
+              : 'border-slate-700/80 bg-[#0d1322] text-slate-300'
+          }`}
+          title="切换方块化/平滑地形 [V]"
+        >
+          <Box className="w-3.5 h-3.5 shrink-0" />
+          {!iconOnlyMode && <span>方块</span>}
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          title={uiLayoutMode === 'spore' ? '切回工作台 [F4]' : '切换 Spore 视图 [F4]'}
+          aria-label="切换视图主题"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onChangeUiLayoutMode(uiLayoutMode === 'spore' ? 'workstation' : 'spore');
+          }}
+          className={`h-8 rounded-xs border text-[10px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
+            iconOnlyMode ? 'w-8 px-0' : 'px-2'
+          } border-slate-700/80 bg-[#0d1322] text-cyan-300`}
+        >
+          <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+          {!iconOnlyMode && <span>主题</span>}
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-inspector-sheet-btn"
+          title="打开科学检查器面板"
+          aria-label="面板"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            if (activeSheet === 'inspector') {
+              onChangeActiveSheet(null);
+            } else {
+              if (!rightTab) onSelectRightTab('system');
+              onChangeActiveSheet('inspector');
+            }
+          }}
+          className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
+            iconOnlyMode ? 'w-8 px-0' : 'px-2'
+          } ${
+            activeSheet === 'inspector' || rightTab !== null
+              ? 'border-teal-400 bg-teal-950/75 text-teal-100'
+              : 'border-slate-700/80 bg-[#0d1322] text-slate-200'
+          }`}
+        >
+          <FlaskConical className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+          {!iconOnlyMode && <span>面板</span>}
+        </button>
+      </div>
     </footer>
+  );
+};
+
+/**
+ * High-density Mobile Manipulation Widget Deck (12+ live controls including Planet Zoom slider).
+ * Sits transparently below the compact top bar without shrinking the 1:1 square planet viewport.
+ * All numeric inputs lock OS virtual keyboard by default until explicitly unlocked.
+ */
+export const MobileControlWidgetRack: React.FC<
+  Pick<
+    MobileWorkspaceShellProps,
+    | 'telemetry'
+    | 'config'
+    | 'iconOnlyMode'
+    | 'widgetRackOpen'
+    | 'onToggleWidgetRack'
+    | 'onUpdateConfig'
+    | 'onChangeLocomotionMode'
+    | 'onClearWater'
+    | 'onFocusCamera'
+    | 'onResetPlanet'
+    | 'onChangeCameraZoomNorm'
+    | 'onNudgeCameraZoom'
+  >
+> = ({
+  telemetry,
+  config,
+  iconOnlyMode = true,
+  widgetRackOpen = true,
+  onToggleWidgetRack,
+  onUpdateConfig,
+  onChangeLocomotionMode,
+  onClearWater,
+  onFocusCamera,
+  onResetPlanet,
+  onChangeCameraZoomNorm,
+  onNudgeCameraZoom,
+}) => {
+  const [expanded, setExpanded] = useState(false);
+
+  if (!widgetRackOpen) return null;
+
+  const zoomPct = Math.round((telemetry.cameraZoomNorm ?? 0.45) * 100);
+  const zoomDistLabel =
+    telemetry.cameraZoomDistM >= 1000 || telemetry.cameraZoomDistM < 0.01
+      ? telemetry.cameraZoomDistM.toExponential(1).replace('+', '')
+      : telemetry.cameraZoomDistM.toFixed(1);
+
+  return (
+    <section
+      data-testid="mobile-control-widget-rack"
+      className="fixed top-10 left-1.5 right-1.5 z-[18] mx-auto max-w-[820px] rounded-sm border border-slate-700/75 bg-[#060a14]/78 backdrop-blur-sm shadow-xl text-slate-200 pointer-events-auto select-none"
+    >
+      {/* Always-Ready Compact Strip: 1. Planet Zoom, 2. Player Scale, 3. Brush Radius, 4. Expand 12-Widget Grid */}
+      <div className="px-2 py-1 flex items-center gap-2 flex-wrap sm:flex-nowrap">
+        {/* Widget 1: Planet Camera Zoom Slider */}
+        <div
+          className="flex items-center gap-1 min-w-[138px] flex-1"
+          data-testid="mobile-widget-planet-zoom"
+        >
+          <button
+            type="button"
+            tabIndex={-1}
+            title="拉远星球"
+            aria-label="拉远星球"
+            onClick={() => onNudgeCameraZoom?.(1.8)}
+            className="w-6 h-6 rounded-xs border border-slate-700/80 bg-[#0b101d] text-slate-300 flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <ZoomOut className="w-3 h-3" />
+          </button>
+          <div className="flex-1 min-w-[54px]">
+            <SmartRangeSlider
+              value={zoomPct}
+              min={0}
+              max={100}
+              step={1}
+              integer
+              title="星球视距缩放"
+              unit="%"
+              ariaLabel="星球缩放"
+              testId="mobile-planet-zoom-slider"
+              accentColor="#22d3ee"
+              onChangeValue={(v) => onChangeCameraZoomNorm?.(v / 100)}
+            />
+          </div>
+          <button
+            type="button"
+            tabIndex={-1}
+            title="放大聚焦星球"
+            aria-label="放大星球"
+            onClick={() => onNudgeCameraZoom?.(-1.8)}
+            className="w-6 h-6 rounded-xs border border-slate-700/80 bg-[#0b101d] text-cyan-300 flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <ZoomIn className="w-3 h-3" />
+          </button>
+          <span className="font-mono-tabular text-[9.5px] text-cyan-200 w-10 text-right shrink-0">
+            {zoomDistLabel}m
+          </span>
+        </div>
+
+        {/* Widget 2: Player Scale Quick Log Slider */}
+        <div
+          className="flex items-center gap-1 min-w-[116px] flex-1"
+          data-testid="mobile-widget-player-scale"
+        >
+          <Footprints className="w-3 h-3 text-emerald-400 shrink-0" />
+          <div className="flex-1 min-w-[50px]">
+            <SmartRangeSlider
+              value={config.playerScale}
+              min={1e-7}
+              max={1e6}
+              scale="log"
+              title="角色缩放尺度"
+              unit="×"
+              ariaLabel="角色大小"
+              testId="mobile-player-scale-slider"
+              accentColor="#34d399"
+              presets={QUICK_SCALE_CHIPS}
+              onChangeValue={(v) => onUpdateConfig({ playerScale: v })}
+            />
+          </div>
+          <span className="font-mono-tabular text-[9.5px] text-emerald-200 w-10 text-right shrink-0">
+            {formatPlayerScaleLabel(config.playerScale)}×
+          </span>
+        </div>
+
+        {/* Widget 3: Brush Radius Quick Log Slider */}
+        <div
+          className="flex items-center gap-1 min-w-[112px] flex-1"
+          data-testid="mobile-widget-brush-radius"
+        >
+          <Hammer className="w-3 h-3 text-amber-400 shrink-0" />
+          <div className="flex-1 min-w-[46px]">
+            <SmartRangeSlider
+              value={config.brushRadius}
+              min={Math.max(
+                1e-8,
+                Number((telemetry.nativeVoxelSize * 1.5).toPrecision(2)),
+              )}
+              max={Math.max(10, Number((telemetry.planetRadius * 0.6).toFixed(1)))}
+              scale="log"
+              title="笔刷作用半径"
+              unit="m"
+              ariaLabel="笔刷半径"
+              testId="mobile-brush-radius-slider"
+              accentColor="#fbbf24"
+              onChangeValue={(v) => onUpdateConfig({ brushRadius: v })}
+            />
+          </div>
+          <span className="font-mono-tabular text-[9.5px] text-amber-200 w-9 text-right shrink-0">
+            {config.brushRadius.toPrecision(2)}m
+          </span>
+        </div>
+
+        {/* Expand / Collapse Full 12-Widget Grid + Hide Rack */}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-widget-rack-expand-btn"
+            aria-expanded={expanded}
+            title={expanded ? '折叠移动操控微件网格' : '展开全部 12 项移动操控微件'}
+            onClick={() => setExpanded((v) => !v)}
+            className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono-tabular flex items-center gap-1 cursor-pointer ${
+              expanded
+                ? 'border-cyan-400 bg-cyan-950/80 text-cyan-100'
+                : 'border-slate-700 bg-[#0b101d] text-slate-200'
+            }`}
+          >
+            <Layers className="w-3 h-3 text-cyan-400 shrink-0" />
+            <span>12</span>
+            {expanded ? (
+              <ChevronUp className="w-3 h-3 shrink-0" />
+            ) : (
+              <ChevronDown className="w-3 h-3 shrink-0" />
+            )}
+          </button>
+
+          {onToggleWidgetRack && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="隐藏操控微件栏"
+              title="隐藏微件栏（底部栏可随时重新开启）"
+              onClick={onToggleWidgetRack}
+              className="w-6 h-6 rounded-xs border border-slate-800 bg-[#0b101d] text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Expanded 12-Widget Grid (All Numeric Inputs Locked Against Accidental IME Popup) */}
+      {expanded && (
+        <div
+          data-testid="mobile-widget-rack-expanded"
+          className="px-2 pb-2 pt-1.5 border-t border-slate-800/90 max-h-[54dvh] overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 text-[10px]"
+        >
+          {/* 1. Planet Camera Zoom (CAD + Lock) */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="flex items-center justify-between text-cyan-300 font-medium">
+              <span className="flex items-center gap-1">
+                <ZoomIn className="w-3 h-3" />
+                <span>{iconOnlyMode ? '缩放' : '星球缩放'}</span>
+              </span>
+              <span className="font-mono-tabular">{zoomPct}%</span>
+            </div>
+            <NumericCadInput
+              value={zoomPct}
+              minValid={0}
+              maxValid={100}
+              integer
+              unit="%"
+              ariaLabel="星球视距缩放"
+              testId="mobile-cad-zoom"
+              sliderMin={0}
+              sliderMax={100}
+              sliderStep={1}
+              requireInputUnlock
+              onChangeValue={(v) => onChangeCameraZoomNorm?.(v / 100)}
+            />
+          </div>
+
+          {/* 2. Player Scale */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="flex items-center justify-between text-emerald-300 font-medium">
+              <span className="flex items-center gap-1">
+                <Footprints className="w-3 h-3" />
+                <span>{iconOnlyMode ? '尺度' : '角色尺度'}</span>
+              </span>
+              <span className="font-mono-tabular">
+                {formatPlayerScaleLabel(config.playerScale)}×
+              </span>
+            </div>
+            <NumericCadInput
+              value={config.playerScale}
+              minValid={MIN_PLAYER_SCALE}
+              maxValid={MAX_PLAYER_SCALE}
+              unit="×"
+              ariaLabel="角色大小"
+              testId="mobile-cad-scale"
+              sliderScale="log"
+              sliderMin={1e-7}
+              sliderMax={1e6}
+              presets={QUICK_SCALE_CHIPS}
+              requireInputUnlock
+              onChangeValue={(v) => onUpdateConfig({ playerScale: v })}
+            />
+          </div>
+
+          {/* 3. Brush Radius */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="flex items-center justify-between text-amber-300 font-medium">
+              <span className="flex items-center gap-1">
+                <Hammer className="w-3 h-3" />
+                <span>{iconOnlyMode ? '半径' : '笔刷半径'}</span>
+              </span>
+              <span className="font-mono-tabular">{config.brushRadius.toPrecision(2)}m</span>
+            </div>
+            <NumericCadInput
+              value={config.brushRadius}
+              minValid={1e-9}
+              unit="m"
+              ariaLabel="笔刷半径"
+              testId="mobile-cad-radius"
+              sliderScale="log"
+              sliderMin={Math.max(
+                1e-8,
+                Number((telemetry.nativeVoxelSize * 1.5).toPrecision(2)),
+              )}
+              sliderMax={Math.max(10, Number((telemetry.planetRadius * 0.6).toFixed(1)))}
+              requireInputUnlock
+              onChangeValue={(v) => onUpdateConfig({ brushRadius: v })}
+            />
+          </div>
+
+          {/* 4. Brush Strength */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="flex items-center justify-between text-orange-300 font-medium">
+              <span>{iconOnlyMode ? '强度' : '笔刷强度'}</span>
+              <span className="font-mono-tabular">{config.brushStrength.toFixed(2)}</span>
+            </div>
+            <NumericCadInput
+              value={config.brushStrength}
+              minValid={0.01}
+              ariaLabel="笔刷强度"
+              testId="mobile-cad-strength"
+              sliderMin={0.1}
+              sliderMax={6}
+              sliderStep={0.05}
+              requireInputUnlock
+              onChangeValue={(v) => onUpdateConfig({ brushStrength: v })}
+            />
+          </div>
+
+          {/* 5. Gravity Multiplier */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="flex items-center justify-between text-sky-300 font-medium">
+              <span className="flex items-center gap-1">
+                <Magnet className="w-3 h-3" />
+                <span>{iconOnlyMode ? '重力' : '重力倍率'}</span>
+              </span>
+              <span className="font-mono-tabular">{config.gravityScale.toFixed(2)}g</span>
+            </div>
+            <NumericCadInput
+              value={config.gravityScale}
+              unit="g"
+              ariaLabel="引力系数"
+              testId="mobile-cad-gravity"
+              sliderMin={0}
+              sliderMax={4}
+              sliderStep={0.05}
+              requireInputUnlock
+              onChangeValue={(v) => onUpdateConfig({ gravityScale: v })}
+            />
+          </div>
+
+          {/* 6. Sun Elevation */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="flex items-center justify-between text-yellow-300 font-medium">
+              <span className="flex items-center gap-1">
+                <Sun className="w-3 h-3" />
+                <span>{iconOnlyMode ? '仰角' : '日照仰角'}</span>
+              </span>
+              <span className="font-mono-tabular">{Math.round(config.sunElevationDeg)}°</span>
+            </div>
+            <NumericCadInput
+              value={config.sunElevationDeg}
+              unit="°"
+              ariaLabel="太阳高度角"
+              testId="mobile-cad-sun-elev"
+              sliderMin={-90}
+              sliderMax={90}
+              sliderStep={1}
+              integer
+              requireInputUnlock
+              onChangeValue={(v) => onUpdateConfig({ sunElevationDeg: v })}
+            />
+          </div>
+
+          {/* 7. Sun Azimuth */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="flex items-center justify-between text-amber-200 font-medium">
+              <span className="flex items-center gap-1">
+                <Compass className="w-3 h-3" />
+                <span>{iconOnlyMode ? '方位' : '日照方位'}</span>
+              </span>
+              <span className="font-mono-tabular">{Math.round(config.sunAzimuthDeg)}°</span>
+            </div>
+            <NumericCadInput
+              value={config.sunAzimuthDeg}
+              unit="°"
+              ariaLabel="太阳方位角"
+              testId="mobile-cad-sun-az"
+              sliderMin={0}
+              sliderMax={360}
+              sliderStep={1}
+              integer
+              requireInputUnlock
+              onChangeValue={(v) => onUpdateConfig({ sunAzimuthDeg: v })}
+            />
+          </div>
+
+          {/* 8. Camera FOV */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="flex items-center justify-between text-indigo-300 font-medium">
+              <span className="flex items-center gap-1">
+                <Camera className="w-3 h-3" />
+                <span>{iconOnlyMode ? 'FOV' : '视角广角'}</span>
+              </span>
+              <span className="font-mono-tabular">{Math.round(config.perspectiveFov)}°</span>
+            </div>
+            <NumericCadInput
+              value={config.perspectiveFov}
+              minValid={15}
+              maxValid={125}
+              integer
+              unit="°"
+              ariaLabel="相机FOV"
+              testId="mobile-cad-fov"
+              sliderMin={18}
+              sliderMax={115}
+              sliderStep={1}
+              requireInputUnlock
+              onChangeValue={(v) => onUpdateConfig({ perspectiveFov: v })}
+            />
+          </div>
+
+          {/* 9. Movement Speed Multiplier */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="flex items-center justify-between text-teal-300 font-medium">
+              <span className="flex items-center gap-1">
+                <Wind className="w-3 h-3" />
+                <span>{iconOnlyMode ? '航速' : '移速倍率'}</span>
+              </span>
+              <span className="font-mono-tabular">{(config.fpsSpeedMult ?? 1).toFixed(2)}×</span>
+            </div>
+            <NumericCadInput
+              value={config.fpsSpeedMult ?? 1}
+              minValid={0.05}
+              maxValid={10}
+              unit="×"
+              ariaLabel="移速倍率"
+              testId="mobile-cad-speed"
+              sliderMin={0.1}
+              sliderMax={5}
+              sliderStep={0.05}
+              requireInputUnlock
+              onChangeValue={(v) => onUpdateConfig({ fpsSpeedMult: v })}
+            />
+          </div>
+
+          {/* 10. Locomotion 3-Mode Quick Widget */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="text-emerald-300 font-medium">
+              {iconOnlyMode ? '机动' : '机动模式'}
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {LOCOMOTION_MODES.map((m) => {
+                const active = (config.locomotionMode ?? 'walk_jetpack') === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    tabIndex={-1}
+                    title={m.label}
+                    aria-label={m.label}
+                    onClick={() => onChangeLocomotionMode(m.id)}
+                    className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                      active
+                        ? 'border-cyan-400 bg-cyan-950/80 text-white'
+                        : 'border-slate-800 bg-[#0d1322] text-slate-300'
+                    }`}
+                  >
+                    {m.id === 'walk_jetpack' ? (
+                      <Footprints className="w-3.5 h-3.5" />
+                    ) : m.id === 'vector_flight' ? (
+                      <Wind className="w-3.5 h-3.5" />
+                    ) : (
+                      <Axis3d className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 11. 7-Material Micro Swatch Widget */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="text-slate-300 font-medium">
+              {iconOnlyMode ? '材质' : '体素材质'}
+            </div>
+            <div className="grid grid-cols-7 gap-0.5">
+              {EDITOR_MATERIALS.map((mat) => {
+                const active = config.material === mat.id;
+                return (
+                  <button
+                    key={mat.id}
+                    type="button"
+                    tabIndex={-1}
+                    title={mat.label}
+                    aria-label={mat.label}
+                    onClick={() => onUpdateConfig({ material: mat.id })}
+                    className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                      active ? 'border-emerald-400 bg-slate-800' : 'border-slate-800 bg-[#0d1322]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-[1px]"
+                      style={{ backgroundColor: mat.swatch }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 12. Quick Simulation & World Action Cluster */}
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+            <div className="text-sky-300 font-medium">
+              {iconOnlyMode ? '操控' : '物理/环境'}
+            </div>
+            <div className="grid grid-cols-5 gap-1">
+              <button
+                type="button"
+                tabIndex={-1}
+                title={`体素描边：${config.voxelEdges ? '开' : '关'}`}
+                aria-label="体素描边"
+                onClick={() => onUpdateConfig({ voxelEdges: !config.voxelEdges })}
+                className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                  config.voxelEdges
+                    ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-400'
+                }`}
+              >
+                <Box className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="物理场着色轮切 [T]"
+                aria-label="物理场着色"
+                onClick={() =>
+                  onUpdateConfig({
+                    terrainOverlay: NEXT_OVERLAY_MODE[config.terrainOverlay],
+                  })
+                }
+                className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                  config.terrainOverlay !== 'material'
+                    ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-300'
+                }`}
+              >
+                <Thermometer className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="清空水体"
+                aria-label="清空水体"
+                onClick={onClearWater}
+                className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-cyan-300 flex items-center justify-center cursor-pointer"
+              >
+                <Droplets className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="聚焦准星区域 [F]"
+                aria-label="聚焦区域"
+                onClick={onFocusCamera}
+                className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-sky-300 flex items-center justify-center cursor-pointer"
+              >
+                <Focus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="随机重置星球"
+                aria-label="随机重置"
+                onClick={onResetPlanet}
+                className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-amber-300 flex items-center justify-center cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   );
 };
 
@@ -1561,6 +2440,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                     { value: 3.5 },
                     { value: 6.0 },
                   ]}
+                  requireInputUnlock
                   className="w-full"
                   onChangeValue={(v) => onUpdateConfig({ brushRadius: v })}
                 />
@@ -1582,6 +2462,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                     { value: 3.0 },
                     { value: 5.0 },
                   ]}
+                  requireInputUnlock
                   className="w-full"
                   onChangeValue={(v) => onUpdateConfig({ brushStrength: v })}
                 />
@@ -1603,6 +2484,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                     { label: '1.0g地', value: 1.0 },
                     { label: '2.5g超重', value: 2.5 },
                   ]}
+                  requireInputUnlock
                   className="w-full"
                   onChangeValue={(v) => onUpdateConfig({ gravityScale: v })}
                 />
@@ -1625,8 +2507,43 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                     { label: '45°', value: 45 },
                     { label: '90°直射', value: 90 },
                   ]}
+                  requireInputUnlock
                   className="w-full"
                   onChangeValue={(v) => onUpdateConfig({ sunElevationDeg: v })}
+                />
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="text-slate-400 block">太阳方位角 (°)</span>
+                <NumericCadInput
+                  value={config.sunAzimuthDeg}
+                  unit="°"
+                  ariaLabel="太阳方位角"
+                  sliderMin={0}
+                  sliderMax={360}
+                  sliderStep={1}
+                  integer
+                  requireInputUnlock
+                  className="w-full"
+                  onChangeValue={(v) => onUpdateConfig({ sunAzimuthDeg: v })}
+                />
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="text-slate-400 block">透视 FOV (°)</span>
+                <NumericCadInput
+                  value={config.perspectiveFov}
+                  minValid={15}
+                  maxValid={125}
+                  unit="°"
+                  ariaLabel="透视FOV"
+                  sliderMin={18}
+                  sliderMax={115}
+                  sliderStep={1}
+                  integer
+                  requireInputUnlock
+                  className="w-full"
+                  onChangeValue={(v) => onUpdateConfig({ perspectiveFov: v })}
                 />
               </label>
             </div>
@@ -1648,6 +2565,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                 sliderMin={1e-7}
                 sliderMax={1e6}
                 presets={QUICK_SCALE_CHIPS}
+                requireInputUnlock
                 className="w-full"
                 onChangeValue={(v) => onUpdateConfig({ playerScale: v })}
               />

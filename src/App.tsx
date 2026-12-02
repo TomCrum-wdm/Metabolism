@@ -118,9 +118,14 @@ import {
 import {
   MobileCompactBottomDock,
   MobileCompactTopBar,
+  MobileControlWidgetRack,
   MobileSheetKind,
   MobileWorkspaceSheets,
 } from './components/MobileWorkspaceShell';
+import {
+  resolveEffectiveIconOnlyMode,
+  setMobileUiActive,
+} from './engine/smartSlider';
 
 const NEXT_CAMERA: Record<CameraMode, CameraMode> = {
   explorer: 'firstPerson',
@@ -296,6 +301,8 @@ const INITIAL_TELEMETRY: SandboxTelemetry = {
   playerHeadingDeg: 0,
   playerPitchDeg: 0,
   jetpackActive: false,
+  cameraZoomNorm: 0.45,
+  cameraZoomDistM: 12.0,
 };
 
 export default function App() {
@@ -350,6 +357,8 @@ export default function App() {
   const [iconOnlyMode, setIconOnlyMode] = useState<boolean>(
     () => loadStoredPrefs().iconOnlyMode ?? false,
   );
+  const [mobileIconOnlyOverride, setMobileIconOnlyOverride] = useState<boolean | null>(null);
+  const [mobileWidgetRackOpen, setMobileWidgetRackOpen] = useState<boolean>(true);
   const [touchEnabled, setTouchEnabled] = useState<boolean>(
     detectInitialTouchEnabled,
   );
@@ -468,11 +477,21 @@ export default function App() {
     ],
   );
 
+  const isMobileUi = layoutPlan.isMobileMode;
+  const isMobileUiRef = useRef<boolean>(isMobileUi);
+  isMobileUiRef.current = isMobileUi;
+  const effectiveIconOnlyMode = resolveEffectiveIconOnlyMode(
+    isMobileUi,
+    iconOnlyMode,
+    mobileIconOnlyOverride,
+  );
+
   useEffect(() => {
-    if (!layoutPlan.isMobileMode && mobileSheet !== null) {
+    setMobileUiActive(isMobileUi);
+    if (!isMobileUi && mobileSheet !== null) {
       setMobileSheet(null);
     }
-  }, [layoutPlan.isMobileMode, mobileSheet]);
+  }, [isMobileUi, mobileSheet]);
 
   const stageSquarePx = useMemo(
     () => computeSquareStageSize(stageBoxSize.width, stageBoxSize.height),
@@ -959,11 +978,23 @@ export default function App() {
     setWorkspaceDensity('standard');
     setUiLayoutMode('workstation');
     setIconOnlyMode(false);
+    setMobileIconOnlyOverride(null);
+    setMobileWidgetRackOpen(true);
     setShotToast('已恢复全局默认系统设置');
     window.setTimeout(() => setShotToast(null), 2200);
   }, []);
 
   const handleToggleIconOnlyMode = useCallback(() => {
+    if (isMobileUiRef.current) {
+      setMobileIconOnlyOverride((prev) => {
+        const curEffective = prev ?? true;
+        const next = !curEffective;
+        setShotToast(next ? '已开启移动端无字模式 [F8]' : '已显示移动端文字标签 [F8]');
+        window.setTimeout(() => setShotToast(null), 1900);
+        return next;
+      });
+      return;
+    }
     setIconOnlyMode((prev) => {
       const next = !prev;
       setShotToast(next ? '已开启无字仅图标模式 [F8]' : '已关闭无字仅图标模式 [F8]');
@@ -1644,7 +1675,7 @@ export default function App() {
           bottomDockOpen={dockOpen}
           workspaceDensity={workspaceDensity}
           uiLayoutMode={uiLayoutMode}
-          iconOnlyMode={iconOnlyMode}
+          iconOnlyMode={effectiveIconOnlyMode}
           newTabUrl={newTabUrl}
           onUpdateConfig={handleUpdateConfig}
           onChangeLocomotionMode={handleChangeLocomotionMode}
@@ -1892,7 +1923,7 @@ export default function App() {
           config={config}
           telemetry={telemetry}
           progress={companionProgress}
-          iconOnlyMode={iconOnlyMode}
+          iconOnlyMode={effectiveIconOnlyMode}
           onUpdateProgress={handleUpdateCompanionProgress}
           onExecuteSceneAction={handleExecuteCompanionAction}
           onSelectRoleProfile={handleSelectRoleProfile}
@@ -1942,7 +1973,6 @@ export default function App() {
     ) : null;
 
   const showHud = phase === 'playing' && !directorOpen;
-  const isMobileUi = layoutPlan.isMobileMode;
   const showWorkstationChrome = showHud && uiLayoutMode === 'workstation';
   const showDesktopWorkstationChrome = showWorkstationChrome && !isMobileUi;
   const showMobileWorkstationChrome = showWorkstationChrome && isMobileUi;
@@ -1999,17 +2029,44 @@ export default function App() {
           telemetry={telemetry}
           config={config}
           kidSafeGuard={companionProgress.kidSafeGuard}
+          mapsOpen={mapsOpen}
+          directorOpen={directorOpen}
           directorPreviewing={directorPreviewing}
           activeSheet={mobileSheet}
-          iconOnlyMode={iconOnlyMode}
+          iconOnlyMode={effectiveIconOnlyMode}
           onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onChangeActiveSheet={setMobileSheet}
           onSelectRightTab={setRightTab}
           onUpdateConfig={handleUpdateConfig}
+          onChangeLocomotionMode={handleChangeLocomotionMode}
           onOpenSeedModal={() => setSeedModalOpen(true)}
+          onToggleMaps={() => setMapsOpen((v) => !v)}
+          onToggleDirector={() => setDirectorOpen((v) => !v)}
+          onQuickScreenshot={() => void handleQuickScreenshot()}
           onUndo={handleUndo}
           onRedo={handleRedo}
           onStopDirectorPreview={handleStopDirectorPreview}
+        />
+      )}
+
+      {phase === 'playing' && isMobileUi && !mapsOpen && !directorOpen && (
+        <MobileControlWidgetRack
+          telemetry={telemetry}
+          config={config}
+          iconOnlyMode={effectiveIconOnlyMode}
+          widgetRackOpen={mobileWidgetRackOpen}
+          onToggleWidgetRack={() => setMobileWidgetRackOpen((v) => !v)}
+          onUpdateConfig={handleUpdateConfig}
+          onChangeLocomotionMode={handleChangeLocomotionMode}
+          onClearWater={handleClearWater}
+          onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
+          onResetPlanet={handleResetPlanet}
+          onChangeCameraZoomNorm={(norm) =>
+            engineRef.current?.setCameraZoomNorm(norm)
+          }
+          onNudgeCameraZoom={(delta) =>
+            engineRef.current?.nudgeCameraZoom(delta)
+          }
         />
       )}
 
@@ -2145,13 +2202,19 @@ export default function App() {
         <>
           <MobileCompactBottomDock
             config={config}
+            tools={allTools}
             activeTool={activeTool}
             rightTab={rightTab}
+            uiLayoutMode={uiLayoutMode}
             activeSheet={mobileSheet}
-            iconOnlyMode={iconOnlyMode}
+            iconOnlyMode={effectiveIconOnlyMode}
+            widgetRackOpen={mobileWidgetRackOpen}
+            onToggleWidgetRack={() => setMobileWidgetRackOpen((v) => !v)}
             onChangeActiveSheet={setMobileSheet}
             onSelectRightTab={setRightTab}
+            onSelectTool={handleSelectTool}
             onUpdateConfig={handleUpdateConfig}
+            onChangeUiLayoutMode={handleChangeUiLayoutMode}
           />
           <MobileWorkspaceSheets
             telemetry={telemetry}
@@ -2162,7 +2225,7 @@ export default function App() {
             rightTab={rightTab}
             touchEnabled={touchEnabled}
             uiLayoutMode={uiLayoutMode}
-            iconOnlyMode={iconOnlyMode}
+            iconOnlyMode={effectiveIconOnlyMode}
             studioOpen={studioOpen}
             mapsOpen={mapsOpen}
             directorOpen={directorOpen}
@@ -2211,7 +2274,9 @@ export default function App() {
           rightTab={rightTab}
           touchEnabled={touchEnabled}
           isMobileMode={isMobileUi}
-          iconOnlyMode={iconOnlyMode}
+          iconOnlyMode={effectiveIconOnlyMode}
+          widgetRackOpen={mobileWidgetRackOpen}
+          onToggleWidgetRack={() => setMobileWidgetRackOpen((v) => !v)}
           onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onSelectRightTab={selectRightTab}
           onCloseRightTab={() => setRightTab(null)}
@@ -2261,7 +2326,7 @@ export default function App() {
           gravityScale={config.gravityScale}
           playerScale={config.playerScale}
           qualityTier={config.renderQuality.preset}
-          iconOnlyMode={iconOnlyMode}
+          iconOnlyMode={effectiveIconOnlyMode}
           onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onGenerateAndEnter={(cfg, openComp) => void handleGenerateWithSeed(cfg, openComp)}
           onLoadSaveSlot={(id) => void handleLoadSlot(id)}
@@ -2287,6 +2352,7 @@ export default function App() {
           locomotionMode={config.locomotionMode}
           uiLayoutMode={uiLayoutMode}
           isCompactMobile={isMobileUi}
+          iconOnlyMode={effectiveIconOnlyMode}
           touchActionMode={touchActionMode}
           dockOpen={dockOpen}
           onChangeTouchActionMode={setTouchActionMode}
@@ -2298,6 +2364,12 @@ export default function App() {
           }
           onOrthoMove={(x, y, z) => engineRef.current?.setVirtualOrtho(x, y, z)}
           onJump={() => engineRef.current?.triggerVirtualJump()}
+          onZoomDelta={(delta) => engineRef.current?.nudgeCameraZoom(delta)}
+          onCycleLocomotion={() =>
+            handleChangeLocomotionMode(
+              NEXT_LOCOMOTION_MODE[configRef.current.locomotionMode],
+            )
+          }
         />
       )}
 

@@ -87,6 +87,8 @@ interface SporeHudOverlayProps {
   touchEnabled: boolean;
   isMobileMode?: boolean;
   iconOnlyMode?: boolean;
+  widgetRackOpen?: boolean;
+  onToggleWidgetRack?: () => void;
   onToggleIconOnlyMode?: () => void;
   onSelectRightTab: (tab: RightInspectorTab) => void;
   onCloseRightTab?: () => void;
@@ -182,6 +184,8 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
   touchEnabled,
   isMobileMode = false,
   iconOnlyMode = false,
+  widgetRackOpen = true,
+  onToggleWidgetRack,
   onToggleIconOnlyMode,
   onSelectRightTab,
   onCloseRightTab,
@@ -237,22 +241,139 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
         data-testid="spore-hud-overlay"
         className="fixed inset-0 z-20 pointer-events-none select-none flex flex-col justify-between"
       >
-        {/* Slim Mobile Spore Top Bar (h-9) */}
+        {/* Slim Mobile Spore Top Bar (h-9, high-density icons) */}
         <div
           data-testid="spore-mobile-top-bar"
-          className="pointer-events-auto h-9 px-2 border-b border-cyan-500/30 bg-[#070b14]/92 backdrop-blur-md flex items-center justify-between gap-1.5 text-slate-200"
+          className="pointer-events-auto h-9 px-1.5 border-b border-cyan-500/30 bg-[#070b14]/92 backdrop-blur-md flex items-center justify-between gap-1 text-slate-200"
         >
-          <div className="flex items-center gap-1.5 min-w-0 font-mono-tabular text-[10.5px]">
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={onOpenSeedModal}
+            title="切换星球种子与存档"
+            className="flex items-center gap-1 min-w-0 font-mono-tabular text-[10px] shrink-0 h-7 px-1.5 rounded-sm border border-cyan-500/35 bg-[#0b1120] cursor-pointer"
+          >
             <Globe2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             {!iconOnlyMode && (
               <span className="font-display font-semibold text-white truncate">
-                Spore · #{telemetry.seed}
+                #{telemetry.seed}
               </span>
             )}
-            <span className="text-cyan-300 shrink-0">{Math.round(telemetry.fps)}FPS</span>
-          </div>
+            <span className="text-cyan-300 shrink-0">{Math.round(telemetry.fps)}</span>
+          </button>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar justify-end min-w-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              title={`物理场着色：${OVERLAY_LABEL[config.terrainOverlay]} [T]`}
+              aria-label="切换物理着色场"
+              onClick={() =>
+                onUpdateConfig({ terrainOverlay: NEXT_OVERLAY[config.terrainOverlay] })
+              }
+              className={`w-7 h-7 rounded-sm border flex items-center justify-center shrink-0 cursor-pointer ${
+                config.terrainOverlay !== 'material'
+                  ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+                  : 'border-slate-700/80 bg-[#0d1424] text-slate-300'
+              }`}
+            >
+              <Thermometer className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="三维经纬网开关"
+              aria-label="经纬网"
+              onClick={() => onUpdateConfig({ showCoordGrid: !config.showCoordGrid })}
+              className={`w-7 h-7 rounded-sm border flex items-center justify-center shrink-0 cursor-pointer ${
+                config.showCoordGrid
+                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                  : 'border-slate-700/80 bg-[#0d1424] text-slate-300'
+              }`}
+            >
+              <Grid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="全景地质地图 [N]"
+              aria-label="全景地图"
+              onClick={onToggleMaps}
+              className="w-7 h-7 rounded-sm border border-slate-700/80 bg-[#0d1424] text-cyan-300 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <MapIcon className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="亲子陪娃探索舱 [F6]"
+              aria-label="亲子陪娃探索舱"
+              onClick={() => onSelectRightTab('companion')}
+              className={`w-7 h-7 rounded-sm border flex items-center justify-center shrink-0 cursor-pointer ${
+                kidSafeGuard
+                  ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+                  : 'border-slate-700/80 bg-[#0d1424] text-rose-300'
+              }`}
+            >
+              <HeartHandshake className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="导演影棚模式 [F9]"
+              aria-label="导演模式"
+              onClick={onToggleDirector}
+              className="w-7 h-7 rounded-sm border border-slate-700/80 bg-[#0d1424] text-rose-300 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Clapperboard className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="纯净截屏 [F10]"
+              aria-label="截屏"
+              onClick={onQuickScreenshot}
+              className="w-7 h-7 rounded-sm border border-slate-700/80 bg-[#0d1424] text-sky-300 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Aperture className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title={`视角: ${CAMERA_LABEL[config.cameraMode]} [Tab]`}
+              aria-label="切换视角"
+              onClick={() =>
+                onUpdateConfig({ cameraMode: NEXT_CAMERA_MODE[config.cameraMode] })
+              }
+              className={`h-7 rounded-sm border border-slate-700/80 bg-[#0d1424] text-[10px] text-slate-200 flex items-center justify-center gap-1 shrink-0 cursor-pointer ${
+                iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              {!iconOnlyMode && <span>{CAMERA_LABEL[config.cameraMode]}</span>}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={!telemetry.canUndo}
+              title="撤销"
+              aria-label="撤销"
+              onClick={onUndo}
+              className="w-7 h-7 rounded-sm border border-slate-700/80 bg-[#0d1424] text-slate-200 disabled:opacity-35 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={!telemetry.canRedo}
+              title="重做"
+              aria-label="重做"
+              onClick={onRedo}
+              className="w-7 h-7 rounded-sm border border-slate-700/80 bg-[#0d1424] text-slate-200 disabled:opacity-35 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
             {onToggleIconOnlyMode && (
               <button
                 type="button"
@@ -265,7 +386,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   e.currentTarget.blur();
                   onToggleIconOnlyMode();
                 }}
-                className={`h-7 w-7 rounded-sm border flex items-center justify-center cursor-pointer ${
+                className={`h-7 w-7 rounded-sm border flex items-center justify-center shrink-0 cursor-pointer ${
                   iconOnlyMode
                     ? 'border-cyan-400 bg-cyan-950/80 text-cyan-200'
                     : 'border-slate-700 bg-[#0d1424] text-slate-300'
@@ -284,11 +405,11 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 e.currentTarget.blur();
                 onChangeUiLayoutMode('workstation');
               }}
-              className={`h-7 rounded-sm border border-sky-400/60 bg-sky-950/75 text-[10px] text-sky-200 cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
+              className={`h-7 rounded-sm border border-sky-400/60 bg-sky-950/75 text-[10px] text-sky-200 cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 shrink-0 ${
                 iconOnlyMode ? 'w-7 px-0' : 'px-2'
               }`}
             >
-              <SlidersHorizontal className="w-3 h-3 shrink-0" />
+              <Layers className="w-3 h-3 shrink-0" />
               {!iconOnlyMode && <span>工作台</span>}
             </button>
             <button
@@ -300,7 +421,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               onClick={() =>
                 setMobilePodDrawer((prev) => (prev === 'system' ? null : 'system'))
               }
-              className={`h-7 rounded-sm border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+              className={`h-7 rounded-sm border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                 iconOnlyMode ? 'w-7 px-0' : 'px-2'
               } ${
                 mobilePodDrawer === 'system'
@@ -309,15 +430,15 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               }`}
             >
               <Menu className="w-3.5 h-3.5 text-cyan-400" />
-              {!iconOnlyMode && <span>系统菜单</span>}
+              {!iconOnlyMode && <span>菜单</span>}
             </button>
           </div>
         </div>
 
-        {/* Slim Mobile Spore Bottom Pod Launchers (h-11) */}
+        {/* Slim Mobile Spore Bottom Pod Launchers (h-11, high-density) */}
         <div
           data-testid="spore-mobile-bottom-bar"
-          className="pointer-events-auto h-11 px-2 border-t border-cyan-500/30 bg-[#070b14]/92 backdrop-blur-md flex items-center justify-between gap-1.5"
+          className="pointer-events-auto h-11 px-1.5 border-t border-cyan-500/30 bg-[#070b14]/92 backdrop-blur-md flex items-center justify-between gap-1"
         >
           <button
             type="button"
@@ -354,9 +475,57 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 : 'border-slate-700 bg-[#0b1120] text-slate-200'
             }`}
           >
-            {config.simPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+            {config.simPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
             {!iconOnlyMode && <span>{config.simPaused ? '恢复' : '冻结'}</span>}
           </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            title="方块化/平滑地形 [V]"
+            aria-label="方块化切换"
+            onClick={() =>
+              onUpdateConfig({
+                terrainRenderMode:
+                  config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
+              })
+            }
+            className={`h-8 rounded-lg border text-[10px] flex items-center justify-center gap-1 shrink-0 cursor-pointer ${
+              iconOnlyMode ? 'w-8 px-0' : 'px-2'
+            } ${
+              config.terrainRenderMode === 'blocky'
+                ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
+                : 'border-slate-700 bg-[#0b1120] text-slate-300'
+            }`}
+          >
+            <Box className="w-3.5 h-3.5" />
+            {!iconOnlyMode && <span>方块</span>}
+          </button>
+
+          {onToggleWidgetRack && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-pressed={widgetRackOpen}
+              title={widgetRackOpen ? '收起移动操控微件栏 (12项)' : '展开移动操控微件栏 (12项)'}
+              aria-label="移动操控微件栏"
+              onClick={onToggleWidgetRack}
+              className={`h-8 rounded-lg border flex items-center justify-center gap-1 shrink-0 cursor-pointer relative ${
+                iconOnlyMode ? 'w-8 px-0' : 'px-2 text-[10px]'
+              } ${
+                widgetRackOpen
+                  ? 'border-cyan-400 bg-cyan-950/80 text-cyan-200'
+                  : 'border-slate-700 bg-[#0b1120] text-slate-300'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              {iconOnlyMode ? (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-cyan-400" />
+              ) : (
+                <span>微件</span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
@@ -367,25 +536,23 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             onClick={() =>
               setMobilePodDrawer((prev) => (prev === 'toolbox' ? null : 'toolbox'))
             }
-            className={`h-8 px-2 rounded-lg border flex items-center justify-between gap-1.5 cursor-pointer ${
-              iconOnlyMode ? 'shrink-0 gap-2' : 'flex-1 min-w-0'
-            } ${
+            className={`h-8 px-2 rounded-lg border flex items-center justify-between gap-1.5 cursor-pointer shrink-0 ${
               mobilePodDrawer === 'toolbox'
                 ? 'border-amber-400 bg-amber-950/80 text-white'
                 : 'border-amber-500/40 bg-[#0b1120] text-amber-100'
             }`}
           >
-            <span className="flex items-center gap-1.5 min-w-0">
-              <span
-                className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
-                style={{ color: activeTool.attributes.colorHex }}
-              >
-                <ToolIcon iconName={activeTool.iconName} className="w-3.5 h-3.5" />
-              </span>
-              {!iconOnlyMode && (
-                <span className="text-[10.5px] font-medium truncate">{activeTool.name}</span>
-              )}
+            <span
+              className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+              style={{ color: activeTool.attributes.colorHex }}
+            >
+              <ToolIcon iconName={activeTool.iconName} className="w-3.5 h-3.5" />
             </span>
+            {!iconOnlyMode && (
+              <span className="text-[10.5px] font-medium truncate max-w-[64px]">
+                {activeTool.name}
+              </span>
+            )}
             <Wrench className="w-3 h-3 text-amber-300 shrink-0" />
           </button>
         </div>

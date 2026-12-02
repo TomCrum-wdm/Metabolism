@@ -1,5 +1,17 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Compass, Hammer, Hand } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Axis3d,
+  Compass,
+  Footprints,
+  Hammer,
+  Hand,
+  Rocket,
+  Wind,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { PlayerLocomotionMode, UiLayoutMode } from '../engine/locomotion';
 import { CameraMode } from '../engine/webgpuScene';
 
@@ -8,6 +20,7 @@ interface TouchControlsOverlayProps {
   locomotionMode: PlayerLocomotionMode;
   uiLayoutMode?: UiLayoutMode;
   isCompactMobile?: boolean;
+  iconOnlyMode?: boolean;
   touchActionMode: 'sculpt' | 'look';
   dockOpen: boolean;
   onChangeTouchActionMode: (mode: 'sculpt' | 'look') => void;
@@ -15,15 +28,18 @@ interface TouchControlsOverlayProps {
   onVerticalChange: (up: boolean, down: boolean) => void;
   onOrthoMove?: (x: number, y: number, z: number) => void;
   onJump: () => void;
+  onZoomDelta?: (delta: number) => void;
+  onCycleLocomotion?: () => void;
 }
 
-const JOYSTICK_RADIUS = 44;
+const JOYSTICK_RADIUS = 40;
 
 export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   cameraMode,
   locomotionMode,
   uiLayoutMode = 'workstation',
   isCompactMobile = false,
+  iconOnlyMode = false,
   touchActionMode,
   dockOpen,
   onChangeTouchActionMode,
@@ -31,6 +47,8 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   onVerticalChange,
   onOrthoMove,
   onJump,
+  onZoomDelta,
+  onCycleLocomotion,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const activePointerId = useRef<number | null>(null);
@@ -71,7 +89,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   }, [onJoystickMove]);
 
   const bottomOffset = isCompactMobile
-    ? 'bottom-14'
+    ? 'bottom-13'
     : uiLayoutMode === 'spore'
       ? 'bottom-56 sm:bottom-52'
       : dockOpen
@@ -92,10 +110,12 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     onOrthoMove?.(0, 0, 0);
   };
 
+  const stickSizeClass = isCompactMobile ? 'w-24 h-24 left-3' : 'w-28 h-28 left-4';
+
   return (
     <div
       data-testid="touch-controls-overlay"
-      className="fixed inset-0 z-15 pointer-events-none select-none"
+      className="fixed inset-0 z-[15] pointer-events-none select-none"
     >
       {/* Bottom-Left: Virtual Analog Joystick */}
       <div
@@ -126,7 +146,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
           touchAction: 'none',
           backgroundColor: 'rgba(9, 13, 24, 0.72)',
         }}
-        className={`pointer-events-auto fixed left-4 ${bottomOffset} w-28 h-28 rounded-full border border-sky-400/50 flex items-center justify-center transition-all`}
+        className={`pointer-events-auto fixed ${stickSizeClass} ${bottomOffset} rounded-full border border-sky-400/50 flex items-center justify-center transition-all`}
         aria-label="虚拟摇杆移动"
       >
         {/* Crosshair guides */}
@@ -135,23 +155,85 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
         <div className="h-px w-full bg-slate-700/40 absolute pointer-events-none" />
         {/* Thumb knob */}
         <div
-          className="w-11 h-11 rounded-full border border-sky-300 bg-sky-500/45 pointer-events-none"
+          className="w-10 h-10 rounded-full border border-sky-300 bg-sky-500/45 pointer-events-none"
           style={{
             transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
           }}
         />
       </div>
 
-      {/* Bottom-Right: Touch Action Mode & Locomotion Flight / Jump Controls */}
+      {/* Bottom-Right: Compact High-Density Touch Cluster */}
       <div
-        className={`pointer-events-auto fixed right-4 ${bottomOffset} flex flex-col items-end gap-2 transition-all`}
+        className={`pointer-events-auto fixed ${isCompactMobile ? 'right-3' : 'right-4'} ${bottomOffset} flex flex-col items-end gap-1.5 transition-all`}
         style={{ touchAction: 'none' }}
       >
-        <div className="flex items-center gap-2">
+        {/* Top Micro Row: Quick Planet Zoom Out/In + Locomotion Cycle + Action Mode */}
+        <div className="flex items-center gap-1">
+          {onZoomDelta && (
+            <>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="touch-zoom-out-btn"
+                title="拉远星球视角"
+                aria-label="拉远视角"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onZoomDelta(2.2);
+                }}
+                className="w-9 h-9 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-cyan-400 text-slate-200 flex items-center justify-center cursor-pointer"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="touch-zoom-in-btn"
+                title="拉近放大星球"
+                aria-label="放大视角"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onZoomDelta(-2.2);
+                }}
+                className="w-9 h-9 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-cyan-400 text-cyan-300 flex items-center justify-center cursor-pointer"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+            </>
+          )}
+
+          {onCycleLocomotion && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="touch-locomotion-btn"
+              title={`切换机动模式：${locomotionMode}`}
+              aria-label="切换机动模式"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onCycleLocomotion();
+              }}
+              className="w-9 h-9 rounded-sm border border-emerald-500/50 bg-[#090d18]/85 hover:border-emerald-400 text-emerald-300 flex items-center justify-center cursor-pointer"
+            >
+              {locomotionMode === 'walk_jetpack' ? (
+                <Footprints className="w-4 h-4" />
+              ) : locomotionMode === 'vector_flight' ? (
+                <Wind className="w-4 h-4" />
+              ) : (
+                <Axis3d className="w-4 h-4" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             tabIndex={-1}
             data-testid="touch-action-mode-btn"
+            title={touchActionMode === 'sculpt' ? '当前触屏模式：雕刻/注水 (点击切换旋转)' : '当前触屏模式：旋转视角 (点击切换雕刻)'}
+            aria-label={touchActionMode === 'sculpt' ? '触屏雕刻模式' : '触屏旋转视角模式'}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.currentTarget.blur();
@@ -159,7 +241,9 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 touchActionMode === 'sculpt' ? 'look' : 'sculpt',
               );
             }}
-            className={`min-h-11 px-3 rounded-sm border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+            className={`rounded-sm border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              iconOnlyMode ? 'w-10 h-9 px-0' : 'min-h-10 px-2.5'
+            } ${
               touchActionMode === 'sculpt'
                 ? 'border-orange-400 bg-orange-950/75 text-orange-100'
                 : 'border-sky-400 bg-sky-950/75 text-sky-100'
@@ -168,19 +252,19 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
             {touchActionMode === 'sculpt' ? (
               <>
                 <Hammer className="w-4 h-4 shrink-0" />
-                <span>触屏: 雕刻/注水</span>
+                {!iconOnlyMode && <span>触屏: 雕刻/注水</span>}
               </>
             ) : (
               <>
                 <Compass className="w-4 h-4 shrink-0" />
-                <span>触屏: 旋转视角</span>
+                {!iconOnlyMode && <span>触屏: 旋转视角</span>}
               </>
             )}
           </button>
         </div>
 
         {locomotionMode === 'xyz_ortho' && cameraMode !== 'fps' ? (
-          <div className="grid grid-cols-3 gap-1.5" data-testid="touch-xyz-ortho-pad">
+          <div className="grid grid-cols-3 gap-1" data-testid="touch-xyz-ortho-pad">
             {[
               { id: '+X', x: 1, y: 0, z: 0, color: 'text-rose-200 border-rose-500/50' },
               { id: '+Y', x: 0, y: 1, z: 0, color: 'text-emerald-200 border-emerald-500/50' },
@@ -205,7 +289,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 onPointerLeave={() => {
                   if (activeOrtho === axis.id) clearOrtho();
                 }}
-                className={`w-12 h-10 rounded-sm border font-mono-tabular text-xs font-semibold cursor-pointer ${
+                className={`w-10 h-9 rounded-sm border font-mono-tabular text-xs font-semibold cursor-pointer ${
                   activeOrtho === axis.id
                     ? 'bg-amber-600/80 text-white border-amber-300'
                     : `bg-[#090d18]/85 ${axis.color}`
@@ -216,13 +300,15 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
             ))}
           </div>
         ) : (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {isFreeFlight ? (
               <>
                 <button
                   type="button"
                   tabIndex={-1}
                   data-testid="touch-descend-btn"
+                  title={locomotionMode === 'vector_flight' ? '俯冲下降' : '下降'}
+                  aria-label="下降"
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     setDownHeld(true);
@@ -239,19 +325,25 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                       onVerticalChange(upHeld, false);
                     }
                   }}
-                  className={`w-14 h-12 rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
+                  className={`rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
+                    iconOnlyMode ? 'w-11 h-11' : 'w-14 h-12'
+                  } ${
                     downHeld
                       ? 'border-sky-400 bg-sky-900/70 text-white'
                       : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
                   }`}
                 >
                   <ArrowDown className="w-4 h-4" />
-                  <span>{locomotionMode === 'vector_flight' ? '俯冲' : '下降'}</span>
+                  {!iconOnlyMode && (
+                    <span>{locomotionMode === 'vector_flight' ? '俯冲' : '下降'}</span>
+                  )}
                 </button>
                 <button
                   type="button"
                   tabIndex={-1}
                   data-testid="touch-ascend-btn"
+                  title={locomotionMode === 'vector_flight' ? '矢量爬升' : '上升'}
+                  aria-label="上升"
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     setUpHeld(true);
@@ -268,14 +360,18 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                       onVerticalChange(false, downHeld);
                     }
                   }}
-                  className={`w-14 h-12 rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
+                  className={`rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
+                    iconOnlyMode ? 'w-11 h-11' : 'w-14 h-12'
+                  } ${
                     upHeld
                       ? 'border-emerald-400 bg-emerald-900/70 text-white'
                       : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
                   }`}
                 >
                   <ArrowUp className="w-4 h-4" />
-                  <span>{locomotionMode === 'vector_flight' ? '矢量升' : '上升'}</span>
+                  {!iconOnlyMode && (
+                    <span>{locomotionMode === 'vector_flight' ? '矢量升' : '上升'}</span>
+                  )}
                 </button>
               </>
             ) : (
@@ -284,6 +380,8 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                   type="button"
                   tabIndex={-1}
                   data-testid="touch-jetpack-btn"
+                  title="长按喷气推进"
+                  aria-label="喷气"
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     setUpHeld(true);
@@ -300,27 +398,33 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                       onVerticalChange(false, false);
                     }
                   }}
-                  className={`w-14 h-12 rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
+                  className={`rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
+                    iconOnlyMode ? 'w-11 h-11' : 'w-14 h-12'
+                  } ${
                     upHeld
                       ? 'border-amber-400 bg-amber-900/70 text-white'
                       : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
                   }`}
                 >
-                  <ArrowUp className="w-4 h-4" />
-                  <span>喷气</span>
+                  <Rocket className="w-4 h-4" />
+                  {!iconOnlyMode && <span>喷气</span>}
                 </button>
                 <button
                   type="button"
                   tabIndex={-1}
                   data-testid="touch-jump-btn"
+                  title="跳跃"
+                  aria-label="跳跃"
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     onJump();
                   }}
-                  className="w-14 h-12 rounded-sm border border-sky-500/70 bg-sky-950/80 active:bg-sky-800/80 text-sky-100 flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer"
+                  className={`rounded-sm border border-sky-500/70 bg-sky-950/80 active:bg-sky-800/80 text-sky-100 flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer ${
+                    iconOnlyMode ? 'w-11 h-11' : 'w-14 h-12'
+                  }`}
                 >
                   <Hand className="w-4 h-4" />
-                  <span>跳跃</span>
+                  {!iconOnlyMode && <span>跳跃</span>}
                 </button>
               </>
             )}
@@ -330,3 +434,4 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     </div>
   );
 };
+

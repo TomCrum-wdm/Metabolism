@@ -359,6 +359,8 @@ export interface SandboxTelemetry {
   playerHeadingDeg: number;
   playerPitchDeg: number;
   jetpackActive: boolean;
+  cameraZoomNorm: number;
+  cameraZoomDistM: number;
 }
 
 export interface SandboxConfig {
@@ -9726,6 +9728,116 @@ export class PlanetarySandboxEngine {
     }
   }
 
+  private getCameraZoomBounds(): { cur: number; min: number; max: number } {
+    const scale = this.getPlanetScale();
+    const minBlockSpan = Math.max(1e-8 * scale, this.planet.nativeVoxelSize * 6);
+    if (this.config.cameraMode === 'explorer') {
+      const metrics = this.getPlayerMetrics();
+      return {
+        cur: this.camDistance,
+        min: Math.max(1e-12, metrics.minExplorerCamDist),
+        max: Math.max(metrics.minExplorerCamDist * 1.1, metrics.maxExplorerCamDist),
+      };
+    }
+    if (this.config.cameraMode === 'orbit') {
+      const cosP = Math.cos(this.orbitPitch);
+      const surfR = this.planet.findSurfaceRadiusAlongRay(
+        cosP * Math.cos(this.orbitYaw),
+        Math.sin(this.orbitPitch),
+        cosP * Math.sin(this.orbitYaw),
+      );
+      const floorR = Math.max(this.planet.baseRadius * 0.85, surfR);
+      const minClearance = Math.min(3.5 * scale, minBlockSpan);
+      return {
+        cur: Math.max(minClearance, this.orbitDistance - floorR),
+        min: minClearance,
+        max: Math.max(minClearance * 1.1, 120.0 * scale),
+      };
+    }
+    if (this.config.cameraMode === 'detail') {
+      const minD = Math.max(this.planet.nativeVoxelSize * 0.45, 1e-8);
+      return {
+        cur: this.detailViewDist,
+        min: minD,
+        max: Math.max(minD * 1.1, this.planet.baseRadius * 6.0),
+      };
+    }
+    if (this.config.cameraMode === 'perspective') {
+      const minPersp = Math.max(this.planet.nativeVoxelSize * 6, 1e-7 * scale);
+      return {
+        cur: this.perspDist,
+        min: minPersp,
+        max: Math.max(minPersp * 1.1, 130.0 * scale),
+      };
+    }
+    if (this.config.cameraMode === 'landing' && this.landingStage === 'selecting') {
+      return {
+        cur: this.landingOrbitDist,
+        min: Math.max(0.1, this.planet.baseRadius * 1.32),
+        max: Math.max(this.planet.baseRadius * 1.5, 120.0 * scale),
+      };
+    }
+    // First-person / fps / landed fallback: map speed/altitude scale
+    const minFps = Math.min(
+      0.1 * scale,
+      Math.max(1e-8 * scale, this.planet.nativeVoxelSize * 8),
+    );
+    return {
+      cur: this.fpsSpeed,
+      min: Math.max(1e-8, minFps),
+      max: Math.max(minFps * 2, 180.0 * scale),
+    };
+  }
+
+  /** Returns normalized camera zoom level: 0 = farthest planet vista, 1 = closest macro zoom. */
+  public getCameraZoomNorm(): number {
+    const b = this.getCameraZoomBounds();
+    const lo = Math.max(1e-12, b.min);
+    const hi = Math.max(lo * 1.05, b.max);
+    const cur = clamp(b.cur, lo, hi);
+    const ratio = Math.log(cur / hi) / Math.log(lo / hi);
+    return clamp(Number.isFinite(ratio) ? ratio : 0.4, 0, 1);
+  }
+
+  /** Sets camera zoom logarithmically: 0 = farthest panorama, 1 = closest zoom-in. */
+  public setCameraZoomNorm(norm: number): void {
+    const n = clamp(norm, 0, 1);
+    const scale = this.getPlanetScale();
+    const minBlockSpan = Math.max(1e-8 * scale, this.planet.nativeVoxelSize * 6);
+    const b = this.getCameraZoomBounds();
+    const lo = Math.max(1e-12, b.min);
+    const hi = Math.max(lo * 1.05, b.max);
+    const targetVal = hi * Math.pow(lo / hi, n);
+
+    if (this.config.cameraMode === 'explorer') {
+      this.camDistance = targetVal;
+    } else if (this.config.cameraMode === 'orbit') {
+      const cosP = Math.cos(this.orbitPitch);
+      const surfR = this.planet.findSurfaceRadiusAlongRay(
+        cosP * Math.cos(this.orbitYaw),
+        Math.sin(this.orbitPitch),
+        cosP * Math.sin(this.orbitYaw),
+      );
+      const floorR = Math.max(this.planet.baseRadius * 0.85, surfR);
+      const minClearance = Math.min(3.5 * scale, minBlockSpan);
+      this.orbitDistance = floorR + Math.max(minClearance, targetVal);
+    } else if (this.config.cameraMode === 'detail') {
+      this.detailViewDist = targetVal;
+    } else if (this.config.cameraMode === 'perspective') {
+      this.perspDist = targetVal;
+    } else if (this.config.cameraMode === 'landing' && this.landingStage === 'selecting') {
+      this.landingOrbitDist = targetVal;
+    } else {
+      this.fpsSpeed = targetVal;
+    }
+    this.emitTelemetrySnapshot();
+  }
+
+  public nudgeCameraZoom(delta: number): void {
+    this.applyZoomDelta(delta);
+    this.emitTelemetrySnapshot();
+  }
+
   private confirmLandingSite(hit: ReturnType<VoxelPlanet['raycastTerrain']>): void {
     if (!hit.hit) return;
     const scale = this.getPlanetScale();
@@ -13096,6 +13208,8 @@ export class PlanetarySandboxEngine {
       playerHeadingDeg: attitude.headingDeg,
       playerPitchDeg: attitude.pitchDeg,
       jetpackActive: this.jetpackActive,
+      cameraZoomNorm: this.getCameraZoomNorm(),
+      cameraZoomDistM: this.getCameraZoomBounds().cur,
     });
   }
 

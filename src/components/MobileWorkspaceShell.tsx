@@ -9,6 +9,8 @@ import {
   Cloud,
   Compass,
   ExternalLink,
+  Eye,
+  EyeOff,
   FlaskConical,
   Footprints,
   Globe2,
@@ -214,6 +216,7 @@ export interface MobileWorkspaceShellProps {
   rightTab: RightInspectorTab | null;
   touchEnabled: boolean;
   uiLayoutMode: UiLayoutMode;
+  iconOnlyMode?: boolean;
   studioOpen: boolean;
   mapsOpen: boolean;
   directorOpen: boolean;
@@ -228,6 +231,7 @@ export interface MobileWorkspaceShellProps {
   onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
   onVirtualOrthoChange: (x: number, y: number, z: number) => void;
   onChangeUiLayoutMode: (mode: UiLayoutMode) => void;
+  onToggleIconOnlyMode?: () => void;
   onToggleDirector: () => void;
   onQuickScreenshot: () => void;
   onPrepareNewTab: () => void;
@@ -254,6 +258,8 @@ export const MobileCompactTopBar: React.FC<
     | 'kidSafeGuard'
     | 'directorPreviewing'
     | 'activeSheet'
+    | 'iconOnlyMode'
+    | 'onToggleIconOnlyMode'
     | 'onChangeActiveSheet'
     | 'onSelectRightTab'
     | 'onUpdateConfig'
@@ -268,6 +274,8 @@ export const MobileCompactTopBar: React.FC<
   kidSafeGuard,
   directorPreviewing,
   activeSheet,
+  iconOnlyMode = false,
+  onToggleIconOnlyMode,
   onChangeActiveSheet,
   onSelectRightTab,
   onUpdateConfig,
@@ -332,15 +340,41 @@ export const MobileCompactTopBar: React.FC<
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
+        {onToggleIconOnlyMode && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-icon-only-btn"
+            aria-pressed={iconOnlyMode}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleIconOnlyMode();
+            }}
+            title={iconOnlyMode ? '恢复文字标签 [F8]' : '无字仅图标模式 [F8]'}
+            aria-label="无字仅图标模式"
+            className={`w-7 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+              iconOnlyMode
+                ? 'border-cyan-400 bg-cyan-950/80 text-cyan-200'
+                : 'border-slate-700 bg-[#0d1322] text-slate-300'
+            }`}
+          >
+            {iconOnlyMode ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          </button>
+        )}
+
         {directorPreviewing && (
           <button
             type="button"
             tabIndex={-1}
             onClick={onStopDirectorPreview}
-            className="h-7 px-1.5 rounded-xs border border-rose-500/70 bg-rose-950/75 text-[10px] text-rose-100 flex items-center gap-1 cursor-pointer"
+            title="停止预览"
+            aria-label="停止预览"
+            className={`h-7 rounded-xs border border-rose-500/70 bg-rose-950/75 text-[10px] text-rose-100 flex items-center justify-center gap-1 cursor-pointer ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
+            }`}
           >
             <Square className="w-2.5 h-2.5" />
-            <span>停播</span>
+            {!iconOnlyMode && <span>停播</span>}
           </button>
         )}
 
@@ -352,11 +386,14 @@ export const MobileCompactTopBar: React.FC<
             e.currentTarget.blur();
             onUpdateConfig({ cameraMode: NEXT_CAMERA_MODE[config.cameraMode] });
           }}
-          className="h-7 px-1.5 rounded-xs border border-slate-700/80 bg-[#0d1322] text-[10px] text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          title="切换摄像机视角"
+          className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-[10px] text-slate-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
+          }`}
+          title={`切换摄像机视角：${CAMERA_LABEL[config.cameraMode]}`}
+          aria-label={`摄像机视角：${CAMERA_LABEL[config.cameraMode]}`}
         >
           <Camera className="w-3 h-3 text-sky-400 shrink-0" />
-          <span>{CAMERA_LABEL[config.cameraMode]}</span>
+          {!iconOnlyMode && <span>{CAMERA_LABEL[config.cameraMode]}</span>}
         </button>
 
         <button
@@ -394,18 +431,22 @@ export const MobileCompactTopBar: React.FC<
           tabIndex={-1}
           data-testid="mobile-secondary-menu-btn"
           aria-expanded={activeSheet === 'menu'}
+          aria-label="功能菜单"
+          title="全功能二级菜单"
           onClick={(e) => {
             e.currentTarget.blur();
             onChangeActiveSheet(activeSheet === 'menu' ? null : 'menu');
           }}
-          className={`h-7 px-2 rounded-xs border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+          className={`h-7 rounded-xs border text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             activeSheet === 'menu'
               ? 'border-cyan-400 bg-cyan-950/80 text-white'
               : 'border-slate-700 bg-[#0d1322] text-slate-100 hover:border-cyan-400/70'
           }`}
         >
           <Menu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          <span>功能菜单</span>
+          {!iconOnlyMode && <span>功能菜单</span>}
           {(kidSafeGuard || config.showCoordGrid || config.showGravityVectors) && (
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
           )}
@@ -422,6 +463,7 @@ export const MobileCompactBottomDock: React.FC<
     | 'activeTool'
     | 'rightTab'
     | 'activeSheet'
+    | 'iconOnlyMode'
     | 'onChangeActiveSheet'
     | 'onSelectRightTab'
     | 'onUpdateConfig'
@@ -431,6 +473,7 @@ export const MobileCompactBottomDock: React.FC<
   activeTool,
   rightTab,
   activeSheet,
+  iconOnlyMode = false,
   onChangeActiveSheet,
   onSelectRightTab,
   onUpdateConfig,
@@ -448,11 +491,15 @@ export const MobileCompactBottomDock: React.FC<
         type="button"
         tabIndex={-1}
         data-testid="mobile-tools-sheet-btn"
+        title={`工具：${activeTool.name} · 材质：${matSpec.label}`}
+        aria-label={`工具：${activeTool.name}`}
         onClick={(e) => {
           e.currentTarget.blur();
           onChangeActiveSheet(activeSheet === 'tools' ? null : 'tools');
         }}
-        className={`flex-1 min-w-0 h-8 px-2 rounded-xs border flex items-center justify-between gap-1.5 cursor-pointer ${
+        className={`h-8 px-2 rounded-xs border flex items-center justify-between gap-1.5 cursor-pointer ${
+          iconOnlyMode ? 'shrink-0 gap-2' : 'flex-1 min-w-0'
+        } ${
           activeSheet === 'tools'
             ? 'border-amber-400 bg-amber-950/70 text-white'
             : 'border-slate-700/80 bg-[#0d1322] text-slate-200'
@@ -465,7 +512,9 @@ export const MobileCompactBottomDock: React.FC<
           >
             <ToolIcon iconName={activeTool.iconName} className="w-3.5 h-3.5" />
           </span>
-          <span className="text-[11px] font-medium truncate">{activeTool.name}</span>
+          {!iconOnlyMode && (
+            <span className="text-[11px] font-medium truncate">{activeTool.name}</span>
+          )}
         </span>
         <span
           className="w-2.5 h-2.5 rounded-xs shrink-0 border border-slate-600"
@@ -479,6 +528,8 @@ export const MobileCompactBottomDock: React.FC<
         type="button"
         tabIndex={-1}
         data-testid="mobile-params-sheet-btn"
+        title="笔刷与世界参数台"
+        aria-label="参数台"
         onClick={(e) => {
           e.currentTarget.blur();
           onChangeActiveSheet(activeSheet === 'params' ? null : 'params');
@@ -500,6 +551,7 @@ export const MobileCompactBottomDock: React.FC<
         type="button"
         tabIndex={-1}
         data-testid="mobile-blocky-btn"
+        aria-label="方块化切换"
         onClick={(e) => {
           e.currentTarget.blur();
           onUpdateConfig({
@@ -507,7 +559,9 @@ export const MobileCompactBottomDock: React.FC<
               config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
           });
         }}
-        className={`h-8 px-2 rounded-xs border text-[10.5px] flex items-center gap-1 cursor-pointer shrink-0 ${
+        className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
+          iconOnlyMode ? 'w-8 px-0' : 'px-2'
+        } ${
           config.terrainRenderMode === 'blocky'
             ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
             : 'border-slate-700/80 bg-[#0d1322] text-slate-300'
@@ -515,7 +569,7 @@ export const MobileCompactBottomDock: React.FC<
         title="切换方块化/平滑地形 [V]"
       >
         <Box className="w-3.5 h-3.5 shrink-0" />
-        <span className="hidden sm:inline">方块</span>
+        {!iconOnlyMode && <span className="hidden sm:inline">方块</span>}
       </button>
 
       {/* Inspector Panels Launcher */}
@@ -523,6 +577,8 @@ export const MobileCompactBottomDock: React.FC<
         type="button"
         tabIndex={-1}
         data-testid="mobile-inspector-sheet-btn"
+        title="打开科学检查器面板"
+        aria-label="面板"
         onClick={(e) => {
           e.currentTarget.blur();
           if (activeSheet === 'inspector') {
@@ -532,14 +588,16 @@ export const MobileCompactBottomDock: React.FC<
             onChangeActiveSheet('inspector');
           }
         }}
-        className={`h-8 px-2 rounded-xs border text-[10.5px] flex items-center gap-1 cursor-pointer shrink-0 ${
+        className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
+          iconOnlyMode ? 'w-8 px-0' : 'px-2'
+        } ${
           activeSheet === 'inspector' || rightTab !== null
             ? 'border-teal-400 bg-teal-950/75 text-teal-100'
             : 'border-slate-700/80 bg-[#0d1322] text-slate-200'
         }`}
       >
         <FlaskConical className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-        <span>面板</span>
+        {!iconOnlyMode && <span>面板</span>}
       </button>
     </footer>
   );
@@ -554,6 +612,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
   rightTab,
   touchEnabled,
   uiLayoutMode,
+  iconOnlyMode = false,
   mapsOpen,
   directorOpen,
   directorPreviewing,
@@ -567,6 +626,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
   onChangeLocomotionMode,
   onVirtualOrthoChange,
   onChangeUiLayoutMode,
+  onToggleIconOnlyMode,
   onToggleDirector,
   onQuickScreenshot,
   onPrepareNewTab,
@@ -788,7 +848,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                     <h3 className="text-[11px] font-semibold text-slate-400">
                       摄像机模式 [Tab]
                     </h3>
-                    <div className="grid grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5">
                       {CAMERA_MODES.map((m) => {
                         const active = config.cameraMode === m.id;
                         return (
@@ -803,9 +863,11 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                             }`}
                           >
                             <span className="text-xs font-medium">{m.label}</span>
-                            <span className="text-[10px] text-slate-400 truncate">
-                              {m.desc}
-                            </span>
+                            {!iconOnlyMode && (
+                              <span className="text-[10px] text-slate-400 truncate">
+                                {m.desc}
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -957,29 +1019,39 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                   </section>
 
                   {/* Simulation & Render Toggles */}
-                  <section className="grid grid-cols-2 gap-2">
+                  <section
+                    className={`grid gap-2 ${
+                      iconOnlyMode
+                        ? 'grid-cols-4'
+                        : 'grid-cols-2 sm:grid-cols-4'
+                    }`}
+                  >
                     <button
                       type="button"
+                      title="方块化体素 [V]"
+                      aria-label="方块化体素"
                       onClick={() =>
                         onUpdateConfig({
                           terrainRenderMode:
                             config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
                         })
                       }
-                      className={`min-h-11 px-3 rounded-xs border text-xs flex items-center gap-2 cursor-pointer ${
+                      className={`min-h-10 px-2 rounded-xs border text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
                         config.terrainRenderMode === 'blocky'
                           ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100'
                           : 'border-slate-800 bg-[#0d1322] text-slate-200'
                       }`}
                     >
                       <Box className="w-4 h-4 shrink-0" />
-                      <span>方块化体素 [V]</span>
+                      {!iconOnlyMode && <span className="truncate">方块化 [V]</span>}
                     </button>
 
                     <button
                       type="button"
+                      title={config.simPaused ? '恢复模拟 [K]' : '冻结模拟 [K]'}
+                      aria-label={config.simPaused ? '恢复模拟' : '冻结模拟'}
                       onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
-                      className={`min-h-11 px-3 rounded-xs border text-xs flex items-center gap-2 cursor-pointer ${
+                      className={`min-h-10 px-2 rounded-xs border text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
                         config.simPaused
                           ? 'border-amber-400 bg-amber-950/70 text-amber-100'
                           : 'border-slate-800 bg-[#0d1322] text-slate-200'
@@ -990,37 +1062,45 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                       ) : (
                         <Pause className="w-4 h-4 shrink-0" />
                       )}
-                      <span>{config.simPaused ? '恢复模拟 [K]' : '冻结模拟 [K]'}</span>
+                      {!iconOnlyMode && (
+                        <span className="truncate">
+                          {config.simPaused ? '恢复 [K]' : '冻结 [K]'}
+                        </span>
+                      )}
                     </button>
 
                     <button
                       type="button"
+                      title="牛顿引力场 [G]"
+                      aria-label="牛顿引力场"
                       onClick={() =>
                         onUpdateConfig({ showGravityVectors: !config.showGravityVectors })
                       }
-                      className={`min-h-11 px-3 rounded-xs border text-xs flex items-center gap-2 cursor-pointer ${
+                      className={`min-h-10 px-2 rounded-xs border text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
                         config.showGravityVectors
                           ? 'border-sky-400 bg-sky-950/70 text-sky-100'
                           : 'border-slate-800 bg-[#0d1322] text-slate-200'
                       }`}
                     >
                       <Magnet className="w-4 h-4 shrink-0" />
-                      <span>牛顿引力场 [G]</span>
+                      {!iconOnlyMode && <span className="truncate">引力场 [G]</span>}
                     </button>
 
                     <button
                       type="button"
+                      title="三维经纬网"
+                      aria-label="三维经纬网"
                       onClick={() =>
                         onUpdateConfig({ showCoordGrid: !config.showCoordGrid })
                       }
-                      className={`min-h-11 px-3 rounded-xs border text-xs flex items-center gap-2 cursor-pointer ${
+                      className={`min-h-10 px-2 rounded-xs border text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
                         config.showCoordGrid
                           ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100'
                           : 'border-slate-800 bg-[#0d1322] text-slate-200'
                       }`}
                     >
                       <Grid className="w-4 h-4 shrink-0" />
-                      <span>三维经纬网</span>
+                      {!iconOnlyMode && <span className="truncate">经纬网</span>}
                     </button>
                   </section>
 
@@ -1030,7 +1110,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                       <Thermometer className="w-3.5 h-3.5 text-amber-400" />
                       <span>地形表面着色场 [T]</span>
                     </h3>
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                       {OVERLAY_OPTIONS.map((ov) => (
                         <button
                           key={ov.id}
@@ -1049,7 +1129,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                   </section>
 
                   {/* World Actions */}
-                  <section className="grid grid-cols-2 gap-2 pt-1">
+                  <section className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => {
@@ -1075,29 +1155,41 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
               )}
 
               {menuTab === 'modules' && (
-                <section className="space-y-2">
+                <section
+                  className={`grid gap-1.5 ${
+                    iconOnlyMode
+                      ? 'grid-cols-4 sm:grid-cols-8'
+                      : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4'
+                  }`}
+                >
                   <button
                     type="button"
+                    title="全景地图与星球剖面 [N] · 多投影地质图、等高线、温度图与横剖面"
+                    aria-label="全景地图与星球剖面"
                     onClick={() => {
                       onChangeActiveSheet(null);
                       onToggleMaps();
                     }}
-                    className={`w-full min-h-12 px-3 rounded-xs border text-left flex items-center justify-between gap-2 cursor-pointer ${
+                    className={`min-h-12 p-2.5 rounded-xs border flex items-center cursor-pointer ${
+                      iconOnlyMode ? 'justify-center' : 'justify-between gap-2 text-left'
+                    } ${
                       mapsOpen
                         ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
-                        : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                        : 'border-slate-800 bg-[#0d1322] text-slate-200 hover:border-cyan-400/70'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <MapIcon className="w-4 h-4 text-cyan-400 shrink-0" />
-                      <div>
-                        <div className="text-xs font-medium">全景地图与星球剖面 [N]</div>
-                        <div className="text-[10px] text-slate-400">
-                          多投影地质图、等高线、温度图与横剖面
+                      {!iconOnlyMode && (
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium truncate">全景地图 [N]</div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            多投影与横剖面
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
-                    <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                    {!iconOnlyMode && <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />}
                   </button>
 
                   {INSPECTOR_TABS.map((item) => {
@@ -1106,31 +1198,37 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                       <button
                         key={item.id}
                         type="button"
+                        title={`${item.label} · ${item.desc}`}
+                        aria-label={item.label}
                         onClick={() => {
                           onSelectRightTab(item.id);
                           onChangeActiveSheet('inspector');
                         }}
-                        className={`w-full min-h-12 px-3 rounded-xs border text-left flex items-center justify-between gap-2 cursor-pointer ${
+                        className={`min-h-12 p-2.5 rounded-xs border flex items-center cursor-pointer ${
+                          iconOnlyMode ? 'justify-center relative' : 'justify-between gap-2 text-left'
+                        } ${
                           active
                             ? item.accent
-                            : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                            : 'border-slate-800 bg-[#0d1322] text-slate-200 hover:border-slate-600'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
                           {item.icon}
-                          <div className="min-w-0">
-                            <div className="text-xs font-medium truncate">
-                              {item.label}
-                              {item.id === 'survey' && benchmarks.length > 0
-                                ? ` (${benchmarks.length})`
-                                : ''}
+                          {!iconOnlyMode && (
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium truncate">
+                                {item.shortLabel}
+                                {item.id === 'survey' && benchmarks.length > 0
+                                  ? ` (${benchmarks.length})`
+                                  : ''}
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {item.desc}
+                              </div>
                             </div>
-                            <div className="text-[10px] text-slate-400 truncate">
-                              {item.desc}
-                            </div>
-                          </div>
+                          )}
                         </div>
-                        <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                        {!iconOnlyMode && <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />}
                       </button>
                     );
                   })}
@@ -1139,119 +1237,160 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
 
               {menuTab === 'system' && (
                 <section className="space-y-3">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div
+                    className={`grid gap-2 ${
+                      iconOnlyMode
+                        ? 'grid-cols-4 sm:grid-cols-8'
+                        : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4'
+                    }`}
+                  >
+                    {onToggleIconOnlyMode && (
+                      <button
+                        type="button"
+                        title={iconOnlyMode ? '关闭无字模式 [F8]' : '开启无字仅图标模式 [F8]'}
+                        aria-label="无字仅图标模式"
+                        onClick={onToggleIconOnlyMode}
+                        className={`min-h-11 px-2.5 rounded-xs border text-xs flex items-center justify-center gap-2 cursor-pointer ${
+                          iconOnlyMode
+                            ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
+                            : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                        }`}
+                      >
+                        {iconOnlyMode ? <Eye className="w-4 h-4 shrink-0" /> : <EyeOff className="w-4 h-4 shrink-0" />}
+                        {!iconOnlyMode && <span className="truncate">无字模式 [F8]</span>}
+                      </button>
+                    )}
+
                     <button
                       type="button"
+                      title={uiLayoutMode === 'spore' ? '切至工作台 [F4]' : 'Spore 视图 [F4]'}
+                      aria-label="切换视图主题"
                       onClick={() => {
                         onChangeUiLayoutMode(
                           uiLayoutMode === 'spore' ? 'workstation' : 'spore',
                         );
                         closeSheet();
                       }}
-                      className="min-h-11 px-3 rounded-xs border border-cyan-500/60 bg-cyan-950/60 text-xs text-cyan-100 flex items-center gap-2 cursor-pointer"
+                      className="min-h-11 px-2.5 rounded-xs border border-cyan-500/60 bg-cyan-950/60 text-xs text-cyan-100 flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <LayoutGrid className="w-4 h-4 shrink-0" />
-                      <span>
-                        {uiLayoutMode === 'spore' ? '切至工作台 [F4]' : 'Spore视图 [F4]'}
-                      </span>
+                      {!iconOnlyMode && (
+                        <span className="truncate">
+                          {uiLayoutMode === 'spore' ? '切工作台 [F4]' : 'Spore [F4]'}
+                        </span>
+                      )}
                     </button>
 
                     <button
                       type="button"
+                      title="导演录制 [F9]"
+                      aria-label="导演录制"
                       onClick={() => {
                         closeSheet();
                         onToggleDirector();
                       }}
-                      className={`min-h-11 px-3 rounded-xs border text-xs flex items-center gap-2 cursor-pointer ${
+                      className={`min-h-11 px-2.5 rounded-xs border text-xs flex items-center justify-center gap-2 cursor-pointer ${
                         directorOpen
                           ? 'border-rose-400 bg-rose-950/70 text-rose-100'
                           : 'border-slate-800 bg-[#0d1322] text-slate-200'
                       }`}
                     >
                       <Clapperboard className="w-4 h-4 text-rose-400 shrink-0" />
-                      <span>导演录制 [F9]</span>
+                      {!iconOnlyMode && <span className="truncate">导演录制 [F9]</span>}
                     </button>
 
                     <button
                       type="button"
+                      title="纯净截屏 [F10]"
+                      aria-label="纯净截屏"
                       onClick={() => {
                         closeSheet();
                         onQuickScreenshot();
                       }}
-                      className="min-h-11 px-3 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center gap-2 cursor-pointer"
+                      className="min-h-11 px-2.5 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Aperture className="w-4 h-4 text-sky-400 shrink-0" />
-                      <span>纯净截屏 [F10]</span>
+                      {!iconOnlyMode && <span className="truncate">截屏 [F10]</span>}
                     </button>
 
                     <button
                       type="button"
+                      title="种子与存档 [B]"
+                      aria-label="种子与存档"
                       onClick={() => {
                         closeSheet();
                         onOpenSeedModal();
                       }}
-                      className="min-h-11 px-3 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center gap-2 cursor-pointer"
+                      className="min-h-11 px-2.5 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Sliders className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span>种子与存档 [B]</span>
+                      {!iconOnlyMode && <span className="truncate">种子存档 [B]</span>}
                     </button>
 
                     <button
                       type="button"
+                      title={`触屏摇杆：${touchEnabled ? '开' : '关'}`}
+                      aria-label="触屏摇杆"
                       onClick={onToggleTouch}
-                      className={`min-h-11 px-3 rounded-xs border text-xs flex items-center gap-2 cursor-pointer ${
+                      className={`min-h-11 px-2.5 rounded-xs border text-xs flex items-center justify-center gap-2 cursor-pointer ${
                         touchEnabled
                           ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100'
                           : 'border-slate-800 bg-[#0d1322] text-slate-200'
                       }`}
                     >
                       <Hand className="w-4 h-4 shrink-0" />
-                      <span>触屏摇杆: {touchEnabled ? '开' : '关'}</span>
+                      {!iconOnlyMode && <span className="truncate">触屏:{touchEnabled ? '开' : '关'}</span>}
                     </button>
 
                     <button
                       type="button"
+                      title={config.muted ? '已静音 [M]' : '声音开 [M]'}
+                      aria-label="声音开关"
                       onClick={() => onUpdateConfig({ muted: !config.muted })}
-                      className="min-h-11 px-3 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center gap-2 cursor-pointer"
+                      className="min-h-11 px-2.5 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
                     >
                       {config.muted ? (
                         <VolumeX className="w-4 h-4 shrink-0" />
                       ) : (
                         <Volume2 className="w-4 h-4 shrink-0" />
                       )}
-                      <span>{config.muted ? '已静音 [M]' : '声音开 [M]'}</span>
+                      {!iconOnlyMode && <span className="truncate">{config.muted ? '静音' : '声音'}</span>}
                     </button>
 
                     <a
                       href={newTabUrl}
                       target="_blank"
                       rel="noopener noreferrer"
+                      title="新标签页打开"
+                      aria-label="新标签页打开"
                       onPointerDown={onPrepareNewTab}
                       onClick={onPrepareNewTab}
-                      className="min-h-11 px-3 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center gap-2"
+                      className="min-h-11 px-2.5 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center justify-center gap-2"
                     >
                       <ExternalLink className="w-4 h-4 text-sky-400 shrink-0" />
-                      <span>新标签页打开</span>
+                      {!iconOnlyMode && <span className="truncate">新标签页</span>}
                     </a>
 
                     <button
                       type="button"
+                      title="暂停菜单 [P]"
+                      aria-label="暂停菜单"
                       onClick={() => {
                         closeSheet();
                         onPause();
                       }}
-                      className="min-h-11 px-3 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center gap-2 cursor-pointer"
+                      className="min-h-11 px-2.5 rounded-xs border border-slate-800 bg-[#0d1322] text-xs text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Pause className="w-4 h-4 shrink-0" />
-                      <span>暂停菜单 [P]</span>
+                      {!iconOnlyMode && <span className="truncate">暂停 [P]</span>}
                     </button>
                   </div>
 
                   {/* PWA Install, Update Check & Offline Indicator */}
-                  <div className="rounded-xs border border-slate-800 bg-[#0b101d] p-2.5 flex flex-wrap items-center gap-2">
-                    <OfflineIndicator />
-                    <AppUpdateControl launchUrl={newTabUrl} />
-                    <PWAInstallButton launchUrl={newTabUrl} />
+                  <div className="rounded-xs border border-slate-800 bg-[#0b101d] p-2.5 grid grid-cols-2 sm:grid-cols-3 gap-2 items-center">
+                    <OfflineIndicator iconOnly={iconOnlyMode} />
+                    <AppUpdateControl iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
+                    <PWAInstallButton iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
                   </div>
                 </section>
               )}
@@ -1262,8 +1401,8 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
         {/* SHEET 2: TOOLS & MATERIALS DRAWER */}
         {effectiveSheet === 'tools' && (
           <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
-            {/* Group filter */}
-            <div className="flex items-center gap-1 overflow-x-auto pb-1">
+            {/* Group filter in responsive multi-column grid */}
+            <div className="grid grid-cols-4 sm:grid-cols-8 gap-1">
               {TOOL_GROUPS.map((grp) => {
                 if (grp.id === 'custom' && customCount === 0) return null;
                 const active = toolFilter === grp.id;
@@ -1272,7 +1411,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                     key={grp.id}
                     type="button"
                     onClick={() => setToolFilter(grp.id)}
-                    className={`min-h-9 px-2.5 rounded-xs border text-xs whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-h-9 px-2 rounded-xs border text-xs whitespace-nowrap cursor-pointer ${
                       active
                         ? 'border-amber-400 bg-amber-950/70 text-amber-100'
                         : 'border-slate-800 bg-[#0d1322] text-slate-400'
@@ -1284,30 +1423,42 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
               })}
               <button
                 type="button"
+                title="工具工坊"
+                aria-label="工具工坊"
                 onClick={() => {
                   onSelectRightTab('studio');
                   onChangeActiveSheet('inspector');
                 }}
-                className="min-h-9 px-2.5 rounded-xs border border-sky-500/60 bg-sky-950/60 text-xs text-sky-200 flex items-center gap-1 whitespace-nowrap shrink-0 ml-auto cursor-pointer"
+                className="min-h-9 px-2 rounded-xs border border-sky-500/60 bg-sky-950/60 text-xs text-sky-200 flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>工具工坊</span>
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                {!iconOnlyMode && <span>工坊</span>}
               </button>
             </div>
 
             {/* Tools Grid */}
-            <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+            <div
+              className={`grid gap-1.5 ${
+                iconOnlyMode
+                  ? 'grid-cols-5 sm:grid-cols-8'
+                  : 'grid-cols-3 sm:grid-cols-5'
+              }`}
+            >
               {filteredTools.map((tool) => {
                 const active = config.tool === tool.id;
                 return (
                   <button
                     key={tool.id}
                     type="button"
+                    title={`${tool.name} · ${tool.desc}`}
+                    aria-label={tool.name}
                     onClick={() => {
                       onSelectTool(tool);
                       closeSheet();
                     }}
-                    className={`min-h-12 p-2 rounded-xs border flex items-center gap-2 text-left cursor-pointer ${
+                    className={`min-h-11 p-2 rounded-xs border flex items-center cursor-pointer ${
+                      iconOnlyMode ? 'justify-center' : 'gap-2 text-left'
+                    } ${
                       active
                         ? 'border-amber-400 bg-amber-950/70 text-white'
                         : 'border-slate-800 bg-[#0d1322] text-slate-300'
@@ -1319,9 +1470,11 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                     >
                       <ToolIcon iconName={tool.iconName} className="w-4 h-4" />
                     </span>
-                    <span className="text-[11px] font-medium leading-tight truncate">
-                      {tool.name}
-                    </span>
+                    {!iconOnlyMode && (
+                      <span className="text-[11px] font-medium leading-tight truncate">
+                        {tool.name}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1330,25 +1483,33 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
             {/* Material Swatches */}
             <div className="pt-2 border-t border-slate-800 space-y-1.5">
               <div className="text-[11px] text-slate-400 font-medium">地质体素材质</div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div
+                className={`grid gap-1.5 ${
+                  iconOnlyMode ? 'grid-cols-7' : 'grid-cols-4 sm:grid-cols-7'
+                }`}
+              >
                 {EDITOR_MATERIALS.map((mat) => {
                   const active = config.material === mat.id;
                   return (
                     <button
                       key={mat.id}
                       type="button"
+                      title={mat.label}
+                      aria-label={mat.label}
                       onClick={() => onUpdateConfig({ material: mat.id })}
-                      className={`min-h-10 px-2 rounded-xs border flex items-center gap-1.5 text-xs cursor-pointer ${
+                      className={`min-h-10 px-2 rounded-xs border flex items-center text-xs cursor-pointer ${
+                        iconOnlyMode ? 'justify-center px-0' : 'gap-1.5'
+                      } ${
                         active
                           ? 'border-emerald-400 bg-slate-800 text-white'
                           : 'border-slate-800 bg-[#0d1322] text-slate-300'
                       }`}
                     >
                       <span
-                        className="w-3 h-3 rounded-xs shrink-0"
+                        className="w-3.5 h-3.5 rounded-xs shrink-0"
                         style={{ backgroundColor: mat.swatch }}
                       />
-                      <span className="truncate">{mat.label}</span>
+                      {!iconOnlyMode && <span className="truncate">{mat.label}</span>}
                     </button>
                   );
                 })}
@@ -1536,23 +1697,25 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
         {/* SHEET 4: ACTIVE INSPECTOR DRAWER */}
         {effectiveSheet === 'inspector' && (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* Horizontal Switcher Strip Across All 7 Inspectors */}
-            <div className="shrink-0 flex items-center gap-1 p-2 border-b border-slate-800 bg-[#070b14] overflow-x-auto">
+            {/* Responsive Multi-Column Grid Across All 7 Inspectors */}
+            <div className="shrink-0 grid grid-cols-4 sm:grid-cols-7 gap-1 p-2 border-b border-slate-800 bg-[#070b14]">
               {INSPECTOR_TABS.map((t) => {
                 const active = rightTab === t.id;
                 return (
                   <button
                     key={t.id}
                     type="button"
+                    title={t.label}
+                    aria-label={t.label}
                     onClick={() => onSelectRightTab(t.id)}
-                    className={`min-h-9 px-2.5 rounded-xs border text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-h-9 px-1.5 rounded-xs border text-xs flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
                       active
                         ? t.accent
                         : 'border-slate-800 bg-[#0d1322] text-slate-400'
                     }`}
                   >
                     {t.icon}
-                    <span>{t.shortLabel}</span>
+                    {!iconOnlyMode && <span className="truncate">{t.shortLabel}</span>}
                   </button>
                 );
               })}

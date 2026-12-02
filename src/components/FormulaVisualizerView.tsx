@@ -319,15 +319,15 @@ export const FormulaVisualizerView: React.FC<FormulaVisualizerViewProps> = ({
       {/* 2. REACTION HYPERGRAPH & ARRHENIUS */}
       {category === 'kinetics' && rxn && (
         <div className="space-y-2">
-          {/* Reaction Selector */}
-          <div className="flex flex-wrap gap-1">
+          {/* Reaction Selector Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
             {hypergraph.reactions.map((item, idx) => (
               <button
                 key={item.id}
                 type="button"
                 data-testid={`formula-rxn-${idx}`}
                 onClick={() => setSelectedRxnIdx(idx)}
-                className={`h-6 px-2 rounded-xs border text-[9.5px] font-mono-tabular whitespace-nowrap cursor-pointer ${
+                className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono-tabular whitespace-nowrap truncate cursor-pointer ${
                   idx === safeRxnIdx
                     ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
                     : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'

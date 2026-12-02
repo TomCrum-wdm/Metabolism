@@ -58,6 +58,7 @@ export interface StoredUserPrefs {
   workspaceDensity?: 'compact' | 'standard';
   uiLayoutMode?: UiLayoutMode;
   locomotionMode?: PlayerLocomotionMode;
+  iconOnlyMode?: boolean;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -194,6 +195,7 @@ export function loadStoredPrefs(): StoredUserPrefs {
       workspaceDensity: parsed.workspaceDensity,
       uiLayoutMode: parsed.uiLayoutMode,
       locomotionMode: parsed.locomotionMode,
+      iconOnlyMode: parsed.iconOnlyMode,
     };
   } catch {
     return { autoSaveEnabled: true };

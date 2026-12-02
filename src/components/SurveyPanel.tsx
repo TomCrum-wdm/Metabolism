@@ -1138,7 +1138,7 @@ export const SurveyPanel: React.FC<SurveyPanelProps> = ({
             </div>
 
             {/* Live Multi-CRS Readout Table */}
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[10px] text-slate-400">
                 <span>全坐标系实时对照矩阵</span>
                 <button
@@ -1150,36 +1150,38 @@ export const SurveyPanel: React.FC<SurveyPanelProps> = ({
                   以此点为 ENU 站心原点
                 </button>
               </div>
-              {COORD_SYSTEM_SPECS.map((spec) => {
-                const readout = activeConverterCoords[spec.id];
-                const isSelected = spec.id === config.coordSystem;
-                return (
-                  <button
-                    key={spec.id}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => onUpdateConfig({ coordSystem: spec.id })}
-                    className={`w-full text-left rounded-xs border px-2 py-1.5 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'border-cyan-400/70 bg-cyan-950/30'
-                        : 'border-slate-800/80 bg-[#0b101d] hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-[10px]">
-                      <span className="font-semibold text-slate-300">{spec.name}</span>
-                      <span className="font-mono-tabular text-cyan-400">{spec.code}</span>
-                    </div>
-                    <div className="font-mono-tabular text-[11px] text-white mt-0.5">
-                      {readout.compact}
-                    </div>
-                    {readout.extraLabel && (
-                      <div className="font-mono-tabular text-[9.5px] text-slate-400">
-                        {readout.extraLabel}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {COORD_SYSTEM_SPECS.map((spec) => {
+                  const readout = activeConverterCoords[spec.id];
+                  const isSelected = spec.id === config.coordSystem;
+                  return (
+                    <button
+                      key={spec.id}
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => onUpdateConfig({ coordSystem: spec.id })}
+                      className={`w-full text-left rounded-xs border px-2 py-1.5 transition-colors cursor-pointer min-w-0 ${
+                        isSelected
+                          ? 'border-cyan-400/70 bg-cyan-950/30'
+                          : 'border-slate-800/80 bg-[#0b101d] hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[10px]">
+                        <span className="font-semibold text-slate-300 truncate">{spec.name}</span>
+                        <span className="font-mono-tabular text-cyan-400 shrink-0">{spec.code}</span>
                       </div>
-                    )}
-                  </button>
-                );
-              })}
+                      <div className="font-mono-tabular text-[10.5px] text-white mt-0.5 truncate">
+                        {readout.compact}
+                      </div>
+                      {readout.extraLabel && (
+                        <div className="font-mono-tabular text-[9px] text-slate-400 truncate">
+                          {readout.extraLabel}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}

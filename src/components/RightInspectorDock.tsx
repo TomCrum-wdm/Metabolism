@@ -25,6 +25,7 @@ interface RightInspectorDockProps {
   config: SandboxConfig;
   surveyBenchmarkCount: number;
   overlayMode?: boolean;
+  iconOnlyMode?: boolean;
   legendNode?: React.ReactNode;
   children?: React.ReactNode;
 }
@@ -93,6 +94,7 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
   config,
   surveyBenchmarkCount,
   overlayMode = false,
+  iconOnlyMode = false,
   legendNode,
   children,
 }) => {
@@ -109,7 +111,7 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
           data-testid="right-inspector-pane"
           className={
             overlayMode
-              ? 'absolute right-11 top-0 bottom-0 z-30 w-[388px] max-w-[calc(100vw-3rem)] border-l border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-2xl flex flex-col min-h-0 overflow-hidden'
+              ? `absolute ${iconOnlyMode ? 'right-9' : 'right-11'} top-0 bottom-0 z-30 w-[388px] max-w-[calc(100vw-3rem)] border-l border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-2xl flex flex-col min-h-0 overflow-hidden`
               : 'w-[388px] xl:w-[416px] max-w-[44vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col min-h-0 overflow-hidden'
           }
         >
@@ -130,7 +132,7 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
           data-testid="right-legend-dock"
           className={
             overlayMode
-              ? 'absolute right-11 bottom-0 z-25 w-[292px] max-w-[calc(100vw-3rem)] max-h-[60vh] border-l border-t border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-xl flex flex-col justify-between overflow-y-auto'
+              ? `absolute ${iconOnlyMode ? 'right-9' : 'right-11'} bottom-0 z-25 w-[292px] max-w-[calc(100vw-3rem)] max-h-[60vh] border-l border-t border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-xl flex flex-col justify-between overflow-y-auto`
               : 'w-[292px] max-w-[34vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col justify-between overflow-y-auto'
           }
         >
@@ -145,7 +147,9 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
       <nav
         aria-label="工程检查器切换栏"
         data-testid="right-activity-rail"
-        className="w-11 shrink-0 h-full border-l border-slate-800 bg-[#070b14] py-1.5 px-1 flex flex-col items-center gap-1 select-none"
+        className={`${
+          iconOnlyMode ? 'w-9' : 'w-11'
+        } shrink-0 h-full border-l border-slate-800 bg-[#070b14] py-1.5 px-1 flex flex-col items-center gap-1 select-none`}
       >
         {RAIL_ITEMS.map((item) => {
           const active = activeTab === item.id;
@@ -156,23 +160,34 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
               tabIndex={-1}
               data-testid={`rail-tab-${item.id}`}
               aria-pressed={active}
+              aria-label={item.label}
               title={item.hint}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onSelectTab(item.id);
               }}
-              className={`relative w-9 py-1.5 rounded-xs border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors shrink-0 ${
+              className={`relative rounded-xs border flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                iconOnlyMode ? 'w-7 h-7 py-0' : 'w-9 py-1.5 gap-0.5'
+              } ${
                 active
                   ? item.activeAccent
                   : 'border-transparent bg-transparent text-slate-400 hover:text-white hover:bg-[#0d1322] hover:border-slate-800'
               }`}
             >
               {item.icon}
-              <span className="text-[9.5px] font-medium leading-none whitespace-nowrap">
-                {item.label}
-              </span>
+              {!iconOnlyMode && (
+                <span className="text-[9.5px] font-medium leading-none whitespace-nowrap">
+                  {item.label}
+                </span>
+              )}
               {item.id === 'survey' && surveyBenchmarkCount > 0 && (
-                <span className="text-[8.5px] font-mono-tabular text-teal-300 leading-none">
+                <span
+                  className={
+                    iconOnlyMode
+                      ? 'absolute -top-1 -right-1 px-1 rounded-xs bg-teal-900 border border-teal-400/70 text-[8px] font-mono-tabular text-teal-200 leading-tight'
+                      : 'text-[8.5px] font-mono-tabular text-teal-300 leading-none'
+                  }
+                >
                   {surveyBenchmarkCount}
                 </span>
               )}

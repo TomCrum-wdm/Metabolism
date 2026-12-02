@@ -182,6 +182,7 @@ export interface DesktopLiveTileCardProps {
   gravityScale: number;
   playerScale: number;
   qualityTier: RenderQualityPreset;
+  iconOnlyMode?: boolean;
   onSelect: () => void;
   onLaunchPlanet: (cfg: PlanetSeedConfig, openCompanion?: boolean) => void;
   onUpdateSelectedPlanetConfig: (partial: Partial<PlanetSeedConfig>) => void;
@@ -223,6 +224,7 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
   gravityScale,
   playerScale,
   qualityTier,
+  iconOnlyMode = false,
   onSelect,
   onLaunchPlanet,
   onUpdateSelectedPlanetConfig,
@@ -360,11 +362,12 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
                 e.stopPropagation();
                 onLaunchPlanet(tile.config);
               }}
-              className="h-7 px-2 rounded-xs bg-sky-500/90 hover:bg-sky-400 text-slate-950 font-semibold text-[10px] flex items-center gap-1 shrink-0 cursor-pointer"
+              aria-label={`生成并进入 ${tile.title}`}
+              className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs bg-sky-500/90 hover:bg-sky-400 text-slate-950 font-semibold text-[10px] flex items-center gap-1 shrink-0 cursor-pointer`}
               title="直接生成并进入此星球"
             >
               <Play className="w-3 h-3" />
-              <span>进入</span>
+              {!iconOnlyMode && <span>进入</span>}
             </button>
           </div>
         );
@@ -406,10 +409,12 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
                 e.stopPropagation();
                 onLaunchPlanet(tile.config);
               }}
-              className="h-6 px-2 rounded-xs bg-sky-500/90 hover:bg-sky-400 text-slate-950 font-semibold text-[10px] flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
+              title="生成并进入此星球"
+              aria-label={`进入 ${tile.title}`}
+              className={`h-6 ${iconOnlyMode ? 'w-6 px-0 justify-center' : 'px-2'} rounded-xs bg-sky-500/90 hover:bg-sky-400 text-slate-950 font-semibold text-[10px] flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap`}
             >
               <Play className="w-2.5 h-2.5" />
-              <span>进入</span>
+              {!iconOnlyMode && <span>进入</span>}
             </button>
           </div>
         </div>
@@ -446,7 +451,7 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-1 pt-1 border-t border-slate-800/75">
+          <div className="grid grid-cols-2 gap-1 pt-1 border-t border-slate-800/75">
             <button
               type="button"
               data-no-drag="true"
@@ -454,10 +459,12 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
                 e.stopPropagation();
                 rollRandomPlanet();
               }}
-              className="flex-1 h-6 px-1.5 rounded-xs border border-cyan-500/50 bg-cyan-950/50 hover:bg-cyan-900/60 text-[10px] text-cyan-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+              title="随机生成星球种子"
+              aria-label="随机生成星球种子"
+              className="h-6 px-1.5 rounded-xs border border-cyan-500/50 bg-cyan-950/50 hover:bg-cyan-900/60 text-[10px] text-cyan-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <Dices className="w-3 h-3" />
-              <span>摇一摇</span>
+              {!iconOnlyMode && <span>摇一摇</span>}
             </button>
             <button
               type="button"
@@ -467,9 +474,12 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
                 e.stopPropagation();
                 onLaunchPlanet(diceConfig);
               }}
-              className="h-6 px-2 rounded-xs bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-[10px] cursor-pointer whitespace-nowrap"
+              title="生成此随机星球并进入"
+              aria-label="启程"
+              className="h-6 px-1.5 rounded-xs bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              启程
+              <Play className="w-3 h-3" />
+              {!iconOnlyMode && <span>启程</span>}
             </button>
           </div>
         </div>
@@ -795,10 +805,12 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
               e.stopPropagation();
               onLaunchPlanet(selectedPlanetConfig, true);
             }}
-            className="h-7 px-2 rounded-xs border border-amber-400/70 bg-amber-950/60 hover:bg-amber-900/70 text-[10px] text-amber-100 flex items-center gap-1 shrink-0 cursor-pointer"
+            title="进入亲子陪娃探索舱"
+            aria-label="进入亲子陪娃探索舱"
+            className={`h-7 ${iconOnlyMode || isMini ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border border-amber-400/70 bg-amber-950/60 hover:bg-amber-900/70 text-[10px] text-amber-100 flex items-center gap-1 shrink-0 cursor-pointer`}
           >
             <BookOpen className="w-3 h-3 text-amber-300" />
-            {!isMini && <span>进入</span>}
+            {!isMini && !iconOnlyMode && <span>进入</span>}
           </button>
         </div>
       );
@@ -869,14 +881,17 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
               <button
                 type="button"
                 data-no-drag="true"
+                title="应用 TS3 种子编码"
+                aria-label="应用 TS3 种子编码"
                 onClick={(e) => {
                   e.stopPropagation();
                   const decoded = decodeSeedCode(ts3Text);
                   if (decoded) onUpdateSelectedPlanetConfig(decoded);
                 }}
-                className="h-6 px-1.5 rounded-xs border border-slate-700 bg-[#0d1322] text-[9.5px] text-slate-200 cursor-pointer shrink-0"
+                className="h-6 px-1.5 rounded-xs border border-slate-700 bg-[#0d1322] text-[9.5px] text-slate-200 flex items-center justify-center gap-0.5 cursor-pointer shrink-0"
               >
-                应用
+                <Check className="w-3 h-3 text-sky-400" />
+                {!iconOnlyMode && <span>应用</span>}
               </button>
               <button
                 type="button"
@@ -889,6 +904,7 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
                 }}
                 className="h-6 w-6 rounded-xs border border-slate-700 bg-[#0d1322] flex items-center justify-center text-slate-300 cursor-pointer shrink-0"
                 title="复制编码"
+                aria-label="复制编码"
               >
                 {ts3Copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
               </button>
@@ -902,10 +918,10 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
       return (
         <div className="h-full flex flex-col justify-between gap-1 min-w-0">
           {tileTitleLine}
-          <div className="flex items-center gap-1 flex-wrap" data-no-drag="true" onClick={(e) => e.stopPropagation()}>
-            <OfflineIndicator />
-            <AppUpdateControl compact launchUrl={selectedLaunchUrl} />
-            <PWAInstallButton compact launchUrl={selectedLaunchUrl} />
+          <div className="grid grid-cols-3 gap-1" data-no-drag="true" onClick={(e) => e.stopPropagation()}>
+            <OfflineIndicator iconOnly={iconOnlyMode} />
+            <AppUpdateControl compact iconOnly={iconOnlyMode} launchUrl={selectedLaunchUrl} />
+            <PWAInstallButton compact iconOnly={iconOnlyMode} launchUrl={selectedLaunchUrl} />
           </div>
         </div>
       );
@@ -918,11 +934,15 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
         target="_blank"
         rel="noopener noreferrer"
         data-no-drag="true"
+        title="在新标签页打开当前星球"
+        aria-label="在新标签页打开当前星球"
         onClick={(e) => e.stopPropagation()}
         className="h-full flex flex-col items-center justify-center gap-1 text-center text-slate-200 hover:text-sky-300"
       >
         <ExternalLink className="w-4 h-4 text-sky-400" />
-        <span className="text-[10px] font-medium truncate w-full">新标签页</span>
+        {!iconOnlyMode && (
+          <span className="text-[10px] font-medium truncate w-full">新标签页</span>
+        )}
       </a>
     );
   };

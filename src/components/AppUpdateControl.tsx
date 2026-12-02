@@ -12,11 +12,13 @@ import { usePWAInstall } from '../pwa/usePWAInstall';
 
 interface AppUpdateControlProps {
   compact?: boolean;
+  iconOnly?: boolean;
   launchUrl?: string;
 }
 
 export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
   compact = false,
+  iconOnly = false,
   launchUrl,
 }) => {
   const {
@@ -56,8 +58,13 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
           setDetailsOpen((v) => !v);
         }}
         title={`当前版本 v${current.version} (${current.buildId}) · 点击查看构建详情与检查更新`}
-        className={`rounded-xs border font-mono-tabular transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
-          compact ? 'h-7 px-2 text-[10.5px]' : 'h-8 px-2.5 text-[11px]'
+        aria-label={`当前版本 v${current.version}`}
+        className={`rounded-xs border font-mono-tabular transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+          iconOnly
+            ? 'h-7 px-1.5 text-[10px]'
+            : compact
+              ? 'h-7 px-2 text-[10.5px]'
+              : 'h-8 px-2.5 text-[11px]'
         } ${
           hasUpdate
             ? 'border-amber-400/80 bg-amber-950/70 text-amber-200 hover:bg-amber-900/75'
@@ -65,7 +72,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
         }`}
       >
         <span>v{current.version}</span>
-        {hasUpdate && (
+        {hasUpdate && !iconOnly && (
           <span className="text-amber-300 font-semibold">· 有更新</span>
         )}
       </button>
@@ -80,12 +87,17 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
             void applyUpdate();
           }}
           title="检测到新版本，点击立即应用更新并重载"
-          className={`rounded-xs border border-amber-400 bg-amber-600/85 hover:bg-amber-500 text-white font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            compact ? 'h-7 px-2 text-[11px]' : 'h-8 px-2.5 text-xs'
+          aria-label="立即更新"
+          className={`rounded-xs border border-amber-400 bg-amber-600/85 hover:bg-amber-500 text-white font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            iconOnly
+              ? 'h-7 w-7 px-0'
+              : compact
+                ? 'h-7 px-2 text-[11px]'
+                : 'h-8 px-2.5 text-xs'
           }`}
         >
           <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
-          <span>立即更新</span>
+          {!iconOnly && <span>立即更新</span>}
         </button>
       ) : (
         <button
@@ -98,8 +110,13 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
             void checkForUpdates();
           }}
           title="手动检查服务器最新版本与 PWA Service Worker 缓存"
-          className={`rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-cyan-400/80 text-slate-200 font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-60 ${
-            compact ? 'h-7 px-2 text-[11px]' : 'h-8 px-2.5 text-xs'
+          aria-label="检查更新"
+          className={`rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-cyan-400/80 text-slate-200 font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-60 ${
+            iconOnly
+              ? 'h-7 w-7 px-0'
+              : compact
+                ? 'h-7 px-2 text-[11px]'
+                : 'h-8 px-2.5 text-xs'
           }`}
         >
           <RefreshCw
@@ -107,7 +124,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
               isChecking ? 'animate-spin' : ''
             }`}
           />
-          <span>{isChecking ? '检查中...' : '检查更新'}</span>
+          {!iconOnly && <span>{isChecking ? '检查中...' : '检查更新'}</span>}
         </button>
       )}
 
@@ -190,12 +207,14 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
             <span className="leading-snug">{statusText}</span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5">
             <button
               type="button"
               disabled={isChecking}
               onClick={() => void checkForUpdates()}
-              className="flex-1 h-7 px-2 rounded-xs border border-cyan-500/60 bg-cyan-950/50 hover:bg-cyan-900/60 text-[11px] text-cyan-200 font-medium cursor-pointer flex items-center justify-center gap-1"
+              className={`h-7 px-2 rounded-xs border border-cyan-500/60 bg-cyan-950/50 hover:bg-cyan-900/60 text-[11px] text-cyan-200 font-medium cursor-pointer flex items-center justify-center gap-1 ${
+                hasUpdate ? '' : 'sm:col-span-2'
+              }`}
             >
               <RefreshCw
                 className={`w-3 h-3 ${isChecking ? 'animate-spin' : ''}`}
@@ -207,7 +226,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
               <button
                 type="button"
                 onClick={() => void applyUpdate()}
-                className="flex-1 h-7 px-2 rounded-xs border border-amber-400 bg-amber-600/80 hover:bg-amber-500 text-[11px] text-white font-semibold cursor-pointer flex items-center justify-center gap-1"
+                className="h-7 px-2 rounded-xs border border-amber-400 bg-amber-600/80 hover:bg-amber-500 text-[11px] text-white font-semibold cursor-pointer flex items-center justify-center gap-1"
               >
                 <ArrowDownToLine className="w-3 h-3" />
                 <span>更新并重载</span>
@@ -218,7 +237,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
               <button
                 type="button"
                 onClick={() => void install()}
-                className="w-full h-7 px-2 rounded-xs border border-emerald-500/60 bg-emerald-950/50 hover:bg-emerald-900/60 text-[11px] text-emerald-200 font-medium cursor-pointer"
+                className="sm:col-span-2 h-7 px-2 rounded-xs border border-emerald-500/60 bg-emerald-950/50 hover:bg-emerald-900/60 text-[11px] text-emerald-200 font-medium cursor-pointer"
               >
                 立即安装离线 PWA 桌面应用
               </button>
@@ -229,7 +248,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
                 href={launchUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full h-7 px-2 rounded-xs border border-slate-700 bg-[#0d1322] hover:border-sky-400 text-[11px] text-slate-300 flex items-center justify-center"
+                className="sm:col-span-2 h-7 px-2 rounded-xs border border-slate-700 bg-[#0d1322] hover:border-sky-400 text-[11px] text-slate-300 flex items-center justify-center"
               >
                 在新标签页打开完整域名以启用原生安装
               </a>

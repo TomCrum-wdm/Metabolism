@@ -789,94 +789,96 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
             </div>
           </div>
 
-          {/* Ultra-Compact Speed + Snap + Curve + Zoom + Stepper Row */}
-          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[9.5px]">
-            <div className="flex flex-wrap items-center gap-1">
-              {(Object.keys(SLIDER_SPEED_TABLE) as SliderSpeedPreset[]).map((key) => {
-                const active = speedPreset === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => onChangeSpeed(key)}
-                    className={`h-5 px-1.5 rounded-xs border font-mono-tabular cursor-pointer ${
-                      active
-                        ? 'border-sky-400 bg-sky-950/75 text-sky-200'
-                        : 'border-slate-700/60 bg-[#050a14]/45 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    {SLIDER_SPEED_TABLE[key].shortLabel}
-                  </button>
-                );
-              })}
+          {/* Ultra-Compact Speed + Snap + Curve + Zoom + Stepper Grid */}
+          <div className="space-y-1 text-[9.5px]">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1">
+              <div className="grid grid-cols-5 gap-0.5">
+                {(Object.keys(SLIDER_SPEED_TABLE) as SliderSpeedPreset[]).map((key) => {
+                  const active = speedPreset === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => onChangeSpeed(key)}
+                      className={`h-5 px-1 rounded-xs border font-mono-tabular cursor-pointer ${
+                        active
+                          ? 'border-sky-400 bg-sky-950/75 text-sky-200'
+                          : 'border-slate-700/60 bg-[#050a14]/45 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {SLIDER_SPEED_TABLE[key].shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
 
-              <span className="text-slate-600">|</span>
+              <div className="grid grid-cols-4 gap-0.5">
+                {(['free', 'integer', 'detents', '125'] as SliderSnapMode[]).map((mode) => {
+                  const active = snapMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        onChangeSnap(mode);
+                        const snapped = applySliderSnap(value, mode, {
+                          winMin,
+                          winMax,
+                          curve: curveMode,
+                          step: effStep,
+                          integer,
+                          minValid,
+                          maxValid,
+                          detents,
+                        });
+                        onChangeValue(snapped);
+                      }}
+                      title={SLIDER_SNAP_LABELS[mode].label}
+                      className={`h-5 px-1 rounded-xs border font-mono-tabular cursor-pointer ${
+                        active
+                          ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+                          : 'border-slate-700/60 bg-[#050a14]/45 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {SLIDER_SNAP_LABELS[mode].badge}
+                    </button>
+                  );
+                })}
+              </div>
 
-              {(['free', 'integer', 'detents', '125'] as SliderSnapMode[]).map((mode) => {
-                const active = snapMode === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => {
-                      onChangeSnap(mode);
-                      const snapped = applySliderSnap(value, mode, {
-                        winMin,
-                        winMax,
-                        curve: curveMode,
-                        step: effStep,
-                        integer,
-                        minValid,
-                        maxValid,
-                        detents,
-                      });
-                      onChangeValue(snapped);
-                    }}
-                    title={SLIDER_SNAP_LABELS[mode].label}
-                    className={`h-5 px-1.5 rounded-xs border font-mono-tabular cursor-pointer ${
-                      active
-                        ? 'border-amber-400 bg-amber-950/75 text-amber-200'
-                        : 'border-slate-700/60 bg-[#050a14]/45 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    {SLIDER_SNAP_LABELS[mode].badge}
-                  </button>
-                );
-              })}
-
-              <span className="text-slate-600">|</span>
-
-              {(['linear', 'log', 'scurve'] as SliderCurveMode[]).map((c) => {
-                const disabled = c === 'log' && effMin <= 0;
-                const active = curveMode === c;
-                return (
-                  <button
-                    key={c}
-                    type="button"
-                    tabIndex={-1}
-                    disabled={disabled}
-                    onClick={() => onChangeCurve(c)}
-                    className={`h-5 px-1.5 rounded-xs border cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-                      active
-                        ? 'border-cyan-400 bg-cyan-950/70 text-cyan-200'
-                        : 'border-slate-700/60 bg-[#050a14]/45 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    {SLIDER_CURVE_LABELS[c]}
-                  </button>
-                );
-              })}
+              <div className="grid grid-cols-3 gap-0.5">
+                {(['linear', 'log', 'scurve'] as SliderCurveMode[]).map((c) => {
+                  const disabled = c === 'log' && effMin <= 0;
+                  const active = curveMode === c;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      tabIndex={-1}
+                      disabled={disabled}
+                      onClick={() => onChangeCurve(c)}
+                      className={`h-5 px-1 rounded-xs border cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                        active
+                          ? 'border-cyan-400 bg-cyan-950/70 text-cyan-200'
+                          : 'border-slate-700/60 bg-[#050a14]/45 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {SLIDER_CURVE_LABELS[c]}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="flex items-center gap-1 font-mono-tabular">
+            <div className={`grid ${isZoomed ? 'grid-cols-5' : 'grid-cols-4'} gap-1 font-mono-tabular`}>
               <button
                 type="button"
                 tabIndex={-1}
                 title="放大视野 ÷5"
                 onClick={() => applyZoom(0.2)}
-                className="h-5 px-1.5 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-cyan-400 text-cyan-300 flex items-center gap-0.5 cursor-pointer"
+                className="h-5 px-1 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-cyan-400 text-cyan-300 flex items-center justify-center gap-0.5 cursor-pointer"
               >
                 <ZoomIn className="w-2.5 h-2.5" />
                 <span>÷5</span>
@@ -886,7 +888,7 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
                 tabIndex={-1}
                 title="扩大视野 ×5"
                 onClick={() => applyZoom(5)}
-                className="h-5 px-1.5 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-sky-400 text-sky-300 flex items-center gap-0.5 cursor-pointer"
+                className="h-5 px-1 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-sky-400 text-sky-300 flex items-center justify-center gap-0.5 cursor-pointer"
               >
                 <ZoomOut className="w-2.5 h-2.5" />
               </button>
@@ -899,7 +901,7 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
                     setWinMin(effMin);
                     setWinMax(effMax);
                   }}
-                  className="h-5 px-1.5 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-amber-400 text-amber-300 flex items-center cursor-pointer"
+                  className="h-5 px-1 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-amber-400 text-amber-300 flex items-center justify-center cursor-pointer"
                 >
                   <Maximize2 className="w-2.5 h-2.5" />
                 </button>
@@ -917,7 +919,7 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
                     true,
                   )
                 }
-                className="h-5 px-1.5 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-cyan-400 text-slate-200 cursor-pointer"
+                className="h-5 px-1 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-cyan-400 text-slate-200 cursor-pointer"
               >
                 -1Δ
               </button>
@@ -934,7 +936,7 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
                     true,
                   )
                 }
-                className="h-5 px-1.5 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-cyan-400 text-slate-200 cursor-pointer"
+                className="h-5 px-1 rounded-xs border border-slate-700/60 bg-[#050a14]/45 hover:border-cyan-400 text-slate-200 cursor-pointer"
               >
                 +1Δ
               </button>
@@ -942,38 +944,42 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
           </div>
 
           {detents.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[9px]">
-              <span className="text-slate-400 flex items-center gap-0.5 mr-0.5">
-                <Anchor className="w-2.5 h-2.5 text-amber-400/80" />
-                <span>固定锚点</span>
-              </span>
-              {detents.slice(0, 7).map((d) => {
-                const active =
-                  Math.abs(value - d.value) <=
-                  Math.max(1e-9, Math.abs(d.value) * 0.015);
-                return (
-                  <button
-                    key={`tr-anchor-${d.value}`}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => {
-                      setLfoActive(false);
-                      onChangeValue(d.value);
-                      setHistoryTrail((prev) => pushRecentSliderValue(prev, d.value, 6));
-                    }}
-                    className={`h-4.5 px-1.5 rounded-xs border font-mono-tabular cursor-pointer ${
-                      active
-                        ? 'border-amber-400 bg-amber-950/75 text-amber-200'
-                        : 'border-slate-700/60 bg-[#050a14]/45 text-slate-300 hover:border-amber-400/70'
-                    }`}
-                  >
-                    {d.label ?? formatCompactSmartNumber(d.value, integer)}
-                  </button>
-                );
-              })}
-              <span className="ml-auto text-[8.5px] text-slate-400">
-                数轴域 [{formatCompactSmartNumber(winMin, integer)} ~ {formatCompactSmartNumber(winMax, integer)}] · 上下拉离显微调
-              </span>
+            <div className="space-y-1 pt-0.5 text-[9px]">
+              <div className="flex items-center justify-between gap-2 text-slate-400">
+                <span className="flex items-center gap-0.5 shrink-0">
+                  <Anchor className="w-2.5 h-2.5 text-amber-400/80" />
+                  <span>固定锚点</span>
+                </span>
+                <span className="text-[8.5px] truncate">
+                  数轴域 [{formatCompactSmartNumber(winMin, integer)} ~ {formatCompactSmartNumber(winMax, integer)}] · 上下拉离显微调
+                </span>
+              </div>
+              <div className="grid grid-cols-4 sm:grid-cols-7 gap-1">
+                {detents.slice(0, 7).map((d) => {
+                  const active =
+                    Math.abs(value - d.value) <=
+                    Math.max(1e-9, Math.abs(d.value) * 0.015);
+                  return (
+                    <button
+                      key={`tr-anchor-${d.value}`}
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        setLfoActive(false);
+                        onChangeValue(d.value);
+                        setHistoryTrail((prev) => pushRecentSliderValue(prev, d.value, 6));
+                      }}
+                      className={`h-4.5 px-1 rounded-xs border font-mono-tabular cursor-pointer truncate ${
+                        active
+                          ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+                          : 'border-slate-700/60 bg-[#050a14]/45 text-slate-300 hover:border-amber-400/70'
+                      }`}
+                    >
+                      {d.label ?? formatCompactSmartNumber(d.value, integer)}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -1303,36 +1309,38 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
             </div>
           </div>
 
-          {/* Clickable Fixed Values Row */}
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[9px] text-slate-500 flex items-center gap-0.5 mr-0.5">
+          {/* Clickable Fixed Values Grid */}
+          <div className="space-y-1">
+            <span className="text-[9px] text-slate-500 flex items-center gap-0.5">
               <Anchor className="w-2.5 h-2.5 text-amber-400/80" />
-              <span>固定值</span>
+              <span>固定值锚点</span>
             </span>
-            {detents.map((d) => {
-              const active =
-                Math.abs(value - d.value) <=
-                Math.max(1e-9, Math.abs(d.value) * 0.015);
-              return (
-                <button
-                  key={`anchor-${d.value}`}
-                  type="button"
-                  tabIndex={-1}
-                  onClick={() => {
-                    setLfoActive(false);
-                    onChangeValue(d.value);
-                    setHistoryTrail((prev) => pushRecentSliderValue(prev, d.value, 6));
-                  }}
-                  className={`h-5 px-1.5 rounded-xs border font-mono-tabular text-[9px] cursor-pointer ${
-                    active
-                      ? 'border-amber-400 bg-amber-950/80 text-amber-200'
-                      : 'border-slate-800 bg-[#0c1220] text-slate-300 hover:border-amber-500/70'
-                  }`}
-                >
-                  {d.label ?? formatCompactSmartNumber(d.value, integer)}
-                </button>
-              );
-            })}
+            <div className="grid grid-cols-4 sm:grid-cols-6 gap-1">
+              {detents.map((d) => {
+                const active =
+                  Math.abs(value - d.value) <=
+                  Math.max(1e-9, Math.abs(d.value) * 0.015);
+                return (
+                  <button
+                    key={`anchor-${d.value}`}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      setLfoActive(false);
+                      onChangeValue(d.value);
+                      setHistoryTrail((prev) => pushRecentSliderValue(prev, d.value, 6));
+                    }}
+                    className={`h-5 px-1 rounded-xs border font-mono-tabular text-[9px] cursor-pointer truncate ${
+                      active
+                        ? 'border-amber-400 bg-amber-950/80 text-amber-200'
+                        : 'border-slate-800 bg-[#0c1220] text-slate-300 hover:border-amber-500/70'
+                    }`}
+                  >
+                    {d.label ?? formatCompactSmartNumber(d.value, integer)}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -1587,27 +1595,29 @@ export const SmartSliderWorkbench: React.FC<SmartSliderWorkbenchProps> = ({
             </div>
           )}
 
-          {/* History Trail Chips */}
+          {/* History Trail Grid */}
           {historyTrail.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="text-[9px] text-slate-500 flex items-center gap-0.5">
+            <div className="grid grid-cols-[auto_1fr] items-center gap-1.5">
+              <span className="text-[9px] text-slate-500 flex items-center gap-0.5 shrink-0">
                 <History className="w-2.5 h-2.5" />
                 <span>轨迹</span>
               </span>
-              {historyTrail.map((hv, idx) => (
-                <button
-                  key={`${hv}-${idx}`}
-                  type="button"
-                  tabIndex={-1}
-                  onClick={() => {
-                    setLfoActive(false);
-                    onChangeValue(hv);
-                  }}
-                  className="h-4.5 px-1 rounded-xs border border-slate-800 bg-[#0c1220] hover:border-cyan-400 text-[8.5px] font-mono-tabular text-slate-300 cursor-pointer"
-                >
-                  {formatCompactSmartNumber(hv, integer)}
-                </button>
-              ))}
+              <div className="grid grid-cols-6 gap-1">
+                {historyTrail.map((hv, idx) => (
+                  <button
+                    key={`${hv}-${idx}`}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      setLfoActive(false);
+                      onChangeValue(hv);
+                    }}
+                    className="h-4.5 px-1 rounded-xs border border-slate-800 bg-[#0c1220] hover:border-cyan-400 text-[8.5px] font-mono-tabular text-slate-300 cursor-pointer truncate"
+                  >
+                    {formatCompactSmartNumber(hv, integer)}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>

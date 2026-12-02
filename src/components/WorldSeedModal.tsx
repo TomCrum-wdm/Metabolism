@@ -239,7 +239,7 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
                   className="w-full"
                   onChangeValue={(v) => setDraft((p) => ({ ...p, voxelRadius: v }))}
                 />
-                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 pt-0.5">
                   {[18, 64, 512, 20000, 5000000, 500000000].map((res) => (
                     <button
                       key={res}
@@ -247,7 +247,7 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
                       tabIndex={-1}
                       data-testid={`voxel-res-preset-${res}`}
                       onClick={() => setDraft((p) => ({ ...p, voxelRadius: res }))}
-                      className={`px-1.5 py-0.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer transition-colors ${
+                      className={`px-1 py-0.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer transition-colors ${
                         Math.round(draft.voxelRadius) === res
                           ? 'border-sky-400 bg-sky-950/70 text-sky-200'
                           : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
@@ -491,16 +491,16 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
               </div>
             )}
 
-            <div className="flex-1 min-h-[180px] max-h-[320px] overflow-y-auto space-y-1.5 pr-1">
+            <div className="flex-1 min-h-[180px] max-h-[320px] overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 content-start pr-1">
               {saves.length === 0 ? (
-                <div className="rounded-xs border border-slate-800 bg-[#0d1322] p-4 text-[11px] text-slate-400 text-center">
+                <div className="col-span-full rounded-xs border border-slate-800 bg-[#0d1322] p-4 text-[11px] text-slate-400 text-center">
                   暂无本地存档。点击「保存当前星球」即可把完整体素网格与流体粒子持久化存储。
                 </div>
               ) : (
                 saves.map((s) => (
                   <div
                     key={s.id}
-                    className="rounded-xs border border-slate-800 bg-[#0d1322] p-2.5 flex items-center justify-between gap-2"
+                    className="rounded-xs border border-slate-800 bg-[#0d1322] p-2 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-white truncate">

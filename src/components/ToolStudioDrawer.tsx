@@ -558,7 +558,7 @@ export const ToolStudioDrawer: React.FC<ToolStudioDrawerProps> = ({
               <span>工具图标与激光束色调</span>
               <span className="font-mono-tabular text-slate-300">{curAttrs.colorHex}</span>
             </div>
-            <div className="flex items-center gap-1 flex-wrap">
+            <div className="grid grid-cols-6 gap-1 items-center justify-items-center">
               {ACCENT_SWATCHES.map((hex) => (
                 <button
                   key={hex}

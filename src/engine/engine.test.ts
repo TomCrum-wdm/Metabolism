@@ -4022,10 +4022,11 @@ test('Locomotion physics: vector 6DoF flight, XYZ Cartesian ortho axes, attitude
     },
   };
   try {
-    saveStoredPrefs({ autoSaveEnabled: true, uiLayoutMode: 'spore', locomotionMode: 'xyz_ortho' });
+    saveStoredPrefs({ autoSaveEnabled: true, uiLayoutMode: 'spore', locomotionMode: 'xyz_ortho', iconOnlyMode: true });
     const loaded = loadStoredPrefs();
     assert.equal(loaded.uiLayoutMode, 'spore');
     assert.equal(loaded.locomotionMode, 'xyz_ortho');
+    assert.equal(loaded.iconOnlyMode, true);
   } finally {
     if (prevStorage) {
       (globalThis as { localStorage?: Storage }).localStorage = prevStorage;

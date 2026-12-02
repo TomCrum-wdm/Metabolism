@@ -347,6 +347,9 @@ export default function App() {
   const [uiLayoutMode, setUiLayoutMode] = useState<UiLayoutMode>(
     () => loadStoredPrefs().uiLayoutMode ?? 'workstation',
   );
+  const [iconOnlyMode, setIconOnlyMode] = useState<boolean>(
+    () => loadStoredPrefs().iconOnlyMode ?? false,
+  );
   const [touchEnabled, setTouchEnabled] = useState<boolean>(
     detectInitialTouchEnabled,
   );
@@ -707,6 +710,7 @@ export default function App() {
       workspaceDensity,
       uiLayoutMode,
       locomotionMode: config.locomotionMode,
+      iconOnlyMode,
     });
   }, [
     autoSaveEnabled,
@@ -715,6 +719,7 @@ export default function App() {
     dockOpen,
     workspaceDensity,
     uiLayoutMode,
+    iconOnlyMode,
     config.gravityScale,
     config.sunElevationDeg,
     config.sunAzimuthDeg,
@@ -953,8 +958,18 @@ export default function App() {
     setDockOpen(true);
     setWorkspaceDensity('standard');
     setUiLayoutMode('workstation');
+    setIconOnlyMode(false);
     setShotToast('已恢复全局默认系统设置');
     window.setTimeout(() => setShotToast(null), 2200);
+  }, []);
+
+  const handleToggleIconOnlyMode = useCallback(() => {
+    setIconOnlyMode((prev) => {
+      const next = !prev;
+      setShotToast(next ? '已开启无字仅图标模式 [F8]' : '已关闭无字仅图标模式 [F8]');
+      window.setTimeout(() => setShotToast(null), 1900);
+      return next;
+    });
   }, []);
 
   const handleChangeUiLayoutMode = useCallback((mode: UiLayoutMode) => {
@@ -1517,6 +1532,9 @@ export default function App() {
       } else if (e.code === 'F6') {
         e.preventDefault();
         selectRightTab('companion');
+      } else if (e.code === 'F8') {
+        e.preventDefault();
+        handleToggleIconOnlyMode();
       }
     };
 
@@ -1531,6 +1549,7 @@ export default function App() {
     handleSelectToolById,
     handleStopDirectorPreview,
     handleToggleDebug,
+    handleToggleIconOnlyMode,
     handleUndo,
     handleUpdateConfig,
     mapsOpen,
@@ -1625,10 +1644,12 @@ export default function App() {
           bottomDockOpen={dockOpen}
           workspaceDensity={workspaceDensity}
           uiLayoutMode={uiLayoutMode}
+          iconOnlyMode={iconOnlyMode}
           newTabUrl={newTabUrl}
           onUpdateConfig={handleUpdateConfig}
           onChangeLocomotionMode={handleChangeLocomotionMode}
           onChangeUiLayoutMode={handleChangeUiLayoutMode}
+          onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onToggleAutoSave={setAutoSaveEnabled}
           onToggleTouch={handleToggleTouch}
           onToggleLeftDock={() => setLeftDockOpen((v) => !v)}
@@ -1871,6 +1892,7 @@ export default function App() {
           config={config}
           telemetry={telemetry}
           progress={companionProgress}
+          iconOnlyMode={iconOnlyMode}
           onUpdateProgress={handleUpdateCompanionProgress}
           onExecuteSceneAction={handleExecuteCompanionAction}
           onSelectRoleProfile={handleSelectRoleProfile}
@@ -1949,6 +1971,7 @@ export default function App() {
           kidSafeGuard={companionProgress.kidSafeGuard}
           touchEnabled={touchEnabled}
           uiLayoutMode={uiLayoutMode}
+          iconOnlyMode={iconOnlyMode}
           newTabUrl={newTabUrl}
           onToggleSystem={() => selectRightTab('system')}
           onToggleDirector={() => setDirectorOpen((v) => !v)}
@@ -1956,6 +1979,7 @@ export default function App() {
           onPrepareNewTab={handlePrepareNewTab}
           onUpdateConfig={handleUpdateConfig}
           onChangeUiLayoutMode={handleChangeUiLayoutMode}
+          onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onOpenSeedModal={() => setSeedModalOpen(true)}
           onToggleMaps={() => setMapsOpen((v) => !v)}
           onToggleSurvey={() => selectRightTab('survey')}
@@ -1977,6 +2001,8 @@ export default function App() {
           kidSafeGuard={companionProgress.kidSafeGuard}
           directorPreviewing={directorPreviewing}
           activeSheet={mobileSheet}
+          iconOnlyMode={iconOnlyMode}
+          onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onChangeActiveSheet={setMobileSheet}
           onSelectRightTab={setRightTab}
           onUpdateConfig={handleUpdateConfig}
@@ -1997,6 +2023,7 @@ export default function App() {
             activeTool={activeTool}
             expanded={paletteExpanded && !layoutPlan.collapseLeftDockToCompact}
             studioOpen={studioOpen}
+            iconOnlyMode={iconOnlyMode}
             onToggleExpanded={() => setPaletteExpanded((v) => !v)}
             onToggleStudio={() => selectRightTab('studio')}
             onSelectTool={handleSelectTool}
@@ -2017,6 +2044,7 @@ export default function App() {
               activeTool={activeTool}
               debugOpen={debugOpen}
               directorPreviewing={directorPreviewing}
+              iconOnlyMode={iconOnlyMode}
               onUpdateConfig={handleUpdateConfig}
               onChangeLocomotionMode={handleChangeLocomotionMode}
               onVirtualOrthoChange={(x, y, z) =>
@@ -2088,6 +2116,7 @@ export default function App() {
             config={config}
             surveyBenchmarkCount={benchmarks.length}
             overlayMode={layoutPlan.overlayInspector}
+            iconOnlyMode={iconOnlyMode}
             legendNode={legendElement}
           >
             {renderActiveInspectorContent()}
@@ -2102,6 +2131,7 @@ export default function App() {
           activeTool={activeTool}
           studioOpen={studioOpen}
           dockOpen={dockOpen}
+          iconOnlyMode={iconOnlyMode}
           onToggleDock={() => setDockOpen((v) => !v)}
           onToggleStudio={() => selectRightTab('studio')}
           onToggleSystem={() => selectRightTab('system')}
@@ -2118,6 +2148,7 @@ export default function App() {
             activeTool={activeTool}
             rightTab={rightTab}
             activeSheet={mobileSheet}
+            iconOnlyMode={iconOnlyMode}
             onChangeActiveSheet={setMobileSheet}
             onSelectRightTab={setRightTab}
             onUpdateConfig={handleUpdateConfig}
@@ -2131,6 +2162,7 @@ export default function App() {
             rightTab={rightTab}
             touchEnabled={touchEnabled}
             uiLayoutMode={uiLayoutMode}
+            iconOnlyMode={iconOnlyMode}
             studioOpen={studioOpen}
             mapsOpen={mapsOpen}
             directorOpen={directorOpen}
@@ -2147,6 +2179,7 @@ export default function App() {
               engineRef.current?.setVirtualOrtho(x, y, z)
             }
             onChangeUiLayoutMode={handleChangeUiLayoutMode}
+            onToggleIconOnlyMode={handleToggleIconOnlyMode}
             onToggleDirector={() => setDirectorOpen((v) => !v)}
             onQuickScreenshot={() => void handleQuickScreenshot()}
             onPrepareNewTab={handlePrepareNewTab}
@@ -2178,6 +2211,8 @@ export default function App() {
           rightTab={rightTab}
           touchEnabled={touchEnabled}
           isMobileMode={isMobileUi}
+          iconOnlyMode={iconOnlyMode}
+          onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onSelectRightTab={selectRightTab}
           onCloseRightTab={() => setRightTab(null)}
           onSelectTool={handleSelectTool}
@@ -2226,6 +2261,8 @@ export default function App() {
           gravityScale={config.gravityScale}
           playerScale={config.playerScale}
           qualityTier={config.renderQuality.preset}
+          iconOnlyMode={iconOnlyMode}
+          onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onGenerateAndEnter={(cfg, openComp) => void handleGenerateWithSeed(cfg, openComp)}
           onLoadSaveSlot={(id) => void handleLoadSlot(id)}
           onDeleteSaveSlot={(id) => void handleDeleteSlot(id)}

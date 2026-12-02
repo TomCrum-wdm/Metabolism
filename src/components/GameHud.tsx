@@ -12,14 +12,19 @@ import {
   Cloud,
   Compass,
   Crosshair,
+  Droplets,
   ExternalLink,
+  Eye,
+  EyeOff,
   FlaskConical,
   Footprints,
   Globe2,
+  Grid,
   Hand,
   LayoutGrid,
   Magnet,
   Map as MapIcon,
+  Maximize2,
   Navigation,
   Pause,
   Play,
@@ -28,6 +33,7 @@ import {
   Sliders,
   SlidersHorizontal,
   Square,
+  Sun,
   Terminal,
   Thermometer,
   Undo2,
@@ -35,6 +41,7 @@ import {
   VolumeX,
   Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import { COORD_SYSTEM_SPECS, CoordSystemId } from '../engine/coordinates';
 import {
@@ -146,6 +153,7 @@ export interface TopCommandBarProps {
   kidSafeGuard: boolean;
   touchEnabled: boolean;
   uiLayoutMode: UiLayoutMode;
+  iconOnlyMode?: boolean;
   newTabUrl: string;
   onToggleSystem: () => void;
   onToggleDirector: () => void;
@@ -153,6 +161,7 @@ export interface TopCommandBarProps {
   onPrepareNewTab: () => void;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onChangeUiLayoutMode: (mode: UiLayoutMode) => void;
+  onToggleIconOnlyMode?: () => void;
   onOpenSeedModal: () => void;
   onToggleMaps: () => void;
   onToggleSurvey: () => void;
@@ -181,6 +190,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   kidSafeGuard,
   touchEnabled,
   uiLayoutMode,
+  iconOnlyMode = false,
   newTabUrl,
   onToggleSystem,
   onToggleDirector,
@@ -188,6 +198,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onPrepareNewTab,
   onUpdateConfig,
   onChangeUiLayoutMode,
+  onToggleIconOnlyMode,
   onOpenSeedModal,
   onToggleMaps,
   onToggleSurvey,
@@ -218,9 +229,18 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
       {/* Left: Brand & Compact Tabular Engineering Telemetry */}
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono-tabular">
         <div className="flex items-center gap-2 pr-2 border-r border-slate-800">
-          <span className="font-display font-semibold text-xs text-white tracking-tight whitespace-nowrap shrink-0">
-            TerraSphere Workstation
-          </span>
+          {iconOnlyMode ? (
+            <span
+              className="w-6 h-6 rounded-xs border border-slate-800 bg-[#0d1322] flex items-center justify-center text-sky-400 shrink-0"
+              title="TerraSphere Workstation"
+            >
+              <Globe2 className="w-3.5 h-3.5" />
+            </span>
+          ) : (
+            <span className="font-display font-semibold text-xs text-white tracking-tight whitespace-nowrap shrink-0">
+              TerraSphere Workstation
+            </span>
+          )}
           <button
             type="button"
             tabIndex={-1}
@@ -389,26 +409,56 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
 
       {/* Right: Docked Engineering Command Strip */}
       <div className="flex flex-wrap items-center gap-1">
-        <OfflineIndicator />
-        <AppUpdateControl compact launchUrl={newTabUrl} />
-        <PWAInstallButton compact launchUrl={newTabUrl} />
+        <OfflineIndicator iconOnly={iconOnlyMode} />
+        <AppUpdateControl compact iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
+        <PWAInstallButton compact iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
+
+        {onToggleIconOnlyMode && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="icon-only-toggle-btn"
+            aria-pressed={iconOnlyMode}
+            title={iconOnlyMode ? '关闭无字仅图标模式 · 恢复文字标签 [F8]' : '开启无字仅图标模式 · 极限节省空间 [F8]'}
+            aria-label="切换无字仅图标模式"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleIconOnlyMode();
+            }}
+            className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode
+                ? 'w-7 px-0 border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                : 'px-2 border-slate-700/80 bg-[#0d1322] text-slate-300 hover:border-cyan-400/80 hover:text-white'
+            }`}
+          >
+            {iconOnlyMode ? (
+              <Eye className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            )}
+            {!iconOnlyMode && <span>无字模式 [F8]</span>}
+          </button>
+        )}
 
         <div className="relative flex items-center">
           <button
             type="button"
             tabIndex={-1}
             data-testid="camera-mode-btn"
-            title="切换摄像机模式 (Tab)"
+            title={`切换摄像机模式：${CAMERA_LABEL[config.cameraMode]} (Tab)`}
+            aria-label={`摄像机模式：${CAMERA_LABEL[config.cameraMode]}`}
             onClick={(e) => {
               e.currentTarget.blur();
               onUpdateConfig({
                 cameraMode: NEXT_CAMERA_MODE[config.cameraMode],
               });
             }}
-            className="h-7 px-2 rounded-l-xs border border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
+            className={`h-7 rounded-l-xs border border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            }`}
           >
             <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            <span>{CAMERA_LABEL[config.cameraMode]} [Tab]</span>
+            {!iconOnlyMode && <span>{CAMERA_LABEL[config.cameraMode]} [Tab]</span>}
           </button>
           <button
             type="button"
@@ -472,18 +522,23 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="hud-ui-layout-toggle-btn"
           title="切换界面主题：工程工作台 ↔ Spore 探索HUD (F4)"
+          aria-label={uiLayoutMode === 'spore' ? '工作台视图' : 'Spore 视图'}
           onClick={(e) => {
             e.currentTarget.blur();
             onChangeUiLayoutMode(uiLayoutMode === 'spore' ? 'workstation' : 'spore');
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             uiLayoutMode === 'spore'
               ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
               : 'border-slate-700/80 bg-[#0d1322] text-cyan-200 hover:border-cyan-400/80'
           }`}
         >
           <LayoutGrid className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          <span>{uiLayoutMode === 'spore' ? '工作台 [F4]' : 'Spore 视图 [F4]'}</span>
+          {!iconOnlyMode && (
+            <span>{uiLayoutMode === 'spore' ? '工作台 [F4]' : 'Spore 视图 [F4]'}</span>
+          )}
         </button>
 
         <div className="flex items-center">
@@ -492,6 +547,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             tabIndex={-1}
             data-testid="undo-btn"
             disabled={!telemetry.canUndo}
+            aria-label="撤销"
             title={
               telemetry.canUndo
                 ? `撤销：${telemetry.undoLabel ?? '地形雕刻'} (Ctrl+Z · 环形历史 ${telemetry.undoCount}/${telemetry.historyCapacity})`
@@ -501,14 +557,16 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onUndo();
             }}
-            className={`h-7 px-2 rounded-l-xs border text-[11px] font-medium transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 ${
+            className={`h-7 rounded-l-xs border text-[11px] font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'px-1.5 min-w-7' : 'px-2'
+            } ${
               telemetry.canUndo
                 ? 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-sky-400/80 hover:text-white cursor-pointer'
                 : 'border-slate-800/80 bg-[#090d18] text-slate-600 cursor-not-allowed'
             }`}
           >
             <Undo2 className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">撤销</span>
+            {!iconOnlyMode && <span className="hidden sm:inline">撤销</span>}
             {telemetry.undoCount > 0 && (
               <span className="font-mono-tabular text-[10px] text-sky-300">
                 {telemetry.undoCount}
@@ -520,6 +578,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             tabIndex={-1}
             data-testid="redo-btn"
             disabled={!telemetry.canRedo}
+            aria-label="重做"
             title={
               telemetry.canRedo
                 ? `重做：${telemetry.redoLabel ?? '地形雕刻'} (Ctrl+Y / Ctrl+Shift+Z · 剩余 ${telemetry.redoCount})`
@@ -529,14 +588,16 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onRedo();
             }}
-            className={`h-7 px-2 rounded-r-xs border border-l-0 text-[11px] font-medium transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 ${
+            className={`h-7 rounded-r-xs border border-l-0 text-[11px] font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'px-1.5 min-w-7' : 'px-2'
+            } ${
               telemetry.canRedo
                 ? 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-emerald-400/80 hover:text-white cursor-pointer'
                 : 'border-slate-800/80 bg-[#090d18] text-slate-600 cursor-not-allowed'
             }`}
           >
             <Redo2 className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">重做</span>
+            {!iconOnlyMode && <span className="hidden sm:inline">重做</span>}
             {telemetry.redoCount > 0 && (
               <span className="font-mono-tabular text-[10px] text-emerald-300">
                 {telemetry.redoCount}
@@ -549,12 +610,15 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           type="button"
           tabIndex={-1}
           data-testid="sim-pause-btn"
+          aria-label={config.simPaused ? '恢复物理模拟' : '冻结物理模拟'}
           title="冻结或恢复流体与物理模拟 (K)"
           onClick={(e) => {
             e.currentTarget.blur();
             onUpdateConfig({ simPaused: !config.simPaused });
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             config.simPaused
               ? 'border-amber-400 bg-amber-950/60 text-amber-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
@@ -563,12 +627,12 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           {config.simPaused ? (
             <>
               <Play className="w-3 h-3 shrink-0" />
-              <span>恢复 [K]</span>
+              {!iconOnlyMode && <span>恢复 [K]</span>}
             </>
           ) : (
             <>
               <Pause className="w-3 h-3 shrink-0" />
-              <span>冻结 [K]</span>
+              {!iconOnlyMode && <span>冻结 [K]</span>}
             </>
           )}
         </button>
@@ -578,6 +642,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="voxel-blocky-btn"
           aria-pressed={config.terrainRenderMode === 'blocky'}
+          aria-label="方块化"
           title="切换平滑等值面与方块化体素几何 (V)"
           onClick={(e) => {
             e.currentTarget.blur();
@@ -586,37 +651,44 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
                 config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
             });
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             config.terrainRenderMode === 'blocky'
               ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
           <Box className="w-3.5 h-3.5 shrink-0" />
-          <span>
-            {config.terrainRenderMode === 'blocky' ? '方块 [V]' : '方块化 [V]'}
-          </span>
+          {!iconOnlyMode && (
+            <span>
+              {config.terrainRenderMode === 'blocky' ? '方块 [V]' : '方块化 [V]'}
+            </span>
+          )}
         </button>
 
         <button
           type="button"
           tabIndex={-1}
           data-testid="terrain-overlay-btn"
-          title="切换地形表面着色：岩性材质 / 三维温度 / 径向层析 (T)"
+          aria-label={`表面场着色：${OVERLAY_LABEL[config.terrainOverlay]}`}
+          title={`切换地形表面着色：${OVERLAY_LABEL[config.terrainOverlay]} (T)`}
           onClick={(e) => {
             e.currentTarget.blur();
             onUpdateConfig({
               terrainOverlay: NEXT_OVERLAY[config.terrainOverlay],
             });
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             config.terrainOverlay !== 'material'
               ? 'border-amber-400 bg-amber-950/70 text-amber-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
           <Thermometer className="w-3.5 h-3.5 shrink-0" />
-          <span>{OVERLAY_LABEL[config.terrainOverlay]} [T]</span>
+          {!iconOnlyMode && <span>{OVERLAY_LABEL[config.terrainOverlay]} [T]</span>}
         </button>
 
         <button
@@ -624,19 +696,22 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="system-settings-btn"
           aria-pressed={systemOpen}
+          aria-label="系统设置"
           title="全局系统设置：无限角色比例、光追画质、地平线LOD、操控与工作区"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleSystem();
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             systemOpen
               ? 'border-sky-400 bg-sky-950/75 text-sky-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-sky-400/70'
           }`}
         >
           <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span>系统设置</span>
+          {!iconOnlyMode && <span>系统设置</span>}
         </button>
 
         <button
@@ -644,19 +719,22 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="atmos-panel-btn"
           aria-pressed={atmosPanelOpen}
+          aria-label="大气与云温"
           title="大气层、积云模拟与三维温度场设置 (C)"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleAtmosPanel();
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             atmosPanelOpen
               ? 'border-sky-400 bg-sky-950/70 text-sky-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
           <Cloud className="w-3.5 h-3.5 shrink-0" />
-          <span>大气/云温 [C]</span>
+          {!iconOnlyMode && <span>大气/云温 [C]</span>}
         </button>
 
         <button
@@ -664,19 +742,22 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="metabolism-panel-btn"
           aria-pressed={metabolismOpen}
+          aria-label="耗散代谢"
           title="打开《Metabolism》欧拉耗散通量场、反应超图与 PIC 耦合控制台 (J)"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleMetabolism();
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             metabolismOpen
               ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-emerald-400/70'
           }`}
         >
           <FlaskConical className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span>耗散代谢 [J]</span>
+          {!iconOnlyMode && <span>耗散代谢 [J]</span>}
         </button>
 
         <button
@@ -684,19 +765,24 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="companion-panel-btn"
           aria-pressed={companionOpen}
+          aria-label="陪娃舱"
           title="打开亲子陪娃探索舱：防破坏安全锁、护眼计时、科普绘本、经纬寻宝与趣味变身 (F6)"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleCompanion();
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             companionOpen || kidSafeGuard
               ? 'border-amber-400 bg-amber-950/70 text-amber-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-amber-400/70'
           }`}
         >
           <BookOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          <span>{kidSafeGuard ? '陪娃·安全锁 [F6]' : '陪娃 [F6]'}</span>
+          {!iconOnlyMode && (
+            <span>{kidSafeGuard ? '陪娃·安全锁 [F6]' : '陪娃 [F6]'}</span>
+          )}
         </button>
 
         <button
@@ -704,19 +790,22 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="maps-modal-btn"
           aria-pressed={mapsOpen}
+          aria-label="地图与剖面"
           title="打开多投影行星地图、地质图、等高线、温度图与星球剖面图 (N)"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleMaps();
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             mapsOpen
               ? 'border-cyan-400 bg-cyan-950/70 text-cyan-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
           <MapIcon className="w-3.5 h-3.5 shrink-0" />
-          <span>地图/剖面 [N]</span>
+          {!iconOnlyMode && <span>地图/剖面 [N]</span>}
         </button>
 
         <button
@@ -724,27 +813,38 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="survey-panel-btn"
           aria-pressed={surveyOpen}
+          aria-label="地质测绘"
           title="打开地质测绘与多坐标系工作站 (U)"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleSurvey();
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'px-1.5 min-w-7' : 'px-2'
+          } ${
             surveyOpen
               ? 'border-teal-400 bg-teal-950/70 text-teal-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-teal-400/70'
           }`}
         >
           <Compass className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-          <span>
-            地质测绘 [U]{surveyBenchmarkCount > 0 ? ` (${surveyBenchmarkCount})` : ''}
-          </span>
+          {!iconOnlyMode && (
+            <span>
+              地质测绘 [U]{surveyBenchmarkCount > 0 ? ` (${surveyBenchmarkCount})` : ''}
+            </span>
+          )}
+          {iconOnlyMode && surveyBenchmarkCount > 0 && (
+            <span className="font-mono-tabular text-[10px] text-teal-300">
+              {surveyBenchmarkCount}
+            </span>
+          )}
         </button>
 
         <button
           type="button"
           tabIndex={-1}
           data-testid="gravity-field-btn"
+          aria-label="引力场显示"
           title="显示或隐藏牛顿引力矢量场 (G)"
           onClick={(e) => {
             e.currentTarget.blur();
@@ -752,14 +852,16 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               showGravityVectors: !config.showGravityVectors,
             });
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             config.showGravityVectors
               ? 'border-sky-400 bg-sky-950/60 text-sky-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-300 hover:text-white'
           }`}
         >
           <Magnet className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">引力场</span>
+          {!iconOnlyMode && <span className="hidden xl:inline">引力场</span>}
         </button>
 
         <button
@@ -767,19 +869,22 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="touch-toggle-btn"
           aria-pressed={touchEnabled}
-          title="开启或关闭触屏虚拟摇杆与手势控制"
+          aria-label="触屏控制"
+          title={`触屏虚拟摇杆：${touchEnabled ? '开' : '关'}`}
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleTouch();
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             touchEnabled
               ? 'border-cyan-400 bg-cyan-950/70 text-cyan-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-300 hover:border-slate-500'
           }`}
         >
           <Hand className="w-3.5 h-3.5 shrink-0" />
-          <span>触屏:{touchEnabled ? '开' : '关'}</span>
+          {!iconOnlyMode && <span>触屏:{touchEnabled ? '开' : '关'}</span>}
         </button>
 
         <a
@@ -787,43 +892,52 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           target="_blank"
           rel="noopener noreferrer"
           data-testid="open-new-tab-link"
+          aria-label="新标签页打开"
           onPointerDown={onPrepareNewTab}
           onClick={onPrepareNewTab}
           title="在新标签页中打开当前星球种子与实时地形/水体状态"
-          className="h-7 px-2 rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
+          className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          }`}
         >
           <ExternalLink className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className="hidden lg:inline">新标签页</span>
+          {!iconOnlyMode && <span className="hidden lg:inline">新标签页</span>}
         </a>
 
         <button
           type="button"
           tabIndex={-1}
           data-testid="seed-modal-btn"
+          aria-label="种子与存档"
           title="星球复杂种子与持久化存档 (B)"
           onClick={(e) => {
             e.currentTarget.blur();
             onOpenSeedModal();
           }}
-          className="h-7 px-2 rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-emerald-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
+          className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-emerald-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          }`}
         >
           <Sliders className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span>种子/存档 [B]</span>
+          {!iconOnlyMode && <span>种子/存档 [B]</span>}
         </button>
 
         <button
           type="button"
           tabIndex={-1}
           data-testid="quick-screenshot-btn"
+          aria-label="快捷截屏"
           title="立即抓取纯净高画质截屏 (F10)"
           onClick={(e) => {
             e.currentTarget.blur();
             onQuickScreenshot();
           }}
-          className="h-7 px-2 rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
+          className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          }`}
         >
           <Aperture className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className="hidden xl:inline">截屏 [F10]</span>
+          {!iconOnlyMode && <span className="hidden xl:inline">截屏 [F10]</span>}
         </button>
 
         <button
@@ -831,38 +945,44 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           tabIndex={-1}
           data-testid="director-studio-btn"
           aria-pressed={directorOpen}
+          aria-label="导演录制"
           title="高级导演系统：高分截屏、6K/165帧离线录像与动作运镜 (F9)"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleDirector();
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             directorOpen
               ? 'border-rose-400 bg-rose-950/70 text-rose-100'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-rose-400/70'
           }`}
         >
           <Clapperboard className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-          <span>导演录制 [F9]</span>
+          {!iconOnlyMode && <span>导演录制 [F9]</span>}
         </button>
 
         <button
           type="button"
           tabIndex={-1}
           data-testid="debug-menu-btn"
+          aria-label="性能与体素诊断"
           title="性能监测、GPU耗时与体素检查器 (F3)"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleDebug();
           }}
-          className={`h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+          } ${
             debugOpen
               ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
           <Terminal className="w-3.5 h-3.5 shrink-0" />
-          <span>性能/体素 [F3]</span>
+          {!iconOnlyMode && <span>性能/体素 [F3]</span>}
         </button>
 
         <button
@@ -908,6 +1028,7 @@ export interface ViewportContextStripProps {
   activeTool: PlanetToolDef;
   debugOpen: boolean;
   directorPreviewing: boolean;
+  iconOnlyMode?: boolean;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
   onVirtualOrthoChange: (x: number, y: number, z: number) => void;
@@ -923,6 +1044,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
   activeTool,
   debugOpen,
   directorPreviewing,
+  iconOnlyMode = false,
   onUpdateConfig,
   onChangeLocomotionMode,
   onVirtualOrthoChange,
@@ -1007,18 +1129,22 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
               type="button"
               tabIndex={-1}
               data-testid="hud-coord-grid-btn"
+              aria-label="三维经纬网"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onUpdateConfig({ showCoordGrid: !config.showCoordGrid });
               }}
-              className={`ml-1 px-1.5 py-0.5 rounded-xs border text-[10px] cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              className={`ml-1 h-5 rounded-xs border text-[10px] cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+                iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+              } ${
                 config.showCoordGrid
                   ? 'border-cyan-400 bg-cyan-950/70 text-cyan-200'
                   : 'border-slate-700/80 bg-slate-900/80 text-slate-400 hover:text-white'
               }`}
               title="显示/隐藏星球三维经纬坐标网格与极轴"
             >
-              三维经纬网
+              <Grid className="w-2.5 h-2.5 shrink-0" />
+              {!iconOnlyMode && <span>三维经纬网</span>}
             </button>
 
             {/* Locomotion Mode Selector (Walk+Jetpack / Vector Flight / XYZ Ortho) */}
@@ -1035,12 +1161,15 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                     tabIndex={-1}
                     data-testid={`hud-loco-${m.id}`}
                     aria-pressed={active}
+                    aria-label={m.label}
                     title={`${m.label} [${m.keyHint}] · ${m.controlsHint}`}
                     onClick={(e) => {
                       e.currentTarget.blur();
                       onChangeLocomotionMode(m.id);
                     }}
-                    className={`h-5 px-1.5 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    className={`h-5 rounded-xs border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                    } ${
                       active
                         ? 'border-cyan-400 bg-cyan-950/80 text-white'
                         : 'border-slate-800 bg-slate-900/75 text-slate-400 hover:text-slate-200'
@@ -1053,7 +1182,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                     ) : (
                       <Axis3d className="w-2.5 h-2.5 shrink-0" />
                     )}
-                    <span>{m.shortLabel}</span>
+                    {!iconOnlyMode && <span>{m.shortLabel}</span>}
                   </button>
                 );
               })}
@@ -1341,6 +1470,7 @@ export interface BottomParameterBenchProps {
   activeTool: PlanetToolDef;
   studioOpen: boolean;
   dockOpen: boolean;
+  iconOnlyMode?: boolean;
   onToggleDock: () => void;
   onToggleStudio: () => void;
   onToggleSystem: () => void;
@@ -1355,6 +1485,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
   activeTool,
   studioOpen,
   dockOpen,
+  iconOnlyMode = false,
   onToggleDock,
   onToggleStudio,
   onToggleSystem,
@@ -1370,14 +1501,20 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
       {/* Compact Slim Bench Toggle Bar */}
       <div className="h-6 px-2.5 border-b border-slate-800/80 bg-[#0b101d] flex items-center justify-between gap-2 text-[10px] font-mono-tabular">
         <div className="flex items-center gap-2 min-w-0 truncate text-slate-400">
-          <span className="text-slate-200 font-medium truncate">{activeTool.name}</span>
-          <span aria-hidden="true">·</span>
+          {!iconOnlyMode && (
+            <>
+              <span className="text-slate-200 font-medium truncate">{activeTool.name}</span>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
           <span className="truncate">
-            半径 {(config.brushRadius * activeTool.attributes.radiusMult).toPrecision(3)}m
+            {iconOnlyMode ? 'R ' : '半径 '}
+            {(config.brushRadius * activeTool.attributes.radiusMult).toPrecision(3)}m
           </span>
           <span aria-hidden="true">·</span>
           <span className="text-cyan-300 whitespace-nowrap">
-            角色 {formatPlayerScaleLabel(config.playerScale)}×
+            {iconOnlyMode ? '' : '角色 '}
+            {formatPlayerScaleLabel(config.playerScale)}×
           </span>
         </div>
 
@@ -1385,22 +1522,26 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
           type="button"
           tabIndex={-1}
           aria-expanded={dockOpen}
+          aria-label={dockOpen ? '收起参数台' : '展开参数台'}
+          title={dockOpen ? '收起底部参数台' : '展开底部参数台'}
           data-testid="toggle-dock-btn"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleDock();
           }}
-          className="h-5 px-2 rounded-xs border border-slate-700/80 bg-[#080c15] text-[10px] text-slate-300 hover:text-white hover:border-slate-500 transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
+          className={`h-5 rounded-xs border border-slate-700/80 bg-[#080c15] text-[10px] text-slate-300 hover:text-white hover:border-slate-500 transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+            iconOnlyMode ? 'w-6 px-0' : 'px-2'
+          }`}
         >
           {dockOpen ? (
             <>
               <ChevronDown className="w-3 h-3" />
-              <span>收起参数台</span>
+              {!iconOnlyMode && <span>收起参数台</span>}
             </>
           ) : (
             <>
               <ChevronUp className="w-3 h-3" />
-              <span>展开参数台</span>
+              {!iconOnlyMode && <span>展开参数台</span>}
             </>
           )}
         </button>
@@ -1417,42 +1558,51 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
               <span
                 className="w-4 h-4 flex items-center justify-center shrink-0"
                 style={{ color: activeTool.attributes.colorHex }}
+                title={activeTool.name}
               >
                 <ToolIcon iconName={activeTool.iconName} className="w-3.5 h-3.5" />
               </span>
-              <span className="font-display font-semibold text-white whitespace-nowrap">
-                {activeTool.name}
-              </span>
-              {activeTool.keyHint && (
+              {!iconOnlyMode && (
+                <span className="font-display font-semibold text-white whitespace-nowrap">
+                  {activeTool.name}
+                </span>
+              )}
+              {!iconOnlyMode && activeTool.keyHint && (
                 <span className="font-mono-tabular text-[10px] text-slate-400 whitespace-nowrap">
                   [{activeTool.keyHint}]
                 </span>
               )}
-              <span className="hidden md:inline font-mono-tabular text-[10px] text-slate-400 whitespace-nowrap">
-                {activeTool.attributes.radiusMult.toFixed(1)}×半径 · {activeTool.attributes.strengthMult.toFixed(1)}×强度
-                {activeTool.attributes.thermalDeltaC !== 0 &&
-                  ` · ${activeTool.attributes.thermalDeltaC > 0 ? '+' : ''}${activeTool.attributes.thermalDeltaC}°C`}
-              </span>
+              {!iconOnlyMode && (
+                <span className="hidden md:inline font-mono-tabular text-[10px] text-slate-400 whitespace-nowrap">
+                  {activeTool.attributes.radiusMult.toFixed(1)}×半径 · {activeTool.attributes.strengthMult.toFixed(1)}×强度
+                  {activeTool.attributes.thermalDeltaC !== 0 &&
+                    ` · ${activeTool.attributes.thermalDeltaC > 0 ? '+' : ''}${activeTool.attributes.thermalDeltaC}°C`}
+                </span>
+              )}
               <button
                 type="button"
                 tabIndex={-1}
                 data-testid="hud-tool-attrs-btn"
+                aria-label="工具属性与自定义"
+                title="工具属性调校与自定义工具工坊"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onToggleStudio();
                 }}
-                className={`h-5 px-1.5 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                className={`h-5 rounded-xs border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                } ${
                   studioOpen
                     ? 'border-sky-400 bg-sky-950/70 text-sky-200'
                     : 'border-slate-700 bg-[#0d1322] text-slate-300 hover:border-sky-400/70 hover:text-white'
                 }`}
               >
                 <SlidersHorizontal className="w-2.5 h-2.5" />
-                <span>属性/自定义</span>
+                {!iconOnlyMode && <span>属性/自定义</span>}
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="grid grid-cols-7 gap-1">
               {EDITOR_MATERIALS.map((mat) => {
                 const active = config.material === mat.id;
                 return (
@@ -1461,11 +1611,14 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                     type="button"
                     tabIndex={-1}
                     aria-label={`材质 ${mat.label}`}
+                    title={mat.label}
                     onClick={(e) => {
                       e.currentTarget.blur();
                       onUpdateConfig({ material: mat.id });
                     }}
-                    className={`h-6 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                    className={`h-6 rounded-xs border text-[11px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      iconOnlyMode ? 'w-6 px-0' : 'px-2'
+                    } ${
                       active
                         ? 'border-emerald-400 text-white bg-slate-800'
                         : 'border-slate-800 text-slate-400 hover:text-slate-200 bg-[#0d1322]'
@@ -1475,7 +1628,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                       className="w-2.5 h-2.5 rounded-xs shrink-0"
                       style={{ backgroundColor: mat.swatch }}
                     />
-                    <span>{mat.label}</span>
+                    {!iconOnlyMode && <span>{mat.label}</span>}
                   </button>
                 );
               })}
@@ -1485,8 +1638,15 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
           {/* Row 2: Unrestricted Numeric CAD Parameters + Ultra-Wide Scale Chips + World Actions */}
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pt-1.5 border-t border-slate-800/90 text-[11px] text-slate-300">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <label className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-slate-400">笔刷半径</span>
+              <label
+                className="flex items-center gap-1.5 whitespace-nowrap"
+                title="笔刷半径 (m)"
+              >
+                {iconOnlyMode ? (
+                  <Maximize2 className="w-3 h-3 text-slate-400 shrink-0" />
+                ) : (
+                  <span className="text-slate-400">笔刷半径</span>
+                )}
                 <NumericCadInput
                   value={config.brushRadius}
                   minValid={1e-9}
@@ -1511,8 +1671,15 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                 />
               </label>
 
-              <label className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-slate-400">笔刷强度</span>
+              <label
+                className="flex items-center gap-1.5 whitespace-nowrap"
+                title="笔刷强度"
+              >
+                {iconOnlyMode ? (
+                  <Zap className="w-3 h-3 text-slate-400 shrink-0" />
+                ) : (
+                  <span className="text-slate-400">笔刷强度</span>
+                )}
                 <NumericCadInput
                   value={config.brushStrength}
                   minValid={0.01}
@@ -1533,8 +1700,15 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                 />
               </label>
 
-              <label className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-slate-400">引力系数</span>
+              <label
+                className="flex items-center gap-1.5 whitespace-nowrap"
+                title="引力系数 (g)"
+              >
+                {iconOnlyMode ? (
+                  <Magnet className="w-3 h-3 text-slate-400 shrink-0" />
+                ) : (
+                  <span className="text-slate-400">引力系数</span>
+                )}
                 <NumericCadInput
                   value={config.gravityScale}
                   unit="g"
@@ -1555,8 +1729,15 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                 />
               </label>
 
-              <label className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-slate-400">太阳高度</span>
+              <label
+                className="flex items-center gap-1.5 whitespace-nowrap"
+                title="太阳高度角 (°)"
+              >
+                {iconOnlyMode ? (
+                  <Sun className="w-3 h-3 text-slate-400 shrink-0" />
+                ) : (
+                  <span className="text-slate-400">太阳高度</span>
+                )}
                 <NumericCadInput
                   value={config.sunElevationDeg}
                   unit="°"
@@ -1580,8 +1761,15 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                 />
               </label>
 
-              <div className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-slate-400">角色大小</span>
+              <div
+                className="flex items-center gap-1.5 whitespace-nowrap"
+                title="角色尺度倍率 (×)"
+              >
+                {iconOnlyMode ? (
+                  <Footprints className="w-3 h-3 text-slate-400 shrink-0" />
+                ) : (
+                  <span className="text-slate-400">角色大小</span>
+                )}
                 <NumericCadInput
                   value={config.playerScale}
                   minValid={MIN_PLAYER_SCALE}
@@ -1596,7 +1784,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   className="w-24"
                   onChangeValue={(v) => onUpdateConfig({ playerScale: v })}
                 />
-                <div className="hidden xl:flex items-center gap-0.5 pl-0.5">
+                <div className="hidden xl:grid grid-cols-6 gap-0.5 pl-0.5">
                   {QUICK_SCALE_CHIPS.map((chip) => {
                     const isActive =
                       Math.abs(
@@ -1630,35 +1818,50 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
               <button
                 type="button"
                 tabIndex={-1}
+                title="全局系统设置"
+                aria-label="全局设置"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onToggleSystem();
                 }}
-                className="h-7 px-2.5 rounded-xs border border-slate-700 hover:border-sky-400/80 bg-[#0d1322] text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className={`h-7 rounded-xs border border-slate-700 hover:border-sky-400/80 bg-[#0d1322] text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 transition-colors ${
+                  iconOnlyMode ? 'w-7 px-0' : 'px-2.5'
+                }`}
               >
-                全局设置
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                {!iconOnlyMode && <span>全局设置</span>}
               </button>
               <button
                 type="button"
                 tabIndex={-1}
+                title="排空全部水体粒子"
+                aria-label="排空水体"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onClearWater();
                 }}
-                className="h-7 px-2.5 rounded-xs border border-slate-700 hover:border-cyan-400/80 bg-[#0d1322] text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className={`h-7 rounded-xs border border-slate-700 hover:border-cyan-400/80 bg-[#0d1322] text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 transition-colors ${
+                  iconOnlyMode ? 'w-7 px-0' : 'px-2.5'
+                }`}
               >
-                排空水体
+                <Droplets className="w-3.5 h-3.5 shrink-0" />
+                {!iconOnlyMode && <span>排空水体</span>}
               </button>
               <button
                 type="button"
                 tabIndex={-1}
+                title="随机重置当前星球"
+                aria-label="随机重置"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onResetPlanet();
                 }}
-                className="h-7 px-2.5 rounded-xs border border-slate-700 hover:border-amber-400/80 bg-[#0d1322] text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className={`h-7 rounded-xs border border-slate-700 hover:border-amber-400/80 bg-[#0d1322] text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 transition-colors ${
+                  iconOnlyMode ? 'w-7 px-0' : 'px-2.5'
+                }`}
               >
-                随机重置
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                {!iconOnlyMode && <span>随机重置</span>}
               </button>
             </div>
           </div>

@@ -5,6 +5,8 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  Eye,
+  EyeOff,
   Grid,
   LayoutGrid,
   Move,
@@ -12,8 +14,10 @@ import {
   PanelRightOpen,
   Plus,
   RotateCcw,
+  Save,
   Shuffle,
   SlidersHorizontal,
+  Star,
   Trash2,
 } from 'lucide-react';
 import { PlayerLocomotionMode, UiLayoutMode } from '../engine/locomotion';
@@ -67,6 +71,7 @@ interface TitleOverlayProps {
   gravityScale?: number;
   playerScale?: number;
   qualityTier?: RenderQualityPreset;
+  iconOnlyMode?: boolean;
   onGenerateAndEnter: (seedConfig: PlanetSeedConfig, openCompanion?: boolean) => void;
   onLoadSaveSlot: (slotId: string) => void;
   onDeleteSaveSlot: (slotId: string) => void;
@@ -75,6 +80,7 @@ interface TitleOverlayProps {
   onChangeGravityScale?: (g: number) => void;
   onChangePlayerScale?: (scale: number) => void;
   onChangeQualityTier?: (tier: RenderQualityPreset) => void;
+  onToggleIconOnlyMode?: () => void;
 }
 
 type TileTab = 'all' | 'pinned' | 'widgets' | 'saves';
@@ -91,6 +97,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   gravityScale: propGravityScale,
   playerScale: propPlayerScale,
   qualityTier: propQualityTier,
+  iconOnlyMode: propIconOnlyMode,
   onGenerateAndEnter,
   onLoadSaveSlot,
   onDeleteSaveSlot,
@@ -99,6 +106,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onChangeGravityScale,
   onChangePlayerScale,
   onChangeQualityTier,
+  onToggleIconOnlyMode,
 }) => {
   const [tiles, setTiles] = useState<PlanetTileItem[]>(() => {
     const loaded = loadSeedTiles();
@@ -144,6 +152,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   const gravityScale = propGravityScale ?? localPrefs.gravityScale ?? 1.0;
   const playerScale = propPlayerScale ?? localPrefs.playerScale ?? 1.0;
   const qualityTier: RenderQualityPreset = propQualityTier ?? 'high';
+  const iconOnlyMode = propIconOnlyMode ?? localPrefs.iconOnlyMode ?? false;
+
+  const handleToggleIconOnly = () => {
+    setLocalPrefs((p) => {
+      const next = { ...p, iconOnlyMode: !(p.iconOnlyMode ?? false) };
+      saveStoredPrefs(next);
+      return next;
+    });
+    onToggleIconOnlyMode?.();
+  };
 
   const handleUiLayoutChange = (mode: UiLayoutMode) => {
     setLocalPrefs((p) => {
@@ -599,126 +617,170 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </div>
         </div>
 
-        {/* Center: Tabs & Tile Desktop Arrangement Tools */}
+        {/* Center: Tabs & Tile Desktop Arrangement Tools (Compact Grid Groups) */}
         <div className="flex items-center gap-1.5 flex-wrap">
-          {(
-            [
-              { id: 'all', label: `全部 (${tiles.length})` },
-              {
-                id: 'pinned',
-                label: `收藏 (${tiles.filter((t) => t.pinned).length})`,
-              },
-              {
-                id: 'widgets',
-                label: `功能 (${tiles.filter((t) => (t.kind ?? 'planet') !== 'planet').length})`,
-              },
-              { id: 'saves', label: `存档 (${saves.length})` },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              data-testid={`tile-tab-${tab.id}`}
-              onClick={() => setActiveTab(tab.id)}
-              className={`h-7 px-2 rounded-xs border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                activeTab === tab.id
-                  ? 'border-sky-400 bg-sky-950/70 text-sky-200'
-                  : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-
-          <button
-            type="button"
-            data-testid="add-seed-tile-top-btn"
-            onClick={handleAddTile}
-            className="h-7 px-2 rounded-xs border border-emerald-500/60 bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-200 text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>新建星球</span>
-          </button>
-
-          {/* Add Feature Live Tile Popover */}
-          <div className="relative">
-            <button
-              type="button"
-              data-testid="add-feature-tile-btn"
-              onClick={() => setWidgetMenuOpen((v) => !v)}
-              className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                widgetMenuOpen
-                  ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100'
-                  : 'border-cyan-500/50 bg-[#0d1322] hover:border-cyan-400 text-cyan-200'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-              <span>加功能贴</span>
-            </button>
-
-            {widgetMenuOpen && (
-              <div
-                data-testid="feature-tile-menu"
-                className="absolute left-0 top-8 z-40 w-64 rounded-xs border border-slate-700 bg-[#090d18]/98 shadow-2xl p-1.5 space-y-1"
+          <div className="grid grid-cols-4 gap-1">
+            {(
+              [
+                {
+                  id: 'all',
+                  label: `全部 (${tiles.length})`,
+                  count: tiles.length,
+                  icon: <Grid className="w-3 h-3 shrink-0" />,
+                },
+                {
+                  id: 'pinned',
+                  label: `收藏 (${tiles.filter((t) => t.pinned).length})`,
+                  count: tiles.filter((t) => t.pinned).length,
+                  icon: <Star className="w-3 h-3 shrink-0" />,
+                },
+                {
+                  id: 'widgets',
+                  label: `功能 (${tiles.filter((t) => (t.kind ?? 'planet') !== 'planet').length})`,
+                  count: tiles.filter((t) => (t.kind ?? 'planet') !== 'planet').length,
+                  icon: <LayoutGrid className="w-3 h-3 shrink-0" />,
+                },
+                {
+                  id: 'saves',
+                  label: `存档 (${saves.length})`,
+                  count: saves.length,
+                  icon: <Save className="w-3 h-3 shrink-0" />,
+                },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                data-testid={`tile-tab-${tab.id}`}
+                title={tab.label}
+                aria-label={tab.label}
+                onClick={() => setActiveTab(tab.id)}
+                className={`h-7 px-2 rounded-xs border text-[11px] font-medium whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  activeTab === tab.id
+                    ? 'border-sky-400 bg-sky-950/70 text-sky-200'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
+                }`}
               >
-                <div className="px-1.5 py-1 text-[10px] font-mono-tabular text-slate-400 border-b border-slate-800 flex items-center justify-between">
-                  <span>选择功能磁贴添加到桌面</span>
-                  <button
-                    type="button"
-                    onClick={() => setWidgetMenuOpen(false)}
-                    className="text-slate-500 hover:text-white cursor-pointer"
-                  >
-                    关闭
-                  </button>
-                </div>
-                <div className="max-h-72 overflow-y-auto space-y-1 pr-0.5">
-                  {FEATURE_TILE_TEMPLATES.map((tpl) => (
-                    <button
-                      key={tpl.kind}
-                      type="button"
-                      data-testid={`add-widget-${tpl.kind}`}
-                      onClick={() => handleAddFeatureTile(tpl.kind)}
-                      className="w-full text-left px-2 py-1.5 rounded-xs border border-slate-800/90 hover:border-cyan-400/70 bg-[#0d1322] hover:bg-[#11192e] transition-colors cursor-pointer"
-                      style={{ borderLeftWidth: '2px', borderLeftColor: tpl.accent }}
-                    >
-                      <div className="flex items-center justify-between text-[11px] font-semibold text-white">
-                        <span>{tpl.title}</span>
-                        <span className="font-mono-tabular text-[9.5px] text-cyan-300">
-                          {tpl.colSpan}×{tpl.rowSpan}
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-slate-400 truncate">
-                        {tpl.notes}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+                {iconOnlyMode ? (
+                  <>
+                    {tab.icon}
+                    <span className="font-mono-tabular text-[10px]">{tab.count}</span>
+                  </>
+                ) : (
+                  <span>{tab.label}</span>
+                )}
+              </button>
+            ))}
           </div>
 
-          <button
-            type="button"
-            data-testid="toggle-edit-layout-btn"
-            onClick={() => setIsEditingLayout((v) => !v)}
-            title="常驻显示所有磁贴尺寸切换按钮与右下角拖拽缩放手柄"
-            className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              isEditingLayout
-                ? 'border-amber-400 bg-amber-950/60 text-amber-200'
-                : 'border-slate-800 bg-[#0d1322] text-slate-300 hover:border-slate-600'
-            }`}
-          >
-            <Move className="w-3 h-3 shrink-0" />
-            <span>{isEditingLayout ? '完成排布' : '整理桌面'}</span>
-          </button>
+          <div className="grid grid-cols-4 gap-1">
+            <button
+              type="button"
+              data-testid="add-seed-tile-top-btn"
+              title="新建星球磁贴"
+              aria-label="新建星球磁贴"
+              onClick={handleAddTile}
+              className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border border-emerald-500/60 bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-200 text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors`}
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              {!iconOnlyMode && <span>新建星球</span>}
+            </button>
 
-          {/* Bounded Tile Unit Width Slider (prevents full-width bloated cards in landscape) */}
+            {/* Add Feature Live Tile Popover */}
+            <div className="relative">
+              <button
+                type="button"
+                data-testid="add-feature-tile-btn"
+                title="添加功能磁贴"
+                aria-label="添加功能磁贴"
+                onClick={() => setWidgetMenuOpen((v) => !v)}
+                className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  widgetMenuOpen
+                    ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100'
+                    : 'border-cyan-500/50 bg-[#0d1322] hover:border-cyan-400 text-cyan-200'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                {!iconOnlyMode && <span>加功能贴</span>}
+              </button>
+
+              {widgetMenuOpen && (
+                <div
+                  data-testid="feature-tile-menu"
+                  className="absolute left-0 top-8 z-40 w-64 rounded-xs border border-slate-700 bg-[#090d18]/98 shadow-2xl p-1.5 space-y-1"
+                >
+                  <div className="px-1.5 py-1 text-[10px] font-mono-tabular text-slate-400 border-b border-slate-800 flex items-center justify-between">
+                    <span>选择功能磁贴添加到桌面</span>
+                    <button
+                      type="button"
+                      onClick={() => setWidgetMenuOpen(false)}
+                      className="text-slate-500 hover:text-white cursor-pointer"
+                    >
+                      关闭
+                    </button>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto grid grid-cols-2 gap-1 pr-0.5">
+                    {FEATURE_TILE_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.kind}
+                        type="button"
+                        data-testid={`add-widget-${tpl.kind}`}
+                        onClick={() => handleAddFeatureTile(tpl.kind)}
+                        className="w-full text-left px-1.5 py-1.5 rounded-xs border border-slate-800/90 hover:border-cyan-400/70 bg-[#0d1322] hover:bg-[#11192e] transition-colors cursor-pointer"
+                        style={{ borderLeftWidth: '2px', borderLeftColor: tpl.accent }}
+                      >
+                        <div className="flex items-center justify-between text-[10.5px] font-semibold text-white">
+                          <span className="truncate">{tpl.title}</span>
+                          <span className="font-mono-tabular text-[9px] text-cyan-300 shrink-0">
+                            {tpl.colSpan}×{tpl.rowSpan}
+                          </span>
+                        </div>
+                        <div className="text-[9.5px] text-slate-400 truncate">
+                          {tpl.notes}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="toggle-edit-layout-btn"
+              onClick={() => setIsEditingLayout((v) => !v)}
+              title="常驻显示所有磁贴尺寸切换按钮与右下角拖拽缩放手柄"
+              aria-label="整理桌面"
+              className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                isEditingLayout
+                  ? 'border-amber-400 bg-amber-950/60 text-amber-200'
+                  : 'border-slate-800 bg-[#0d1322] text-slate-300 hover:border-slate-600'
+              }`}
+            >
+              <Move className="w-3 h-3 shrink-0" />
+              {!iconOnlyMode && <span>{isEditingLayout ? '完成排布' : '整理桌面'}</span>}
+            </button>
+
+            <button
+              type="button"
+              data-testid="reset-desktop-tiles-btn"
+              onClick={handleResetPresets}
+              title="恢复内置初始磁贴与默认桌面排列"
+              aria-label="重置桌面"
+              className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border border-slate-800 bg-[#0d1322] hover:border-slate-600 text-slate-400 hover:text-slate-200 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors`}
+            >
+              <RotateCcw className="w-3 h-3 shrink-0" />
+              {!iconOnlyMode && <span className="hidden md:inline">重置桌面</span>}
+            </button>
+          </div>
+
+          {/* Bounded Tile Unit Width Slider */}
           <label
             title="全局调节磁贴基准单元宽度（始终保持多列紧凑排布，横屏不撑满）"
             className="hidden sm:flex items-center gap-1.5 h-7 px-2 rounded-xs border border-slate-800 bg-[#0d1322] text-[10.5px] text-slate-300"
           >
             <Grid className="w-3 h-3 text-sky-400 shrink-0" />
-            <span>宽</span>
+            {!iconOnlyMode && <span>宽</span>}
             <input
               type="range"
               aria-label="磁贴基准单元宽度"
@@ -734,53 +796,68 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               {unitPx}
             </span>
           </label>
-
-          <button
-            type="button"
-            data-testid="reset-desktop-tiles-btn"
-            onClick={handleResetPresets}
-            title="恢复内置初始磁贴与默认桌面排列"
-            className="h-7 px-2 rounded-xs border border-slate-800 bg-[#0d1322] hover:border-slate-600 text-slate-400 hover:text-slate-200 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-          >
-            <RotateCcw className="w-3 h-3 shrink-0" />
-            <span className="hidden md:inline">重置桌面</span>
-          </button>
         </div>
 
-        {/* Right: Quick System / Companion / Inspector Drawer Toggle */}
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          <div className="hidden xl:flex items-center gap-1.5">
-            <OfflineIndicator />
-            <AppUpdateControl compact launchUrl={selectedLaunchUrl} />
-            <PWAInstallButton compact launchUrl={selectedLaunchUrl} />
+        {/* Right: Quick System / Companion / Icon-Only / Inspector Drawer Toggle */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="hidden xl:flex items-center gap-1">
+            <OfflineIndicator iconOnly={iconOnlyMode} />
+            <AppUpdateControl compact iconOnly={iconOnlyMode} launchUrl={selectedLaunchUrl} />
+            <PWAInstallButton compact iconOnly={iconOnlyMode} launchUrl={selectedLaunchUrl} />
           </div>
 
           <button
             type="button"
             data-testid="title-enter-companion-btn"
             disabled={isGenerating}
+            title="陪娃模式"
+            aria-label="陪娃模式"
             onClick={() => onGenerateAndEnter(planetConfigForLaunch, true)}
-            className="h-7 px-2 rounded-xs border border-amber-500/70 bg-amber-950/55 hover:bg-amber-900/65 text-[11px] font-medium text-amber-100 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border border-amber-500/70 bg-amber-950/55 hover:bg-amber-900/65 text-[11px] font-medium text-amber-100 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer`}
           >
             <BookOpen className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span>陪娃模式</span>
+            {!iconOnlyMode && <span>陪娃模式</span>}
           </button>
 
           <a
             href={selectedLaunchUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="hidden sm:flex h-7 px-2 rounded-xs border border-slate-700/90 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors items-center gap-1 whitespace-nowrap shrink-0"
+            title="在新标签页打开"
+            aria-label="在新标签页打开"
+            className={`hidden sm:flex h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border border-slate-700/90 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors items-center gap-1 whitespace-nowrap shrink-0`}
           >
             <ExternalLink className="w-3 h-3 text-sky-400 shrink-0" />
-            <span>新标签页</span>
+            {!iconOnlyMode && <span>新标签页</span>}
           </a>
 
           <button
             type="button"
+            data-testid="title-icon-only-btn"
+            onClick={handleToggleIconOnly}
+            title={iconOnlyMode ? '切回图标+文字模式 [F8]' : '无字仅图标模式 [F8]'}
+            aria-label={iconOnlyMode ? '切回图标+文字模式' : '无字仅图标模式'}
+            className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              iconOnlyMode
+                ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                : 'border-slate-700 bg-[#0d1322] text-slate-300 hover:text-white'
+            }`}
+          >
+            {iconOnlyMode ? (
+              <Eye className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            )}
+            {!iconOnlyMode && <span>无字模式</span>}
+          </button>
+
+          <button
+            type="button"
             data-testid="toggle-title-inspector-btn"
+            title={inspectorOpen ? '收起参数台' : '展开参数台'}
+            aria-label={inspectorOpen ? '收起参数台' : '展开参数台'}
             onClick={() => setInspectorOpen((v) => !v)}
-            className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               inspectorOpen
                 ? 'border-sky-400/80 bg-sky-950/60 text-sky-200'
                 : 'border-slate-700 bg-[#0d1322] text-slate-300 hover:text-white'
@@ -791,7 +868,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             ) : (
               <PanelRightOpen className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span>{inspectorOpen ? '收起参数台' : '展开参数台'}</span>
+            {!iconOnlyMode && <span>{inspectorOpen ? '收起参数台' : '展开参数台'}</span>}
           </button>
         </div>
       </header>
@@ -946,6 +1023,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       gravityScale={gravityScale}
                       playerScale={playerScale}
                       qualityTier={qualityTier}
+                      iconOnlyMode={iconOnlyMode}
                       onSelect={() => selectTile(tile)}
                       onLaunchPlanet={(cfg, openComp) =>
                         onGenerateAndEnter(cfg, openComp)
@@ -1084,8 +1162,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     </div>
 
                     {/* Tile Size Presets + Accent Palette */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/70">
-                      <div className="flex items-center gap-1">
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800/70">
+                      <div className="grid grid-cols-4 gap-1">
                         {TILE_SPAN_PRESETS.filter((p) => p.colSpan <= maxCols).map(
                           (preset) => {
                             const cur = clampTileSpan(
@@ -1108,7 +1186,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                     rowSpan: preset.rowSpan,
                                   }))
                                 }
-                                className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                                className={`h-6 px-1 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
                                   active
                                     ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100'
                                     : 'border-slate-800 bg-[#0b1120] text-slate-400 hover:text-white'
@@ -1121,7 +1199,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div className="grid grid-cols-8 gap-1 justify-items-center">
                         {TILE_ACCENT_PALETTE.map((col) => (
                           <button
                             key={col}
@@ -1130,7 +1208,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                             onClick={() =>
                               updateSelectedTile((t) => ({ ...t, accent: col }))
                             }
-                            className={`w-3.5 h-3.5 rounded-xs cursor-pointer transition-transform ${
+                            className={`w-4 h-4 rounded-xs cursor-pointer transition-transform ${
                               selectedTile.accent === col
                                 ? 'ring-2 ring-white scale-110'
                                 : 'opacity-70 hover:opacity-100'
@@ -1248,7 +1326,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         }
                       />
 
-                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 pt-0.5">
                         {[18, 64, 512, 20000, 5000000, 500000000].map((res) => (
                           <button
                             key={res}
@@ -1256,7 +1334,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                             onClick={() =>
                               updateActivePlanetConfig({ voxelRadius: res })
                             }
-                            className={`px-1.5 py-0.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer transition-colors ${
+                            className={`px-1 py-0.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer transition-colors ${
                               Math.round(activePlanetTile.config.voxelRadius) === res
                                 ? 'border-sky-400 bg-sky-950/70 text-sky-200'
                                 : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'

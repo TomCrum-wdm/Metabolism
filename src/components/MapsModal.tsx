@@ -555,8 +555,8 @@ export const MapsModal: React.FC<MapsModalProps> = ({
         </div>
 
         {/* Map Type Tabs + Projection Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-1.5 bg-[#0b101d]">
-          <div className="flex flex-wrap items-center gap-1">
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] items-center gap-2 border-b border-slate-800 px-3 py-1.5 bg-[#0b101d]">
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
             {MAP_MODE_TABS.map((tab) => {
               const active = mapMode === tab.id;
               return (
@@ -568,55 +568,57 @@ export const MapsModal: React.FC<MapsModalProps> = ({
                     setMapMode(tab.id);
                     setHoverProbe(null);
                   }}
-                  className={`h-7 px-2.5 rounded-xs border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                  className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap truncate transition-colors ${
                     active
                       ? 'border-sky-400 bg-sky-950/75 text-white'
                       : 'border-slate-800 bg-[#0d1322] text-slate-300 hover:border-slate-600'
                   }`}
                 >
                   {tab.icon}
-                  <span>{tab.label}</span>
+                  <span className="truncate">{tab.label}</span>
                 </button>
               );
             })}
           </div>
 
           {mapMode !== 'globe3d' && mapMode !== 'crossSection' && (
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="text-[10px] text-slate-400 mr-1">地图投影</span>
-              {PROJECTIONS.map((proj) => {
-                const active = projection === proj.id;
-                return (
+            <div className="grid grid-cols-[1fr_auto] items-center gap-2">
+              <div className="grid grid-cols-3 gap-1">
+                {PROJECTIONS.map((proj) => {
+                  const active = projection === proj.id;
+                  return (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      data-testid={`map-proj-${proj.id}`}
+                      onClick={() => setProjection(proj.id)}
+                      className={`h-6 px-2 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap truncate transition-colors ${
+                        active
+                          ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
+                          : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {proj.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {([15, 30, 45] as const).map((deg) => (
                   <button
-                    key={proj.id}
+                    key={deg}
                     type="button"
-                    data-testid={`map-proj-${proj.id}`}
-                    onClick={() => setProjection(proj.id)}
-                    className={`h-6 px-2 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap transition-colors ${
-                      active
-                        ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
+                    onClick={() => setGridStepDeg(deg)}
+                    className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                      gridStepDeg === deg
+                        ? 'border-cyan-400 bg-cyan-950/60 text-cyan-200'
                         : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
                     }`}
                   >
-                    {proj.label}
+                    {deg}°
                   </button>
-                );
-              })}
-              <span className="text-[10px] text-slate-500 ml-1">经纬网</span>
-              {([15, 30, 45] as const).map((deg) => (
-                <button
-                  key={deg}
-                  type="button"
-                  onClick={() => setGridStepDeg(deg)}
-                  className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
-                    gridStepDeg === deg
-                      ? 'border-cyan-400 bg-cyan-950/60 text-cyan-200'
-                      : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {deg}°
-                </button>
-              ))}
+                ))}
+              </div>
             </div>
           )}
         </div>

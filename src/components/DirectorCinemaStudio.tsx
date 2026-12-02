@@ -2545,7 +2545,7 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap gap-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
                       {RESOLUTION_PRESETS.map((r) => {
                         const active = project.width === r.width && project.height === r.height;
                         return (
@@ -2561,7 +2561,7 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                                 height: r.height,
                               }))
                             }
-                            className={`h-6 px-2 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap ${
+                            className={`h-6 px-1.5 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap truncate ${
                               active
                                 ? 'border-rose-400 bg-rose-950/60 text-white'
                                 : 'border-slate-800 bg-[#0d1322] text-slate-300'
@@ -2632,14 +2632,14 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                       </label>
                     </div>
 
-                    <div className="flex flex-wrap gap-1 items-center">
+                    <div className="grid grid-cols-4 sm:grid-cols-7 gap-1 items-center">
                       {[12, 24, 30, 60, 120, 165].map((f) => (
                         <button
                           key={f}
                           type="button"
                           disabled={rendering}
                           onClick={() => onUpdateProject((prev) => ({ ...prev, fps: f }))}
-                          className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                          className={`h-6 px-1 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
                             project.fps === f
                               ? 'border-emerald-400 bg-emerald-950/60 text-white'
                               : 'border-slate-800 bg-[#0d1322] text-slate-300'
@@ -2661,7 +2661,7 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                             fps: Math.max(1, Math.min(300, Math.round(Number(e.target.value) || 60))),
                           }))
                         }
-                        className="cad-num w-14 h-6 px-1.5 rounded-xs border border-slate-700 bg-[#0d1322] text-white text-[10px]"
+                        className="cad-num w-full h-6 px-1 rounded-xs border border-slate-700 bg-[#0d1322] text-white text-[10px]"
                       />
                     </div>
 
@@ -3077,7 +3077,7 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
               {RESOLUTION_PRESETS.map((r) => (
                 <button
                   key={r.id}
@@ -3086,7 +3086,7 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                     setShotWidth(r.width);
                     setShotHeight(r.height);
                   }}
-                  className={`h-6 px-2 rounded-xs border text-[10px] cursor-pointer ${
+                  className={`h-6 px-1.5 rounded-xs border text-[10px] cursor-pointer truncate ${
                     shotWidth === r.width && shotHeight === r.height
                       ? 'border-sky-400 bg-sky-950/60 text-white'
                       : 'border-slate-800 bg-[#0d1322] text-slate-300'

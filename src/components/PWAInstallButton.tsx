@@ -11,11 +11,13 @@ import { usePWAInstall } from '../pwa/usePWAInstall';
 
 interface PWAInstallButtonProps {
   compact?: boolean;
+  iconOnly?: boolean;
   launchUrl?: string;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   compact = false,
+  iconOnly = false,
   launchUrl,
 }) => {
   const { isInstallable, isInstalled, isIOS, isInIframe, install } =
@@ -61,26 +63,27 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               ? '查看 iOS Safari 添加到主屏幕指引'
               : '查看 PWA 离线安装与独立窗口运行指引'
         }
-        className={
-          compact
-            ? `h-7 px-2 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                isInstallable
-                  ? 'border-emerald-500/70 bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200'
-                  : 'border-slate-700/90 hover:border-emerald-400/70 bg-[#0d1322] text-slate-200'
-              }`
-            : `h-8 px-3 rounded-xs border text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                isInstallable
-                  ? 'border-emerald-500/70 bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200'
-                  : 'border-slate-700/90 hover:border-emerald-400/70 bg-[#0d1322] text-slate-200'
-              }`
-        }
+        aria-label={isInstallable ? '安装 PWA' : isIOS ? '添加到主屏幕' : 'PWA 离线安装'}
+        className={`rounded-xs border font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+          iconOnly
+            ? 'h-7 w-7 px-0 text-[11px]'
+            : compact
+              ? 'h-7 px-2 text-[11px]'
+              : 'h-8 px-3 text-xs gap-1.5'
+        } ${
+          isInstallable
+            ? 'border-emerald-500/70 bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200'
+            : 'border-slate-700/90 hover:border-emerald-400/70 bg-[#0d1322] text-slate-200'
+        }`}
       >
         {isIOS ? (
           <Smartphone className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
         ) : (
           <Download className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
         )}
-        <span>{isInstallable ? '安装 PWA' : isIOS ? '添加到主屏幕' : 'PWA 离线安装'}</span>
+        {!iconOnly && (
+          <span>{isInstallable ? '安装 PWA' : isIOS ? '添加到主屏幕' : 'PWA 离线安装'}</span>
+        )}
       </button>
 
       {showGuideModal && (

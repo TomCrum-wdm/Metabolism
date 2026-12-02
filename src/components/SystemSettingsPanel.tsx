@@ -4,6 +4,8 @@ import {
   BookOpen,
   Compass,
   Cpu,
+  Eye,
+  EyeOff,
   LayoutPanelLeft,
   Monitor,
   RefreshCw,
@@ -63,10 +65,12 @@ interface SystemSettingsPanelProps {
   bottomDockOpen: boolean;
   workspaceDensity: 'compact' | 'standard';
   uiLayoutMode: UiLayoutMode;
+  iconOnlyMode?: boolean;
   newTabUrl?: string;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
   onChangeUiLayoutMode: (mode: UiLayoutMode) => void;
+  onToggleIconOnlyMode?: () => void;
   onOpenCompanion?: () => void;
   onToggleAutoSave: (enabled: boolean) => void;
   onToggleTouch: () => void;
@@ -105,10 +109,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   bottomDockOpen,
   workspaceDensity,
   uiLayoutMode,
+  iconOnlyMode = false,
   newTabUrl,
   onUpdateConfig,
   onChangeLocomotionMode,
   onChangeUiLayoutMode,
+  onToggleIconOnlyMode,
   onOpenCompanion,
   onToggleAutoSave,
   onToggleTouch,
@@ -645,9 +651,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-1.5 text-[10.5px]">
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">启用全 GPU 体素剔除/压力/温度管线</span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10.5px]">
+            <label className="flex items-center justify-between gap-1.5 cursor-pointer">
+              <span className="text-slate-300 truncate">全 GPU 体素剔除/温压管线</span>
               <input
                 type="checkbox"
                 data-testid="sys-gpu-voxel-toggle"
@@ -815,6 +821,30 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="flex items-center gap-1 text-slate-300">
+              {iconOnlyMode ? (
+                <Eye className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              )}
+              <span>无字仅图标模式 [F8]</span>
+            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="sys-icon-only-toggle"
+              onClick={() => onToggleIconOnlyMode?.()}
+              className={`h-6 px-2.5 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap transition-colors ${
+                iconOnlyMode
+                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200 font-semibold'
+                  : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
+              }`}
+            >
+              {iconOnlyMode ? '已开启 · 仅图标' : '图标 + 文字'}
+            </button>
           </div>
 
           <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1 border-t border-slate-800/80 text-[10.5px]">
@@ -1093,17 +1123,21 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             {appUpdate.statusText}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               tabIndex={-1}
               data-testid="sys-check-update-btn"
               disabled={appUpdate.status === 'checking'}
               onClick={() => void appUpdate.checkForUpdates()}
-              className="h-7 px-2.5 rounded-xs border border-cyan-500/70 bg-cyan-950/60 hover:bg-cyan-900/70 text-[10.5px] text-cyan-100 font-medium flex items-center gap-1 cursor-pointer"
+              title="手动检查更新"
+              aria-label="手动检查更新"
+              className="h-7 px-2 rounded-xs border border-cyan-500/70 bg-cyan-950/60 hover:bg-cyan-900/70 text-[10.5px] text-cyan-100 font-medium flex items-center justify-center gap-1 cursor-pointer"
             >
-              <RefreshCw className={`w-3 h-3 ${appUpdate.status === 'checking' ? 'animate-spin' : ''}`} />
-              <span>{appUpdate.status === 'checking' ? '检查中...' : '手动检查更新'}</span>
+              <RefreshCw className={`w-3 h-3 shrink-0 ${appUpdate.status === 'checking' ? 'animate-spin' : ''}`} />
+              {!iconOnlyMode && (
+                <span>{appUpdate.status === 'checking' ? '检查中...' : '手动检查更新'}</span>
+              )}
             </button>
 
             {(appUpdate.needRefresh || appUpdate.status === 'update-available') && (
@@ -1111,24 +1145,28 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 type="button"
                 tabIndex={-1}
                 onClick={() => void appUpdate.applyUpdate()}
-                className="h-7 px-2.5 rounded-xs border border-amber-400 bg-amber-600/80 hover:bg-amber-500 text-[10.5px] text-white font-semibold flex items-center gap-1 cursor-pointer"
+                title="立即更新重启"
+                aria-label="立即更新重启"
+                className="h-7 px-2 rounded-xs border border-amber-400 bg-amber-600/80 hover:bg-amber-500 text-[10.5px] text-white font-semibold flex items-center justify-center gap-1 cursor-pointer"
               >
-                <ArrowDownToLine className="w-3 h-3" />
-                <span>立即更新重启</span>
+                <ArrowDownToLine className="w-3 h-3 shrink-0" />
+                {!iconOnlyMode && <span>立即更新重启</span>}
               </button>
             )}
 
-            <PWAInstallButton compact launchUrl={newTabUrl} />
+            <PWAInstallButton compact iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
 
             {onOpenCompanion && (
               <button
                 type="button"
                 tabIndex={-1}
                 onClick={onOpenCompanion}
-                className="h-7 px-2.5 rounded-xs border border-amber-500/60 bg-amber-950/50 hover:bg-amber-900/65 text-[10.5px] text-amber-100 font-medium flex items-center gap-1 cursor-pointer ml-auto"
+                title="打开陪娃舱 [F6]"
+                aria-label="打开陪娃舱 [F6]"
+                className="h-7 px-2 rounded-xs border border-amber-500/60 bg-amber-950/50 hover:bg-amber-900/65 text-[10.5px] text-amber-100 font-medium flex items-center justify-center gap-1 cursor-pointer"
               >
-                <BookOpen className="w-3 h-3 text-amber-300" />
-                <span>打开陪娃舱 [F6]</span>
+                <BookOpen className="w-3 h-3 text-amber-300 shrink-0" />
+                {!iconOnlyMode && <span>打开陪娃舱 [F6]</span>}
               </button>
             )}
           </div>

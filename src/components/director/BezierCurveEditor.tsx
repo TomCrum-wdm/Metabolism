@@ -93,8 +93,8 @@ export const BezierCurveEditor: React.FC<BezierCurveEditorProps> = ({
         </span>
       </div>
 
-      {/* Quick Presets */}
-      <div className="flex flex-wrap gap-1">
+      {/* Quick Presets Grid */}
+      <div className="grid grid-cols-5 gap-1">
         {EASING_PRESETS.map((preset) => {
           const isMatch =
             Math.abs(preset.bezier[0] - x1) < 0.02 &&
@@ -108,7 +108,7 @@ export const BezierCurveEditor: React.FC<BezierCurveEditorProps> = ({
               tabIndex={-1}
               disabled={disabled}
               onClick={() => onChange([...preset.bezier])}
-              className={`h-6 px-2 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap transition-colors ${
+              className={`h-6 px-1 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap truncate transition-colors ${
                 isMatch
                   ? 'border-cyan-400 bg-cyan-950/60 text-white'
                   : 'border-slate-800 bg-[#0d1322] text-slate-300 hover:border-slate-600'

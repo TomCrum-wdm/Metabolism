@@ -100,6 +100,8 @@ import {
   createRgbaAccumulator,
   finalizeAccumulatedRgba,
   halton,
+  resolveAdaptiveDprCap,
+  resolveDefaultLiveQualityConfig,
   resolveDirectorOfflineQuality,
   resolveShadowMapSize,
 } from './renderQuality';
@@ -171,6 +173,7 @@ import {
   evaluateArrheniusMagmaViscosity,
   evaluateMagmaBlackbodyColor,
   FluidPhase,
+  GpuMultiphaseFluidSolver,
 } from './gpuMultiphaseFluid';
 import {
   computeFlightTelemetryAttitude,
@@ -4393,4 +4396,141 @@ test('Mobile mode defaults to icon-only HUD and locks slider numeric IME until e
     setMobileUiActive(prevState);
   }
 });
+
+test('WebGPU Performance Optimization: GpuVoxelPipeline uses MeshStandardNodeMaterial and skips idle thermo/extract dispatches', () => {
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: 13, voxelRadius: 18 });
+  const pipeline = new GpuVoxelPipeline(planet);
+  try {
+    pipeline.uploadFromPlanet(planet);
+    assert.equal(pipeline.instancedMaterial.type, 'MeshStandardNodeMaterial');
+
+    const dispatched: string[] = [];
+    let readbacks = 0;
+    const mockRenderer = {
+      compute(nodes: unknown) {
+        const list = Array.isArray(nodes) ? nodes : [nodes];
+        for (const n of list) {
+          const nm = (n as { name?: string })?.name ?? '';
+          if (nm) dispatched.push(nm);
+        }
+      },
+      async getArrayBufferAsync(attr: { array: ArrayBufferView }) {
+        readbacks++;
+        return attr.array.buffer;
+      },
+    } as unknown as Parameters<GpuVoxelPipeline['dispatchStep']>[0];
+
+    pipeline.syncUniforms({
+      planetRadius: planet.baseRadius,
+      surfaceAtm: 1.0,
+      gravityScale: 1.0,
+      coreTempC: 1150,
+      sunDir: [0.65, 0.68, 0.34],
+      cutawayActive: false,
+      overlayMode: 'material',
+      voxelEdges: true,
+      bloomEnabled: true,
+    });
+
+    // First frame runs extract + thermo; subsequent 10 immediate static frames skip both cleanly
+    pipeline.dispatchStep(mockRenderer, 0.016, true);
+    for (let i = 0; i < 10; i++) {
+      pipeline.dispatchStep(mockRenderer, 0.016, false);
+    }
+
+    const counters = pipeline.getPerformanceCounters();
+    assert.equal(counters.surfaceExtractDispatchCount, 1);
+    assert.equal(counters.thermoDispatchCount, 1);
+    assert.equal(counters.skippedIdleFrames, 10);
+    assert.equal(counters.readbackCount, 1);
+    assert.equal(readbacks, 1);
+    assert.ok(dispatched.includes('GpuVoxelSurfaceCullPass'));
+  } finally {
+    pipeline.dispose();
+  }
+});
+
+test('WebGPU Performance Optimization: GpuMultiphaseFluid uses 20-tri octaspheres, no shadow receiving, and cadence-gates fluidToVoxel coupling', () => {
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: 13, voxelRadius: 18 });
+  const voxel = new GpuVoxelPipeline(planet);
+  const fluid = new GpuMultiphaseFluidSolver(planet, voxel);
+  try {
+    fluid.seedLakesFromPlanet(planet);
+    const geo = fluid.particleMesh.geometry;
+    const indexCount = geo.index ? geo.index.count : geo.attributes.position.count;
+    assert.equal(indexCount / 3, 20, 'Fluid particle geometry should use 20 triangles per octasphere');
+    assert.equal(fluid.particleMaterial.type, 'MeshStandardNodeMaterial');
+    assert.equal(fluid.particleMesh.receiveShadow, false);
+
+    const mockRenderer = {
+      compute() {},
+      async getArrayBufferAsync(attr: { array: ArrayBufferView }) {
+        return attr.array.buffer;
+      },
+    } as unknown as Parameters<GpuMultiphaseFluidSolver['dispatchStep']>[0];
+
+    fluid.syncUniforms({
+      planetRadius: planet.baseRadius,
+      surfaceAtm: 1.0,
+      gravityScale: 1.0,
+      pressureScale: 1.0,
+      ambientTempK: 300,
+      fluidGeoCoupling: true,
+      cutawayActive: false,
+    });
+
+    for (let i = 0; i < 8; i++) {
+      fluid.dispatchStep(mockRenderer, 0.016, true);
+    }
+
+    const counters = fluid.getPerformanceCounters();
+    assert.equal(counters.fluidStepDispatchCount, 8);
+    assert.equal(counters.couplingDispatchCount, 1, 'Coupling should run once within the 64ms cooldown window');
+    assert.equal(counters.skippedCouplingCount, 7);
+    assert.equal(counters.readbackCount, 1);
+  } finally {
+    fluid.dispose();
+    voxel.dispose();
+  }
+});
+
+test('MetabolismSimRunner fast getters & cached summary snapshot reuse references until state advances', () => {
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: 13, voxelRadius: 18 });
+  const runner = new MetabolismSimRunner('planetary_carbon_water');
+  runner.bindToPlanet(planet, [0.65, 0.68, 0.34], DEFAULT_ATMOS_CONFIG, DEFAULT_THERMAL_CONFIG);
+
+  const s1 = runner.getSummarySnapshot();
+  const s2 = runner.getSummarySnapshot();
+  assert.strictEqual(s1, s2, 'Unchanged simulation step should return cached summary snapshot');
+  assert.equal(runner.getRenderRevisionFast(), s1.renderRevision);
+  assert.equal(runner.getSeaLevelOffsetFast(), s1.geologicalStats.seaLevelOffsetM);
+  assert.deepEqual(runner.getCellularBioFast(), s1.cellularBio);
+
+  runner.stepOnce(0.05);
+  const s3 = runner.getSummarySnapshot();
+  assert.notStrictEqual(s3, s1, 'Advancing simulation must invalidate summary snapshot cache');
+  assert.ok(s3.simRevision > s1.simRevision);
+});
+
+test('renderQuality resolves balanced mobile defaults and adaptive DPR caps cleanly', () => {
+  const desktopQ = resolveDefaultLiveQualityConfig({ isMobile: false, isSoftware: false });
+  assert.equal(desktopQ.preset, 'high');
+  assert.equal(desktopQ.rayTracingMode, 'ssr');
+
+  const mobileQ = resolveDefaultLiveQualityConfig({ isMobile: true, isSoftware: false });
+  assert.equal(mobileQ.preset, 'balanced');
+  assert.equal(mobileQ.rayTracingMode, 'off');
+  assert.equal(mobileQ.aoEnabled, false);
+  assert.equal(mobileQ.volumetricFog, false);
+  assert.equal(mobileQ.atmoScattering, true);
+
+  const swQ = resolveDefaultLiveQualityConfig({ isMobile: true, isSoftware: true });
+  assert.equal(swQ.preset, 'performance');
+
+  assert.equal(resolveAdaptiveDprCap(2.5, true, false, 1.0), 1.5);
+  assert.equal(resolveAdaptiveDprCap(2.5, false, false, 1.0), 2.0);
+  assert.equal(resolveAdaptiveDprCap(2.5, true, true, 0.72), 1.0);
+  assert.ok(Math.abs(resolveAdaptiveDprCap(2.0, true, false, 0.72) - 1.08) < 1e-6);
+});
+
 

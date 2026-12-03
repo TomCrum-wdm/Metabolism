@@ -189,6 +189,57 @@ export function buildRenderQualityConfig(
 export const DEFAULT_RENDER_QUALITY: RenderQualityConfig =
   buildRenderQualityConfig('high');
 
+/**
+ * Detects mobile/tablet touch viewports where MRT+SSR+GTAO+14-step volumetrics
+ * at 2x DPR saturates fill-rate and memory bandwidth.
+ */
+export function detectMobileTouchViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  const minDim = Math.min(window.innerWidth || 0, window.innerHeight || 0);
+  const coarsePointer = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+  const maxTouch = typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0;
+  if (minDim > 0 && minDim < 820) return true;
+  if ((coarsePointer || maxTouch > 0) && minDim <= 1100) return true;
+  return false;
+}
+
+/**
+ * Chooses hardware-appropriate default live quality:
+ * - Software renderer -> 'performance'
+ * - Mobile/tablet touch GPU -> 'balanced' (keeps PBR + scattering + bloom without MRT/SSR/GTAO fill-rate tax)
+ * - Desktop hardware GPU -> 'high'
+ */
+export function resolveDefaultLiveQualityConfig(options: {
+  isSoftware?: boolean;
+  isMobile?: boolean;
+}): RenderQualityConfig {
+  if (options.isSoftware) {
+    return buildRenderQualityConfig('performance', true);
+  }
+  if (options.isMobile) {
+    return buildRenderQualityConfig('balanced', false);
+  }
+  return buildRenderQualityConfig('high', false);
+}
+
+/**
+ * Computes capped rendering pixelRatio with optional thermal/FPS adaptive scaling.
+ */
+export function resolveAdaptiveDprCap(
+  rawDevicePixelRatio: number,
+  isMobile: boolean,
+  isSoftware: boolean,
+  adaptiveScale = 1.0,
+): number {
+  if (isSoftware) return 1.0;
+  const safeDpr = Math.max(1.0, Number.isFinite(rawDevicePixelRatio) ? rawDevicePixelRatio : 1.0);
+  const safeScale = Math.max(0.65, Math.min(1.0, Number.isFinite(adaptiveScale) ? adaptiveScale : 1.0));
+  if (isMobile) {
+    return Math.max(0.75, Math.min(safeDpr, 1.5) * safeScale);
+  }
+  return Math.max(0.85, Math.min(safeDpr, 2.0) * safeScale);
+}
+
 export interface DirectorQualitySettings {
   overrideMode: OfflineQualityOverride;
   accumSamples: OfflineAccumSamples;

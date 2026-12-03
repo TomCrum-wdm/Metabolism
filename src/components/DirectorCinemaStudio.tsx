@@ -282,9 +282,14 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
     engine.setDirectorTimelineLocked(timelineCameraLock || playing || rendering);
   }, [engine, playing, rendering, timelineCameraLock]);
 
-  // Apply full NLE timeline state to live engine when scrubbing
+  const playheadRef = useRef<number>(playheadSec);
+  if (!playing) {
+    playheadRef.current = playheadSec;
+  }
+
+  // Apply full NLE timeline state to live engine when scrubbing or playing
   const applyTimelineAt = useCallback(
-    (timeSec: number, triggerEvents: boolean) => {
+    (timeSec: number, triggerEvents: boolean, skipRender = false) => {
       if (rendering) return;
       const anchor = anchorRef.current ?? engine.buildDirectorAnchor();
       engine.setDirectorTimelineLocked(timelineCameraLock || triggerEvents);
@@ -293,6 +298,7 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
         firedEventIds: triggerEvents ? firedPlaybackEventsRef.current : undefined,
         updateEnvironment: true,
         updatePostFx: true,
+        skipRender,
       });
       prevPlayTimeRef.current = timeSec;
     },
@@ -302,47 +308,60 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
   // Immediately reflect LUT / sun / cloud / camera keyframe edits in live Program Monitor
   useEffect(() => {
     if (playing || rendering || !timelineCameraLock) return;
-    applyTimelineAt(playheadSec, false);
+    applyTimelineAt(playheadSec, false, false);
   }, [applyTimelineAt, playheadSec, playing, project, rendering, timelineCameraLock]);
 
   // Scrubber update handler
   const handleScrubTime = useCallback(
     (nextT: number) => {
       const clamped = Math.max(0, Math.min(project.durationSec, nextT));
+      playheadRef.current = clamped;
       setPlayheadSec(clamped);
       if (timelineCameraLock) {
-        applyTimelineAt(clamped, false);
+        applyTimelineAt(clamped, false, false);
       }
     },
     [applyTimelineAt, project.durationSec, timelineCameraLock],
   );
 
-  // Realtime NLE timeline playback loop
+  // Realtime NLE timeline playback loop: updates camera/env/postFX uniforms every RAF without blocking React
+  // or double-rendering (engine.tick() performs the single frame render).
   useEffect(() => {
     if (!playing || rendering) return;
     let rafId = 0;
     let lastTs = performance.now();
-    prevPlayTimeRef.current = playheadSec;
+    let lastUiSyncTs = lastTs;
+    prevPlayTimeRef.current = playheadRef.current;
 
     const tick = (now: number) => {
       const dt = Math.min(0.1, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      setPlayheadSec((prev) => {
-        let next = prev + dt;
-        const outBound = Math.max(project.inTimeSec + 0.05, project.outTimeSec);
-        if (next >= outBound) {
-          if (loopPlayback) {
-            next = project.inTimeSec;
-            firedPlaybackEventsRef.current.clear();
-            prevPlayTimeRef.current = next;
-          } else {
-            next = outBound;
-            setPlaying(false);
-          }
+      let next = playheadRef.current + dt;
+      const outBound = Math.max(project.inTimeSec + 0.05, project.outTimeSec);
+      let stopped = false;
+      if (next >= outBound) {
+        if (loopPlayback) {
+          next = project.inTimeSec;
+          firedPlaybackEventsRef.current.clear();
+          prevPlayTimeRef.current = next;
+        } else {
+          next = outBound;
+          stopped = true;
         }
-        applyTimelineAt(next, true);
-        return Number(next.toFixed(3));
-      });
+      }
+      playheadRef.current = next;
+      applyTimelineAt(next, true, true);
+
+      if (stopped) {
+        setPlayheadSec(Number(next.toFixed(3)));
+        setPlaying(false);
+        return;
+      }
+
+      if (now - lastUiSyncTs >= 65) {
+        lastUiSyncTs = now;
+        setPlayheadSec(Number(next.toFixed(3)));
+      }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);

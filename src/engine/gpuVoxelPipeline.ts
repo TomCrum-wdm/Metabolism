@@ -220,9 +220,20 @@ export class GpuVoxelPipeline {
 
   // Zero-Readback GPU Instanced Voxel Surface Mesh
   public readonly instancedMesh: THREE.InstancedMesh;
-  public readonly instancedMaterial: THREE.MeshPhysicalNodeMaterial;
+  public readonly instancedMaterial: THREE.MeshStandardNodeMaterial;
 
   private readbackInFlight = false;
+  private lastReadbackAtMs = -1000;
+  public readonly readbackCooldownMs = 140;
+  private thermoDirty = true;
+  private lastThermoDispatchMs = -1000;
+  public readonly thermoMinIntervalMs = 110;
+  private prevThermoKey = '';
+  private thermoDispatchCount = 0;
+  private surfaceExtractDispatchCount = 0;
+  private skippedIdleFrames = 0;
+  private readbackCount = 0;
+
   public gpuHealthy = true;
   public liveVisibleInstances = 0;
   public liveMagmaVoxels = 0;
@@ -508,7 +519,7 @@ export class GpuVoxelPipeline {
     const vInstPosScale = varying(instPosScaleAttrNode, 'vGpuVoxelPosScale');
     const vInstMeta = varying(instMetaAttrNode, 'vGpuVoxelMeta');
 
-    const mat = new THREE.MeshPhysicalNodeMaterial();
+    const mat = new THREE.MeshStandardNodeMaterial();
 
     mat.positionNode = Fn(() => {
       const posScale = instPosScaleAttrNode;
@@ -722,6 +733,7 @@ export class GpuVoxelPipeline {
     this.thermoStressAttr.needsUpdate = true;
     this.rebuildSurfaceCpu(Number(this.uCutawayActive.value) > 0.5);
     this.needsSurfaceExtract = true;
+    this.thermoDirty = true;
   }
 
   /**
@@ -862,6 +874,25 @@ export class GpuVoxelPipeline {
     this.densityAttr.needsUpdate = true;
     this.materialAttr.needsUpdate = true;
     this.needsSurfaceExtract = true;
+    this.thermoDirty = true;
+  }
+
+  public noteFluidCouplingUpdated(): void {
+    this.thermoDirty = true;
+  }
+
+  public getPerformanceCounters(): {
+    thermoDispatchCount: number;
+    surfaceExtractDispatchCount: number;
+    skippedIdleFrames: number;
+    readbackCount: number;
+  } {
+    return {
+      thermoDispatchCount: this.thermoDispatchCount,
+      surfaceExtractDispatchCount: this.surfaceExtractDispatchCount,
+      skippedIdleFrames: this.skippedIdleFrames,
+      readbackCount: this.readbackCount,
+    };
   }
 
   public dispatchBrush(
@@ -881,6 +912,7 @@ export class GpuVoxelPipeline {
     this.uBrushMatId.value = materialId;
     renderer.compute(this.gpuBrushNode);
     this.needsSurfaceExtract = true;
+    this.thermoDirty = true;
   }
 
   public syncUniforms(params: {
@@ -903,7 +935,23 @@ export class GpuVoxelPipeline {
     if (prevCut !== params.cutawayActive) {
       this.uCutawayActive.value = params.cutawayActive ? 1.0 : 0.0;
       this.needsSurfaceExtract = true;
+      this.thermoDirty = true;
     }
+    const thermoKey = [
+      params.planetRadius.toFixed(2),
+      this.uSurfaceAtm.value.toFixed(3),
+      this.uGravityScale.value.toFixed(3),
+      Math.round(params.coreTempC),
+      params.sunDir[0].toFixed(2),
+      params.sunDir[1].toFixed(2),
+      params.sunDir[2].toFixed(2),
+      params.cutawayActive ? 1 : 0,
+    ].join('|');
+    if (thermoKey !== this.prevThermoKey) {
+      this.prevThermoKey = thermoKey;
+      this.thermoDirty = true;
+    }
+
     this.uGpuOverlayMode.value =
       params.overlayMode === 'temperature'
         ? 1.0
@@ -926,28 +974,51 @@ export class GpuVoxelPipeline {
     const t0 = performance.now();
     this.uDt.value = Math.max(0.001, Math.min(0.1, dtSec));
 
+    const runExtract = extractSurfaceNow || this.needsSurfaceExtract;
+    const thermoDue = (t0 - this.lastThermoDispatchMs) >= this.thermoMinIntervalMs;
+    const runThermo = runExtract || (this.thermoDirty && thermoDue) || (this.lastThermoDispatchMs < 0);
+
+    if (!runExtract && !runThermo) {
+      this.skippedIdleFrames++;
+      this.lastDispatchMs = 0;
+      return;
+    }
+
     try {
-      if (extractSurfaceNow || this.needsSurfaceExtract) {
+      if (runExtract) {
         renderer.compute([
           this.resetCountersNode,
           this.thermoPressurePassNode,
           this.extractSurfaceNode,
         ]);
         this.needsSurfaceExtract = false;
+        this.surfaceExtractDispatchCount++;
+        this.thermoDispatchCount++;
+        this.thermoDirty = false;
+        this.lastThermoDispatchMs = t0;
       } else {
         renderer.compute([this.resetCountersNode, this.thermoPressurePassNode]);
+        this.thermoDispatchCount++;
+        this.thermoDirty = false;
+        this.lastThermoDispatchMs = t0;
       }
       this.gpuHealthy = true;
       this.lastDispatchMs = performance.now() - t0;
-      this.scheduleCountersReadback(renderer);
+      this.scheduleCountersReadback(renderer, runExtract);
     } catch {
       this.gpuHealthy = false;
     }
   }
 
-  private scheduleCountersReadback(renderer: THREE.WebGPURenderer): void {
+  private scheduleCountersReadback(renderer: THREE.WebGPURenderer, forceReadback = false): void {
     if (this.readbackInFlight) return;
+    const now = performance.now();
+    if (!forceReadback && this.liveVisibleInstances > 0 && (now - this.lastReadbackAtMs) < this.readbackCooldownMs) {
+      return;
+    }
     this.readbackInFlight = true;
+    this.lastReadbackAtMs = now;
+    this.readbackCount++;
     void renderer
       .getArrayBufferAsync(this.countersAtomicAttr)
       .then((buf) => {

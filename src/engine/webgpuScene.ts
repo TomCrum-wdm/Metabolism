@@ -33,6 +33,7 @@ import {
   sin,
   smoothstep,
   sqrt,
+  texture as tslTexture,
   uniform,
   uv,
   vec3,
@@ -199,16 +200,18 @@ import {
 } from './perfMonitor';
 import {
   accumulateRgbaSample,
-  buildRenderQualityConfig,
   computeSubpixelJitterOffset,
   computeTightShadowFrustum,
   createRgbaAccumulator,
   DEFAULT_RENDER_QUALITY,
+  detectMobileTouchViewport,
   DirectorQualitySettings,
   finalizeAccumulatedRgba,
   OfflineAccumSamples,
   OfflineQualityOverride,
   RenderQualityConfig,
+  resolveAdaptiveDprCap,
+  resolveDefaultLiveQualityConfig,
   resolveDirectorOfflineQuality,
   resolveShadowMapSize,
   ShadowQualityLevel,
@@ -543,6 +546,17 @@ export class PlanetarySandboxEngine {
   private lastShadowHalfSpan = 0;
   private lastShadowCenter = new THREE.Vector3(9999, 9999, 9999);
 
+  // GPU-side Ping-Pong SSAA Accumulator for Director Offline Render (1 readback per frame instead of N)
+  private gpuSsaaAccumRTs: [THREE.RenderTarget, THREE.RenderTarget] | null = null;
+  private gpuSsaaQuadMesh: THREE.QuadMesh | null = null;
+  private gpuSsaaAccumMat: THREE.NodeMaterial | null = null;
+  private gpuSsaaBlitMat: THREE.NodeMaterial | null = null;
+  private gpuSsaaSampleTexNode: ReturnType<typeof tslTexture> | null = null;
+  private gpuSsaaAccumTexNode: ReturnType<typeof tslTexture> | null = null;
+  private gpuSsaaBlitTexNode: ReturnType<typeof tslTexture> | null = null;
+  private gpuSsaaWeightNode = uniform(1.0);
+  private gpuSsaaSizeKey = '';
+
   private sunOrbMesh!: THREE.Mesh;
   private starPoints!: THREE.Points;
   private moonGroup!: THREE.Group;
@@ -634,7 +648,6 @@ export class PlanetarySandboxEngine {
   // Full GPU Voxel Pipeline (Direction 3) & GPU Multiphase Fluid Solver (Direction 2)
   private gpuVoxelPipeline: GpuVoxelPipeline | null = null;
   private gpuMultiphaseFluid: GpuMultiphaseFluidSolver | null = null;
-  private gpuVoxelExtractCooldown = 0;
   private gpuVoxelFaulted = false;
   private monitoredWebGpuDevice: GPUDevice | null = null;
   private handleWebGpuUncapturedError = (ev: GPUUncapturedErrorEvent): void => {
@@ -1006,6 +1019,14 @@ export class PlanetarySandboxEngine {
   private backendDiagnostic: BackendDiagnosticInfo = createDefaultBackendDiagnostic();
   private perfTracker = new RollingPerfTracker(60);
   private gpuTimestampInFlight = false;
+  private lastGpuTimestampPollMs = 0;
+  private hasExplicitRenderQuality = false;
+  private isMobileViewport = false;
+  private adaptiveDprScale = 1.0;
+  private stressAccumSec = 0;
+  private recoveryAccumSec = 0;
+  private appliedPixelRatio = 0;
+  private readonly _idleTractorTelemetry: TractorBeamTelemetry = createIdleTractorTelemetry();
   private lastProbe: VoxelCellProbe | null = null;
   private raycaster = new THREE.Raycaster();
 
@@ -1036,6 +1057,7 @@ export class PlanetarySandboxEngine {
   ) {
     this.container = container;
     this.onTelemetry = onTelemetry;
+    this.hasExplicitRenderQuality = Boolean(initialConfig?.renderQuality);
     if (initialConfig) {
       this.config = { ...this.config, ...initialConfig };
     }
@@ -1189,9 +1211,15 @@ export class PlanetarySandboxEngine {
       powerPreference: 'high-performance',
       trackTimestamp: true,
     });
-    this.renderer.setPixelRatio(
-      this.isSoftware ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+    this.isMobileViewport = detectMobileTouchViewport();
+    const initialDpr = resolveAdaptiveDprCap(
+      typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1,
+      this.isMobileViewport,
+      this.isSoftware,
+      this.adaptiveDprScale,
     );
+    this.appliedPixelRatio = initialDpr;
+    this.renderer.setPixelRatio(initialDpr);
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -1210,11 +1238,17 @@ export class PlanetarySandboxEngine {
 
     await this.inspectAndRecordBackendDiagnostic();
 
-    if (
-      (this.isSoftware || this.backendDiagnostic.isSoftwareRenderer) &&
-      this.config.renderQuality.preset !== 'performance'
-    ) {
-      this.config.renderQuality = buildRenderQualityConfig('performance', true);
+    const effectiveSoftware = this.isSoftware || this.backendDiagnostic.isSoftwareRenderer;
+    if (effectiveSoftware && this.config.renderQuality.preset !== 'performance') {
+      this.config.renderQuality = resolveDefaultLiveQualityConfig({
+        isSoftware: true,
+        isMobile: this.isMobileViewport,
+      });
+    } else if (!this.hasExplicitRenderQuality && this.isMobileViewport) {
+      this.config.renderQuality = resolveDefaultLiveQualityConfig({
+        isSoftware: false,
+        isMobile: true,
+      });
     }
 
     try {
@@ -2244,8 +2278,7 @@ export class PlanetarySandboxEngine {
     const channel: MetabolismVisualChannel = this.config.metabolismChannel ?? 'species';
     const isMetab = overlay === 'metabolism';
     const gpuActive = this.metabolism.computeBackend === 'webgpu' && this.metabolism.gpuSolver !== null;
-    const snap = this.metabolism.getSummarySnapshot();
-    const curRev = snap.renderRevision;
+    const curRev = this.metabolism.getRenderRevisionFast();
 
     this.gpuFvmActiveNode.value = gpuActive ? 1.0 : 0.0;
     this.gpuFvmChannelNode.value =
@@ -3837,8 +3870,8 @@ export class PlanetarySandboxEngine {
       return;
     }
     const rScale = this.planet.baseRadius / 13.0;
-    const geoSnap = this.metabolism.getSummarySnapshot().geologicalStats;
-    const seaOffsetScaled = clamp(geoSnap.seaLevelOffsetM * 0.008, -1.8, 1.8) * rScale;
+    const seaOffsetM = this.metabolism.getSeaLevelOffsetFast();
+    const seaOffsetScaled = clamp(seaOffsetM * 0.008, -1.8, 1.8) * rScale;
     const seaRadius = Math.max(
       0.5,
       this.planet.baseRadius - 0.14 * rScale + (waterFill - 1.0) * 0.38 * rScale + seaOffsetScaled,
@@ -6994,10 +7027,26 @@ export class PlanetarySandboxEngine {
     e.preventDefault();
   };
 
+  private applyEffectivePixelRatio(): void {
+    if (!this.renderer || this.isOfflineRendering) return;
+    const targetDpr = resolveAdaptiveDprCap(
+      typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1,
+      this.isMobileViewport,
+      this.isSoftware || this.backendDiagnostic.isSoftwareRenderer,
+      this.adaptiveDprScale,
+    );
+    if (Math.abs(targetDpr - this.appliedPixelRatio) > 0.02) {
+      this.appliedPixelRatio = targetDpr;
+      this.renderer.setPixelRatio(targetDpr);
+    }
+  }
+
   private handleResize = (): void => {
     if (this.isDisposed || this.isOfflineRendering) return;
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
+    this.isMobileViewport = detectMobileTouchViewport();
+    this.applyEffectivePixelRatio();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -7375,6 +7424,14 @@ export class PlanetarySandboxEngine {
     },
     abortSignal?: AbortSignal,
   ): Promise<void> {
+    if (this.isGpuVoxelInstancingActive()) {
+      this.scene.updateMatrixWorld();
+      if (forceCompile) {
+        await this.renderer.compileAsync(this.scene, this.camera);
+      }
+      return;
+    }
+
     const rebuiltMacro = this.updateChunksWithLod(this.planet.totalChunks);
     let rebuiltAny = forceCompile || rebuiltMacro > 0;
 
@@ -7458,6 +7515,95 @@ export class PlanetarySandboxEngine {
     return this.readCaptureTargetToRgbaTopDown(captureRT, width, height, outRgba);
   }
 
+  private disposeGpuSsaaResources(): void {
+    if (this.gpuSsaaAccumRTs) {
+      this.gpuSsaaAccumRTs[0].dispose();
+      this.gpuSsaaAccumRTs[1].dispose();
+      this.gpuSsaaAccumRTs = null;
+    }
+    this.gpuSsaaAccumMat?.dispose();
+    this.gpuSsaaAccumMat = null;
+    this.gpuSsaaBlitMat?.dispose();
+    this.gpuSsaaBlitMat = null;
+    this.gpuSsaaQuadMesh = null;
+    this.gpuSsaaSampleTexNode = null;
+    this.gpuSsaaAccumTexNode = null;
+    this.gpuSsaaBlitTexNode = null;
+    this.gpuSsaaSizeKey = '';
+  }
+
+  private ensureGpuSsaaResources(captureRT: THREE.RenderTarget, width: number, height: number): boolean {
+    if (this.isUsingWebGLBackend() || !this.renderer) return false;
+    try {
+      const sizeKey = `${width}x${height}`;
+      if (!this.gpuSsaaAccumRTs || this.gpuSsaaSizeKey !== sizeKey) {
+        if (this.gpuSsaaAccumRTs) {
+          this.gpuSsaaAccumRTs[0].dispose();
+          this.gpuSsaaAccumRTs[1].dispose();
+        }
+        const rtOpts: THREE.RenderTargetOptions = {
+          type: THREE.HalfFloatType,
+          format: THREE.RGBAFormat,
+          colorSpace: THREE.NoColorSpace,
+          depthBuffer: false,
+          stencilBuffer: false,
+          generateMipmaps: false,
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+          samples: 0,
+        };
+        this.gpuSsaaAccumRTs = [
+          new THREE.RenderTarget(width, height, rtOpts),
+          new THREE.RenderTarget(width, height, rtOpts),
+        ];
+        this.gpuSsaaSizeKey = sizeKey;
+      }
+
+      if (!this.gpuSsaaAccumMat || !this.gpuSsaaBlitMat || !this.gpuSsaaQuadMesh) {
+        const sampleNode = tslTexture(captureRT.texture);
+        const accumNode = tslTexture(this.gpuSsaaAccumRTs[0].texture);
+        const blitNode = tslTexture(this.gpuSsaaAccumRTs[0].texture);
+        this.gpuSsaaSampleTexNode = sampleNode;
+        this.gpuSsaaAccumTexNode = accumNode;
+        this.gpuSsaaBlitTexNode = blitNode;
+
+        const accumMat = new THREE.NodeMaterial();
+        accumMat.name = 'GpuSsaaAccum';
+        accumMat.toneMapped = false;
+        accumMat.depthTest = false;
+        accumMat.depthWrite = false;
+        accumMat.blending = THREE.NoBlending;
+        accumMat.fragmentNode = Fn(() => {
+          const curUv = uv();
+          const curSample = sampleNode.sample(curUv);
+          const prevAccum = accumNode.sample(curUv);
+          return vec4(mix(prevAccum.rgb, curSample.rgb, this.gpuSsaaWeightNode), float(1.0));
+        })();
+
+        const blitMat = new THREE.NodeMaterial();
+        blitMat.name = 'GpuSsaaBlit';
+        blitMat.toneMapped = false;
+        blitMat.depthTest = false;
+        blitMat.depthWrite = false;
+        blitMat.blending = THREE.NoBlending;
+        blitMat.fragmentNode = Fn(() => {
+          const finalAccum = blitNode.sample(uv());
+          return vec4(finalAccum.rgb, float(1.0));
+        })();
+
+        this.gpuSsaaAccumMat = accumMat;
+        this.gpuSsaaBlitMat = blitMat;
+        this.gpuSsaaQuadMesh = new THREE.QuadMesh(accumMat);
+      }
+
+      this.gpuSsaaSampleTexNode!.value = captureRT.texture;
+      return true;
+    } catch {
+      this.disposeGpuSsaaResources();
+      return false;
+    }
+  }
+
   private async renderTargetAccumulatedRgbaTopDown(
     captureRT: THREE.RenderTarget,
     width: number,
@@ -7470,6 +7616,67 @@ export class PlanetarySandboxEngine {
     if (samples <= 1) {
       this.camera.clearViewOffset();
       return this.renderTargetToRgbaTopDown(captureRT, width, height, outRgba);
+    }
+
+    // WebGPU fast-path: accumulate all subpixel samples in FP16 GPU ping-pong RenderTargets
+    // and perform only 1 GPU->CPU readback per output frame (instead of `samples` stalls + CPU float accumulation).
+    if (this.ensureGpuSsaaResources(captureRT, width, height) && this.gpuSsaaAccumRTs && this.gpuSsaaQuadMesh) {
+      let readIdx = 0;
+      let writeIdx = 1;
+      try {
+        for (let s = 0; s < samples; s++) {
+          if (abortSignal?.aborted) {
+            throw new DOMException('Director offline render aborted', 'AbortError');
+          }
+          const { offsetX, offsetY } = computeSubpixelJitterOffset(s, samples);
+          this.camera.setViewOffset(width, height, offsetX, offsetY, width, height);
+          this.camera.updateProjectionMatrix();
+          for (const dn of this.activeDenoiseNodes) {
+            dn.index.value = s;
+          }
+
+          this.renderer.setOutputRenderTarget(captureRT);
+          try {
+            this.renderActiveScene();
+          } finally {
+            this.renderer.setOutputRenderTarget(null);
+          }
+
+          this.gpuSsaaWeightNode.value = 1.0 / (s + 1);
+          this.gpuSsaaSampleTexNode!.value = captureRT.texture;
+          this.gpuSsaaAccumTexNode!.value = this.gpuSsaaAccumRTs[readIdx].texture;
+          this.gpuSsaaQuadMesh.material = this.gpuSsaaAccumMat!;
+          this.renderer.setRenderTarget(this.gpuSsaaAccumRTs[writeIdx]);
+          try {
+            this.gpuSsaaQuadMesh.render(this.renderer);
+          } finally {
+            this.renderer.setRenderTarget(null);
+          }
+
+          readIdx = writeIdx;
+          writeIdx = 1 - writeIdx;
+        }
+
+        // Final blit back into UnsignedByte captureRT so single readback reuses standard pipeline
+        this.gpuSsaaBlitTexNode!.value = this.gpuSsaaAccumRTs[readIdx].texture;
+        this.gpuSsaaQuadMesh.material = this.gpuSsaaBlitMat!;
+        this.renderer.setRenderTarget(captureRT);
+        try {
+          this.gpuSsaaQuadMesh.render(this.renderer);
+        } finally {
+          this.renderer.setRenderTarget(null);
+        }
+
+        return await this.readCaptureTargetToRgbaTopDown(captureRT, width, height, outRgba);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          throw err;
+        }
+        // Fallback to multi-readback path only if GPU pass raises an unexpected backend error
+      } finally {
+        this.camera.clearViewOffset();
+        this.camera.updateProjectionMatrix();
+      }
     }
 
     const accum = createRgbaAccumulator(width * height);
@@ -8264,7 +8471,9 @@ export class PlanetarySandboxEngine {
       this.activeBloomNode.strength.value = this.activeBloomStrength;
     }
 
+    const keepPostGradingStable = this.directorTimelineLocked || this.isOfflineRendering;
     const needsNode =
+      keepPostGradingStable ||
       pfx.lutPreset !== 'natural' ||
       Math.abs(pfx.exposure - 1.12) > 0.02 ||
       Math.abs(pfx.contrast - 1.0) > 0.02 ||
@@ -8555,6 +8764,7 @@ export class PlanetarySandboxEngine {
   }
 
   public setDirectorTimelineLocked(locked: boolean): void {
+    const prevLocked = this.directorTimelineLocked;
     this.directorTimelineLocked = locked;
     if (locked) {
       const gpuFluidCount = this.isGpuMultiphaseFluidActive()
@@ -8566,6 +8776,11 @@ export class PlanetarySandboxEngine {
         Math.round(560 * this.planet.seedConfig.waterFill),
         320,
       );
+      if (!prevLocked && !this.activePostGradingEnabled && this.renderer) {
+        // Pre-compile grading node once when entering timeline lock so playback never hitches mid-shot
+        this.activePostGradingEnabled = true;
+        this.syncRenderPipeline(this.isOfflineRendering);
+      }
     } else {
       this.directorWaterBaseCount = null;
       this.gpuMultiphaseFluid?.setVolumeScale(1.0);
@@ -8591,6 +8806,7 @@ export class PlanetarySandboxEngine {
       firedEventIds?: Set<string>;
       updateEnvironment?: boolean;
       updatePostFx?: boolean;
+      skipRender?: boolean;
     },
   ): {
     pose: ReturnType<typeof evaluateCameraTrackPose>;
@@ -8618,18 +8834,14 @@ export class PlanetarySandboxEngine {
       if (this.sunLight) {
         this.sunLight.intensity = 3.25 * this.activeSolarIntensity;
       }
-      this.config.atmosphere = {
-        ...this.config.atmosphere,
-        surfacePressureAtm: env.atmoDensity,
-        rayleighStrength: env.scatterStrength,
-        cloudCover: env.cloudCoverage,
-        cloudAltitudeRatio: env.cloudAltitudeRatio,
-        windSpeed: env.windSpeed,
-      };
-      this.config.thermal = {
-        ...this.config.thermal,
-        baseEquilibriumC: -18 + env.tempOffsetC,
-      };
+      // Mutate pre-allocated nested config objects in place (zero per-frame heap churn)
+      this.config.atmosphere.surfacePressureAtm = env.atmoDensity;
+      this.config.atmosphere.rayleighStrength = env.scatterStrength;
+      this.config.atmosphere.cloudCover = env.cloudCoverage;
+      this.config.atmosphere.cloudAltitudeRatio = env.cloudAltitudeRatio;
+      this.config.atmosphere.windSpeed = env.windSpeed;
+      this.config.thermal.baseEquilibriumC = -18 + env.tempOffsetC;
+
       this.updateSunDirection();
       this.syncEnvironmentUniforms();
 
@@ -8702,7 +8914,7 @@ export class PlanetarySandboxEngine {
     this.camera.updateProjectionMatrix();
     this.lastHighResFocus.set(pose.streamFocus[0], pose.streamFocus[1], pose.streamFocus[2]);
 
-    if (!this.isOfflineRendering && !this.isGenerating && this.renderer) {
+    if (!options?.skipRender && !this.isOfflineRendering && !this.isGenerating && this.renderer) {
       this.renderActiveScene();
     }
 
@@ -9158,37 +9370,51 @@ export class PlanetarySandboxEngine {
             histogram,
           });
 
-          const framePixels =
-            needsResample || wantsAspectMatte
-              ? encodeCtx2D.getImageData(0, 0, activeEncodeW, activeEncodeH).data
-              : rgbaPixels;
-
           let vf: { close: () => void };
-          try {
-            vf = new g.VideoFrame(framePixels, {
-              format: 'RGBA',
-              codedWidth: activeEncodeW,
-              codedHeight: activeEncodeH,
-              timestamp: timestampUs,
-              duration: frameDurUs,
-            });
-          } catch {
-            if (!wantsCanvasFrame) {
-              cachedImageData = blitRgbaTopDownToCanvas2D(
-                rgbaPixels,
-                renderW,
-                renderH,
-                srcCanvas2D,
-                srcCtx2D,
-                needsResample ? encodeCanvas2D : undefined,
-                needsResample ? encodeCtx2D : null,
-                cachedImageData,
-              );
+          if (needsResample || wantsAspectMatte) {
+            // Pass encodeCanvas2D directly to VideoFrame (avoids synchronous getImageData GPU stall per frame)
+            try {
+              vf = new g.VideoFrame(encodeCanvas2D, {
+                timestamp: timestampUs,
+                duration: frameDurUs,
+              });
+            } catch {
+              const fallbackPixels = encodeCtx2D.getImageData(0, 0, activeEncodeW, activeEncodeH).data;
+              vf = new g.VideoFrame(fallbackPixels, {
+                format: 'RGBA',
+                codedWidth: activeEncodeW,
+                codedHeight: activeEncodeH,
+                timestamp: timestampUs,
+                duration: frameDurUs,
+              });
             }
-            vf = new g.VideoFrame(encodeCanvas2D, {
-              timestamp: timestampUs,
-              duration: frameDurUs,
-            });
+          } else {
+            try {
+              vf = new g.VideoFrame(rgbaPixels, {
+                format: 'RGBA',
+                codedWidth: activeEncodeW,
+                codedHeight: activeEncodeH,
+                timestamp: timestampUs,
+                duration: frameDurUs,
+              });
+            } catch {
+              if (!wantsCanvasFrame) {
+                cachedImageData = blitRgbaTopDownToCanvas2D(
+                  rgbaPixels,
+                  renderW,
+                  renderH,
+                  srcCanvas2D,
+                  srcCtx2D,
+                  undefined,
+                  null,
+                  cachedImageData,
+                );
+              }
+              vf = new g.VideoFrame(encodeCanvas2D, {
+                timestamp: timestampUs,
+                duration: frameDurUs,
+              });
+            }
           }
           const forceKey = cpBoundary || fIdx === startFrame;
           encoder.encode(vf, { keyFrame: forceKey });
@@ -12652,11 +12878,9 @@ export class PlanetarySandboxEngine {
           };
         } else {
           const rCur = this.planet.baseRadius;
-          this.tractorTelemetry = {
-            ...createIdleTractorTelemetry(),
-            localGravityMs2: computeGravityMagnitude(rCur, gravParams),
-            escapeVelocityMs: computeEscapeVelocity(rCur, gravParams),
-          };
+          this._idleTractorTelemetry.localGravityMs2 = computeGravityMagnitude(rCur, gravParams);
+          this._idleTractorTelemetry.escapeVelocityMs = computeEscapeVelocity(rCur, gravParams);
+          this.tractorTelemetry = this._idleTractorTelemetry;
         }
         this.metabolism.advanceAsync(dt, 2);
         this.planet.runWithoutHistory(() => {
@@ -12671,11 +12895,10 @@ export class PlanetarySandboxEngine {
         this.syncMetabolismReadOnlyVisuals(false);
 
         if (this.geologicalVisuals) {
-          const geoSnap = this.metabolism.getSummarySnapshot();
           this.geologicalVisuals.update(
             this.simTimeSec,
             this.planet.baseRadius,
-            geoSnap.geologicalStats,
+            this.metabolism.getGeologicalStatsFast(),
             this.hasWorld,
           );
           this.syncOceanSeaMeshScale();
@@ -12695,13 +12918,12 @@ export class PlanetarySandboxEngine {
               this.metabolismUiOpen);
           const showCell = showVisGroup && Boolean(this.config.showProtocell3d ?? true);
           const showPicPts = showVisGroup;
-          const metabSnap = this.metabolism.getSummarySnapshot();
           this.protocellVisual.update(
             dt,
             this.simTimeSec,
             zoneCenter,
             zoneHalf,
-            metabSnap.cellularBio,
+            this.metabolism.getCellularBioFast(),
             showCell,
             showPicPts,
           );
@@ -12869,77 +13091,104 @@ export class PlanetarySandboxEngine {
       }
     }
     const meshT0 = performance.now();
-    if (
-      !this.planet.isHighResStreaming ||
-      !this.lastHighResHideMacro ||
-      this.highResActiveCount === 0
-    ) {
-      this.updateChunksWithLod(this.isSoftware ? 8 : 14);
-    }
-    const smoothFrameMs = this.frameTimeSmooth;
-    const underStress = smoothFrameMs > 24;
-    const severeStress = smoothFrameMs > 38;
-    const streamScale = clamp(this.config.horizonStreamBudget ?? 1.0, 0.25, 3.0);
-    const baseStreamBudget =
-      this.config.lodMode === 0
-        ? this.isSoftware
-          ? 16
-          : severeStress
-            ? 18
-            : 40
-        : this.isSoftware
-          ? 10
-          : severeStress
-            ? 8
-            : underStress
-              ? 14
-              : 24;
-    const streamBudget = clamp(Math.round(baseStreamBudget * streamScale), 6, 96);
-    const baseTimeBudgetMs =
-      this.config.lodMode === 0
-        ? this.isSoftware
-          ? 4.0
-          : 7.5
-        : this.isSoftware
-          ? 2.8
-          : severeStress
-            ? 2.5
-            : underStress
-              ? 3.8
-              : 5.5;
-    const streamTimeBudgetMs = clamp(baseTimeBudgetMs * streamScale, 1.5, 18.0);
-    let previewStreamOverride:
-      | {
-          focus: readonly [number, number, number];
-          dist: number;
-          lodModeOverride?: LodMode;
-        }
-      | undefined;
-    if (this.directorPreviewPlan && this.directorPreviewAnchor) {
-      const dur = Math.max(0.25, this.directorPreviewPlan.durationSec);
-      const u = clamp(this.directorPreviewTime / dur, 0, 1);
-      const pose = evaluateDirectorPose(
-        this.directorPreviewPlan,
-        u,
-        this.directorPreviewAnchor,
-      );
-      previewStreamOverride = {
-        focus: pose.streamFocus,
-        dist: pose.streamDist,
-        lodModeOverride: this.directorPreviewPlan.forceMaxVoxelDetail ? 0 : this.config.lodMode,
-      };
-    }
+    const gpuInstancingNow = this.isGpuVoxelInstancingActive();
+    if (!gpuInstancingNow) {
+      if (
+        !this.planet.isHighResStreaming ||
+        !this.lastHighResHideMacro ||
+        this.highResActiveCount === 0
+      ) {
+        this.updateChunksWithLod(this.isSoftware ? 8 : 14);
+      }
+      const smoothFrameMs = this.frameTimeSmooth;
+      const underStress = smoothFrameMs > 24;
+      const severeStress = smoothFrameMs > 38;
+      const streamScale = clamp(this.config.horizonStreamBudget ?? 1.0, 0.25, 3.0);
+      const baseStreamBudget =
+        this.config.lodMode === 0
+          ? this.isSoftware
+            ? 16
+            : severeStress
+              ? 18
+              : 40
+          : this.isSoftware
+            ? 10
+            : severeStress
+              ? 8
+              : underStress
+                ? 14
+                : 24;
+      const streamBudget = clamp(Math.round(baseStreamBudget * streamScale), 6, 96);
+      const baseTimeBudgetMs =
+        this.config.lodMode === 0
+          ? this.isSoftware
+            ? 4.0
+            : 7.5
+          : this.isSoftware
+            ? 2.8
+            : severeStress
+              ? 2.5
+              : underStress
+                ? 3.8
+                : 5.5;
+      const streamTimeBudgetMs = clamp(baseTimeBudgetMs * streamScale, 1.5, 18.0);
+      let previewStreamOverride:
+        | {
+            focus: readonly [number, number, number];
+            dist: number;
+            lodModeOverride?: LodMode;
+          }
+        | undefined;
+      if (this.directorPreviewPlan && this.directorPreviewAnchor) {
+        const dur = Math.max(0.25, this.directorPreviewPlan.durationSec);
+        const u = clamp(this.directorPreviewTime / dur, 0, 1);
+        const pose = evaluateDirectorPose(
+          this.directorPreviewPlan,
+          u,
+          this.directorPreviewAnchor,
+        );
+        previewStreamOverride = {
+          focus: pose.streamFocus,
+          dist: pose.streamDist,
+          lodModeOverride: this.directorPreviewPlan.forceMaxVoxelDetail ? 0 : this.config.lodMode,
+        };
+      }
 
-    this.updateHighResStreaming(
-      hoveredHit,
-      streamBudget,
-      previewStreamOverride,
-      streamTimeBudgetMs,
-    );
+      this.updateHighResStreaming(
+        hoveredHit,
+        streamBudget,
+        previewStreamOverride,
+        streamTimeBudgetMs,
+      );
+    }
     if (this.config.showChunkBounds && this.chunkBoundsDirty) {
       this.refreshChunkBoundsOverlay();
     }
     meshBuildMsThisFrame += performance.now() - meshT0;
+
+    // Lightweight adaptive DPR guard: prevents fill-rate collapse on mobile/integrated GPUs under sustained stress
+    if (this.phase === 'playing' && !this.isSoftware && !this.backendDiagnostic.isSoftwareRenderer) {
+      if (this.frameTimeSmooth > 28) {
+        this.stressAccumSec += dt;
+        this.recoveryAccumSec = 0;
+        if (this.stressAccumSec >= 1.2 && this.adaptiveDprScale > 0.72) {
+          this.adaptiveDprScale = this.adaptiveDprScale > 0.86 ? 0.85 : 0.72;
+          this.stressAccumSec = 0;
+          this.applyEffectivePixelRatio();
+        }
+      } else if (this.frameTimeSmooth < 18 && this.adaptiveDprScale < 0.99) {
+        this.recoveryAccumSec += dt;
+        this.stressAccumSec = 0;
+        if (this.recoveryAccumSec >= 3.2) {
+          this.adaptiveDprScale = Math.min(1.0, this.adaptiveDprScale + 0.13);
+          this.recoveryAccumSec = 0;
+          this.applyEffectivePixelRatio();
+        }
+      } else {
+        this.stressAccumSec = Math.max(0, this.stressAccumSec - dt * 0.5);
+        this.recoveryAccumSec = Math.max(0, this.recoveryAccumSec - dt * 0.5);
+      }
+    }
 
     const activeFocusDist = Math.max(
       this.planet.nativeVoxelSize * 0.5,
@@ -12984,6 +13233,11 @@ export class PlanetarySandboxEngine {
     ) {
       return;
     }
+    const now = performance.now();
+    if (now - this.lastGpuTimestampPollMs < 220) {
+      return;
+    }
+    this.lastGpuTimestampPollMs = now;
     this.gpuTimestampInFlight = true;
     void this.renderer
       .resolveTimestampsAsync('render')
@@ -13382,6 +13636,22 @@ export class PlanetarySandboxEngine {
       this.sunDirUniform.z,
     ];
 
+    if (this.isHardwareWebGpu() && this.gpuMultiphaseFluid && (this.config.gpuMultiphaseFluidEnabled ?? true)) {
+      this.gpuMultiphaseFluid.syncUniforms({
+        planetRadius: this.planet.baseRadius,
+        surfaceAtm: this.config.atmosphere.surfacePressureAtm,
+        gravityScale: this.config.gravityScale,
+        pressureScale: this.config.fluidPressureScale ?? 1.0,
+        ambientTempK: 288.0 + computeGreenhouseBoostC(this.config.atmosphere),
+        fluidGeoCoupling: this.config.fluidGeoCouplingEnabled ?? true,
+        cutawayActive: this.planet.isInteriorCutawayEnabled(),
+      });
+      this.gpuMultiphaseFluid.dispatchStep(this.renderer, dt);
+      if (this.gpuMultiphaseFluid.didCouplingDispatchLastStep) {
+        this.gpuVoxelPipeline?.noteFluidCouplingUpdated();
+      }
+    }
+
     if (this.isHardwareWebGpu() && this.gpuVoxelPipeline && (this.config.gpuVoxelPipelineEnabled ?? true)) {
       this.gpuVoxelPipeline.syncUniforms({
         planetRadius: this.planet.baseRadius,
@@ -13395,27 +13665,9 @@ export class PlanetarySandboxEngine {
         bloomEnabled: this.config.renderQuality.bloomEnabled,
       });
 
-      this.gpuVoxelExtractCooldown -= dt;
       const doExtract =
-        this.isGpuVoxelInstancingActive() &&
-        (this.gpuVoxelPipeline.needsSurfaceExtract || this.gpuVoxelExtractCooldown <= 0);
-      if (doExtract) {
-        this.gpuVoxelExtractCooldown = 0.08;
-      }
+        this.isGpuVoxelInstancingActive() && this.gpuVoxelPipeline.needsSurfaceExtract;
       this.gpuVoxelPipeline.dispatchStep(this.renderer, dt, doExtract);
-    }
-
-    if (this.isHardwareWebGpu() && this.gpuMultiphaseFluid && (this.config.gpuMultiphaseFluidEnabled ?? true)) {
-      this.gpuMultiphaseFluid.syncUniforms({
-        planetRadius: this.planet.baseRadius,
-        surfaceAtm: this.config.atmosphere.surfacePressureAtm,
-        gravityScale: this.config.gravityScale,
-        pressureScale: this.config.fluidPressureScale ?? 1.0,
-        ambientTempK: 288.0 + computeGreenhouseBoostC(this.config.atmosphere),
-        fluidGeoCoupling: this.config.fluidGeoCouplingEnabled ?? true,
-        cutawayActive: this.planet.isInteriorCutawayEnabled(),
-      });
-      this.gpuMultiphaseFluid.dispatchStep(this.renderer, dt);
     }
 
     // Drain solidified magma -> Basalt & pressurized hydraulic erosion from both GPU & CPU fluid solvers
@@ -13557,6 +13809,7 @@ export class PlanetarySandboxEngine {
     this.oceanMaterial = null;
 
     if (this.renderer) {
+      this.disposeGpuSsaaResources();
       this.disposeRenderPipeline();
       const dom = this.renderer.domElement;
       dom.removeEventListener('pointerdown', this.handlePointerDown);

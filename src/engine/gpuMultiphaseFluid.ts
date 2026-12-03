@@ -232,18 +232,26 @@ export class GpuMultiphaseFluidSolver {
 
   // Zero-Readback Instanced Particle Mesh
   public readonly particleMesh: THREE.InstancedMesh;
-  public readonly particleMaterial: THREE.MeshPhysicalNodeMaterial;
+  public readonly particleMaterial: THREE.MeshStandardNodeMaterial;
 
   // Ring-buffer CPU write cursor for injecting bursts into GPU buffer cleanly
   private writeCursor = 0;
   private particleCountHint = 0;
   private activeSlotCeiling = 0;
   private prevFluidGeoCoupled = false;
+  private lastCouplingAtMs = -1000;
+  public readonly couplingIntervalMs = 64;
+  public didCouplingDispatchLastStep = false;
   private readonly pendingRanges: Array<[number, number]> = [];
 
   // Telemetry & Async Geo Feedback Readback State
   private readbackInFlight = false;
-  private lastReadbackAtMs = 0;
+  private lastReadbackAtMs = -1000;
+  public readonly readbackCooldownMs = 120;
+  private fluidStepDispatchCount = 0;
+  private couplingDispatchCount = 0;
+  private skippedCouplingCount = 0;
+  private readbackCount = 0;
   public liveTotalParticles = 0;
   public liveWaterCount = 0;
   public liveMagmaCount = 0;
@@ -836,8 +844,9 @@ export class GpuMultiphaseFluidSolver {
     }
 
     // Zero-Readback GPU Instanced Multiphase Fluid Renderer
-    // Bind particle buffers as StorageInstancedBufferAttributes and pass to fragment via varyings
-    const sphereGeo = new THREE.IcosahedronGeometry(1.0, 1);
+    // Use detail=0 IcosahedronGeometry (20 tris instead of 80 -> 75% lower vertex cost)
+    // and MeshStandardNodeMaterial without shadow receiving to prevent mobile fill-rate collapse.
+    const sphereGeo = new THREE.IcosahedronGeometry(1.0, 0);
     sphereGeo.setAttribute('aFluidPosPhase', this.posPhaseAttr);
     sphereGeo.setAttribute('aFluidVelTemp', this.velTempAttr);
     sphereGeo.setAttribute('aFluidThermo', this.thermoAttr);
@@ -849,7 +858,7 @@ export class GpuMultiphaseFluidSolver {
     const vVelTemp = varying(velTempAttrNode, 'vGpuFluidVelTemp');
     const vThermo = varying(thermoAttrNode, 'vGpuFluidThermo');
 
-    const mat = new THREE.MeshPhysicalNodeMaterial();
+    const mat = new THREE.MeshStandardNodeMaterial();
     mat.transparent = true;
 
     mat.positionNode = Fn(() => {
@@ -922,12 +931,6 @@ export class GpuMultiphaseFluidSolver {
       return select(isMagma, float(0.45), select(isSteam, float(0.92), float(0.08)));
     })();
 
-    mat.clearcoatNode = Fn(() => {
-      const state = vPosPhase.w;
-      return select(state.greaterThan(0.5).and(state.lessThan(1.5)), float(0.85), float(0.0));
-    })();
-    mat.clearcoatRoughnessNode = float(0.08);
-
     mat.opacityNode = Fn(() => {
       const state = vPosPhase.w;
       const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
@@ -948,7 +951,7 @@ export class GpuMultiphaseFluidSolver {
     this.particleMesh.instanceMatrix.needsUpdate = true;
     this.particleMesh.frustumCulled = false;
     this.particleMesh.castShadow = false;
-    this.particleMesh.receiveShadow = true;
+    this.particleMesh.receiveShadow = false;
     this.particleMesh.count = 0;
     this.particleMesh.visible = false;
   }
@@ -1258,9 +1261,26 @@ export class GpuMultiphaseFluidSolver {
     this.uParticleSize.value = Math.max(0.01, 0.21 * (params.planetRadius / 13.0));
   }
 
+  public getPerformanceCounters(): {
+    fluidStepDispatchCount: number;
+    couplingDispatchCount: number;
+    skippedCouplingCount: number;
+    readbackCount: number;
+  } {
+    return {
+      fluidStepDispatchCount: this.fluidStepDispatchCount,
+      couplingDispatchCount: this.couplingDispatchCount,
+      skippedCouplingCount: this.skippedCouplingCount,
+      readbackCount: this.readbackCount,
+    };
+  }
+
   public dispatchStep(renderer: THREE.WebGPURenderer, dtSec: number, allowReadback = true): void {
     const dispatchCount = computeAdaptiveFluidDispatchCount(this.activeSlotCeiling, this.maxParticles);
-    if (dispatchCount === 0) return;
+    if (dispatchCount === 0) {
+      this.didCouplingDispatchLastStep = false;
+      return;
+    }
     const t0 = performance.now();
     this.uDt.value = Math.max(0.002, Math.min(0.04, dtSec));
 
@@ -1275,12 +1295,33 @@ export class GpuMultiphaseFluidSolver {
       this.g2pAdvectNode,
     ];
     const couplingOn = (Number(this.uFluidGeoCoupling.value) || 0) > 0.5;
-    if (this.fluidToVoxelNode && (couplingOn || this.prevFluidGeoCoupled)) {
-      passes.push(this.fluidToVoxelNode);
-      this.prevFluidGeoCoupled = couplingOn;
+    let ranCoupling = false;
+    if (this.fluidToVoxelNode) {
+      if (!couplingOn && this.prevFluidGeoCoupled) {
+        // Flush zeros once when coupling is switched off
+        passes.push(this.fluidToVoxelNode);
+        this.prevFluidGeoCoupled = false;
+        ranCoupling = true;
+      } else if (
+        couplingOn &&
+        (!this.prevFluidGeoCoupled || (t0 - this.lastCouplingAtMs) >= this.couplingIntervalMs)
+      ) {
+        passes.push(this.fluidToVoxelNode);
+        this.prevFluidGeoCoupled = true;
+        this.lastCouplingAtMs = t0;
+        ranCoupling = true;
+      } else if (couplingOn) {
+        this.skippedCouplingCount++;
+      }
     }
+    this.didCouplingDispatchLastStep = ranCoupling;
+    if (ranCoupling) {
+      this.couplingDispatchCount++;
+    }
+
     try {
       renderer.compute(passes);
+      this.fluidStepDispatchCount++;
       if (this.pendingRanges.length > 0) {
         this.pendingRanges.length = 0;
         this.posPhaseAttr.clearUpdateRanges();
@@ -1302,9 +1343,10 @@ export class GpuMultiphaseFluidSolver {
   private scheduleReadback(renderer: THREE.WebGPURenderer): void {
     if (this.readbackInFlight) return;
     const now = performance.now();
-    if (now - this.lastReadbackAtMs < 80) return;
+    if (now - this.lastReadbackAtMs < this.readbackCooldownMs) return;
     this.readbackInFlight = true;
     this.lastReadbackAtMs = now;
+    this.readbackCount++;
 
     void renderer
       .getArrayBufferAsync(this.countersAtomicAttr)

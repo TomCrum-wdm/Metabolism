@@ -247,6 +247,11 @@ export class MetabolismSimRunner {
   private faultFractureVoxels = 0;
   private seaLevelOffsetM = 0;
   private manualGeoEventSeq = 0;
+  private lastGpuReadbackMs = -1000;
+  private cachedCellularBioKey = '';
+  private cachedCellularBioValue: CellularBioTelemetry | null = null;
+  private cachedSummaryKey = '';
+  private cachedSummaryValue: MetabolismSummarySnapshot | null = null;
 
   private simAccumulatorSec = 0;
   private readonly maxHistory = 140;
@@ -987,8 +992,12 @@ export class MetabolismSimRunner {
       this.gpuSimTimeSec += dtSec;
       this.gpuShaderRevision++;
 
-      if (this.gpuStepCounter % 6 === 0) {
-        this.gpuSolver.scheduleAsyncReadback(this.gpuRendererRef);
+      if (this.gpuStepCounter % 12 === 0) {
+        const now = performance.now();
+        if (now - this.lastGpuReadbackMs >= 150) {
+          this.lastGpuReadbackMs = now;
+          this.gpuSolver.scheduleAsyncReadback(this.gpuRendererRef);
+        }
       }
 
       const prevTel = this.gpuLastTelemetry ?? this.grid.lastTelemetry;
@@ -999,7 +1008,7 @@ export class MetabolismSimRunner {
         prevTel,
       );
       this.gpuLastTelemetry = tel;
-      if (this.gpuStepCounter % 6 === 0) {
+      if (this.gpuStepCounter % 12 === 0) {
         this.recordHistory(tel);
       }
       return tel;
@@ -1609,21 +1618,102 @@ export class MetabolismSimRunner {
     return this.grid.getReadOnlyRenderView();
   }
 
-  public getSummarySnapshot(): MetabolismSummarySnapshot {
+  public getRenderRevisionFast(): number {
+    const gpuActive = this.computeBackend === 'webgpu' && this.gpuSolver !== null;
+    return gpuActive ? this.gpuShaderRevision : this.grid.getReadOnlyRenderView().revision;
+  }
+
+  public getSeaLevelOffsetFast(): number {
+    return Number(this.seaLevelOffsetM.toFixed(2));
+  }
+
+  public getCellularBioFast(): CellularBioTelemetry {
     const gpuActive = this.computeBackend === 'webgpu' && this.gpuSolver !== null;
     const telemetry = gpuActive
       ? (this.gpuLastTelemetry ?? this.grid.lastTelemetry)
       : this.grid.lastTelemetry;
-    const cellularBio = computeCellularBioTelemetry(this.grid.hypergraph, telemetry);
+    const key = `${this.grid.hypergraph.id}|${telemetry.stepIndex}|${this.computeBackend}|${this.calibrationHistoryCount}`;
+    if (this.cachedCellularBioValue && this.cachedCellularBioKey === key) {
+      return this.cachedCellularBioValue;
+    }
+    const bio = computeCellularBioTelemetry(this.grid.hypergraph, telemetry);
+    this.cachedCellularBioKey = key;
+    this.cachedCellularBioValue = bio;
+    return bio;
+  }
+
+  public getGeologicalStatsFast(): GeologicalEvolutionStats {
     return {
+      geologicalAgeMyr: Number(this.geologicalAgeMyr.toFixed(2)),
+      activeVolcanoCount: this.activeVolcanoes.length || this.totalVolcanoCount,
+      activeVolcanoes: this.activeVolcanoes,
+      quakeCount: this.totalQuakeCount,
+      lastQuakeMagMw: this.lastQuakeMagMw,
+      recentQuakes: this.recentQuakes,
+      upliftedVoxels: this.upliftedVoxels,
+      erodedVoxels: this.erodedVoxels,
+      volcanicConeVoxels: this.volcanicConeVoxels,
+      faultFractureVoxels: this.faultFractureVoxels,
+      seaLevelOffsetM: Number(this.seaLevelOffsetM.toFixed(2)),
+      recentGeoEvents: this.recentGeoEvents,
+    };
+  }
+
+  public getSummarySnapshot(): MetabolismSummarySnapshot {
+    const gpuActive = this.computeBackend === 'webgpu' && this.gpuSolver !== null;
+    const simRev = gpuActive ? this.gpuStepCounter : this.grid.revision;
+    const renderRev = gpuActive ? this.gpuShaderRevision : this.grid.getReadOnlyRenderView().revision;
+    const summaryKey = [
+      this.mode,
+      this.grid.boundaryMode,
+      this.running ? 1 : 0,
+      this.timeScale,
+      this.visualChannel,
+      simRev,
+      renderRev,
+      this.computeBackend,
+      this.resolutionCells,
+      this.history.length,
+      this.couplingRegistry.listZones().length,
+      this.calibrationHistoryCount,
+      this.autoCalibrateEnabled ? 1 : 0,
+      this.totalMineralizedVoxels,
+      this.totalCorrodedVoxels,
+      this.feedbackEventLogs.length,
+      this.geologicalAgeMyr.toFixed(2),
+      this.totalQuakeCount,
+      this.totalVolcanoCount,
+      this.manualGeoEventSeq,
+      this.feedbackConfig.thermalFeedbackEnabled ? 1 : 0,
+      this.feedbackConfig.mineralizationEnabled ? 1 : 0,
+      this.feedbackConfig.thermalGain,
+      this.feedbackConfig.mineralizationRate,
+      this.feedbackConfig.mineralThresholdConc,
+      this.geologicalConfig.tectonicEvolutionEnabled ? 1 : 0,
+      this.geologicalConfig.hydrologyCouplingEnabled ? 1 : 0,
+      this.geologicalConfig.epochAcceleration,
+      this.geologicalConfig.volcanismSensitivity,
+      this.geologicalConfig.seismicitySensitivity,
+      this.geologicalConfig.erosionSensitivity,
+    ].join('|');
+
+    if (this.cachedSummaryValue && this.cachedSummaryKey === summaryKey) {
+      return this.cachedSummaryValue;
+    }
+
+    const telemetry = gpuActive
+      ? (this.gpuLastTelemetry ?? this.grid.lastTelemetry)
+      : this.grid.lastTelemetry;
+    const cellularBio = this.getCellularBioFast();
+    const snap: MetabolismSummarySnapshot = {
       mode: this.mode,
       boundaryMode: this.grid.boundaryMode,
       running: this.running,
       timeScale: this.timeScale,
       fixedDtSec: this.fixedDtSec,
       visualChannel: this.visualChannel,
-      simRevision: gpuActive ? this.gpuStepCounter : this.grid.revision,
-      renderRevision: gpuActive ? this.gpuShaderRevision : this.grid.getReadOnlyRenderView().revision,
+      simRevision: simRev,
+      renderRevision: renderRev,
       computeBackend: this.computeBackend,
       webGpuSupported: this.webGpuSupported,
       resolutionCells: this.resolutionCells,
@@ -1665,6 +1755,9 @@ export class MetabolismSimRunner {
       },
       bifurcationReport: this.bifurcationReport,
     };
+    this.cachedSummaryKey = summaryKey;
+    this.cachedSummaryValue = snap;
+    return snap;
   }
 }
 

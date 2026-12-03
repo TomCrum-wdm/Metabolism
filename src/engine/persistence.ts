@@ -4,8 +4,9 @@ import { PlayerLocomotionMode, UiLayoutMode } from './locomotion';
 import { encodeSeedCode, PlanetSeedConfig, VoxelPlanetSnapshot } from './voxelPlanet';
 
 const DB_NAME = 'TerraSphereDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'planet_saves';
+const STORE_META_NAME = 'planet_save_meta';
 const PREFS_KEY = 'terrasphere_prefs_v1';
 export const AUTOSAVE_SLOT_ID = '__autosave__';
 export const HANDOFF_SLOT_PREFIX = '__handoff__';
@@ -31,6 +32,46 @@ export interface PlanetSaveSummary {
   radius: number;
   waterParticles: number;
   isAutosave: boolean;
+}
+
+export function extractSaveSummary(s: PlanetSavePayload): PlanetSaveSummary {
+  return {
+    id: s.id,
+    name: s.name,
+    updatedAt: s.updatedAt,
+    seed: s.planet.seedConfig.seed,
+    radius: s.planet.seedConfig.radius,
+    waterParticles: s.fluid.activeCount,
+    isAutosave: s.id === AUTOSAVE_SLOT_ID,
+  };
+}
+
+export function upsertSaveSummaryInList(
+  prev: PlanetSaveSummary[],
+  summary: PlanetSaveSummary,
+): PlanetSaveSummary[] {
+  if (summary.id.startsWith(HANDOFF_SLOT_PREFIX)) {
+    return prev;
+  }
+  const filtered = prev.filter((item) => item.id !== summary.id);
+  filtered.push(summary);
+  filtered.sort((a, b) => b.updatedAt - a.updatedAt);
+  return filtered;
+}
+
+export function computeAutosaveStateKey(params: {
+  seed: number;
+  voxelRevision: number;
+  waterCount: number;
+  gravityScale: number;
+  sunElevationDeg: number;
+  sunAzimuthDeg: number;
+  playerPos: readonly [number, number, number];
+}): string {
+  const px = Math.round(params.playerPos[0] * 10);
+  const py = Math.round(params.playerPos[1] * 10);
+  const pz = Math.round(params.playerPos[2] * 10);
+  return `${params.seed}|${params.voxelRevision}|${params.waterCount}|${params.gravityScale.toFixed(2)}|${Math.round(params.sunElevationDeg)}|${Math.round(params.sunAzimuthDeg)}|${px},${py},${pz}`;
 }
 
 export interface StoredUserPrefs {
@@ -73,6 +114,9 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(STORE_META_NAME)) {
+        db.createObjectStore(STORE_META_NAME, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
@@ -83,9 +127,13 @@ export async function savePlanetToDb(payload: PlanetSavePayload): Promise<void> 
   const db = await openDb();
   try {
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      store.put(payload);
+      const hasMeta = db.objectStoreNames.contains(STORE_META_NAME);
+      const stores = hasMeta ? [STORE_NAME, STORE_META_NAME] : [STORE_NAME];
+      const tx = db.transaction(stores, 'readwrite');
+      tx.objectStore(STORE_NAME).put(payload);
+      if (hasMeta && !payload.id.startsWith(HANDOFF_SLOT_PREFIX)) {
+        tx.objectStore(STORE_META_NAME).put(extractSaveSummary(payload));
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('Save transaction failed'));
     });
@@ -119,25 +167,44 @@ export async function listPlanetSavesFromDb(): Promise<PlanetSaveSummary[]> {
   try {
     const db = await openDb();
     try {
-      const all = await new Promise<PlanetSavePayload[]>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readonly');
+      const hasMeta = db.objectStoreNames.contains(STORE_META_NAME);
+      if (hasMeta) {
+        const metaRows = await new Promise<PlanetSaveSummary[]>((resolve, reject) => {
+          const tx = db.transaction(STORE_META_NAME, 'readonly');
+          const req = tx.objectStore(STORE_META_NAME).getAll();
+          req.onsuccess = () => resolve((req.result as PlanetSaveSummary[]) ?? []);
+          req.onerror = () => reject(req.error);
+        });
+        if (metaRows.length > 0) {
+          return metaRows
+            .filter((s) => !s.id.startsWith(HANDOFF_SLOT_PREFIX))
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+        }
+      }
+
+      // One-time cursor migration when legacy v1 records exist without metadata entries
+      const summaries: PlanetSaveSummary[] = [];
+      await new Promise<void>((resolve, reject) => {
+        const stores = hasMeta ? [STORE_NAME, STORE_META_NAME] : [STORE_NAME];
+        const tx = db.transaction(stores, hasMeta ? 'readwrite' : 'readonly');
         const store = tx.objectStore(STORE_NAME);
-        const req = store.getAll();
-        req.onsuccess = () => resolve((req.result as PlanetSavePayload[]) ?? []);
-        req.onerror = () => reject(req.error);
+        const metaStore = hasMeta ? tx.objectStore(STORE_META_NAME) : null;
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return;
+          const val = cursor.value as PlanetSavePayload | undefined;
+          if (val && !val.id.startsWith(HANDOFF_SLOT_PREFIX)) {
+            const sum = extractSaveSummary(val);
+            summaries.push(sum);
+            metaStore?.put(sum);
+          }
+          cursor.continue();
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
       });
-      return all
-        .filter((s) => !s.id.startsWith(HANDOFF_SLOT_PREFIX))
-        .map((s) => ({
-          id: s.id,
-          name: s.name,
-          updatedAt: s.updatedAt,
-          seed: s.planet.seedConfig.seed,
-          radius: s.planet.seedConfig.radius,
-          waterParticles: s.fluid.activeCount,
-          isAutosave: s.id === AUTOSAVE_SLOT_ID,
-        }))
-        .sort((a, b) => b.updatedAt - a.updatedAt);
+      return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
     } finally {
       db.close();
     }
@@ -151,9 +218,13 @@ export async function deletePlanetSaveFromDb(id: string): Promise<void> {
     const db = await openDb();
     try {
       await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        store.delete(id);
+        const hasMeta = db.objectStoreNames.contains(STORE_META_NAME);
+        const stores = hasMeta ? [STORE_NAME, STORE_META_NAME] : [STORE_NAME];
+        const tx = db.transaction(stores, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(id);
+        if (hasMeta) {
+          tx.objectStore(STORE_META_NAME).delete(id);
+        }
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });

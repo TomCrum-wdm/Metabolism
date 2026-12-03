@@ -964,9 +964,13 @@ export class MetabolismSimRunner {
 
     if (this.autoCalibrateEnabled) {
       this.autoCalibrateTimerSec += renderDtSec;
-      if (this.autoCalibrateTimerSec >= 2.2) {
+      if (this.autoCalibrateTimerSec >= 4.0) {
         this.autoCalibrateTimerSec = 0;
-        this.runMicroCalibration();
+        this.runMicroCalibration(undefined, {
+          particleCount: 256,
+          microSteps: 24,
+          microDtSec: 0.004,
+        });
       }
     }
     return stepped;

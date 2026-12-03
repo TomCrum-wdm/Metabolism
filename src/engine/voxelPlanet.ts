@@ -2214,10 +2214,10 @@ export class VoxelPlanet {
     for (let r = startR - stepR; r >= minR; r -= stepR) {
       const val = this.sampleDensity(dx * r, dy * r, dz * r);
       if (val >= 0) {
-        if (!this.isHighResStreaming) return r;
         let loAir = prevR;
         let hiSolid = r;
-        for (let b = 0; b < 28; b++) {
+        const refineSteps = 44;
+        for (let b = 0; b < refineSteps; b++) {
           const mid = 0.5 * (loAir + hiSolid);
           if (this.sampleDensity(dx * mid, dy * mid, dz * mid) >= 0) {
             hiSolid = mid;

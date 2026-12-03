@@ -36,6 +36,7 @@ import {
   formatPlayerScaleLabel,
   MAX_PLAYER_SCALE,
   MIN_PLAYER_SCALE,
+  resolveScaledSurfaceContact,
   resolveSphericalCoreUp,
   stabilizeRadialAnchor,
   transportCameraForwardOnSphere,
@@ -182,7 +183,21 @@ import {
   formatSpeedMetric,
   NEXT_LOCOMOTION_MODE,
 } from './locomotion';
-import { loadStoredPrefs, saveStoredPrefs } from './persistence';
+import {
+  AUTOSAVE_SLOT_ID,
+  computeAutosaveStateKey,
+  extractSaveSummary,
+  HANDOFF_SLOT_PREFIX,
+  loadStoredPrefs,
+  PlanetSavePayload,
+  saveStoredPrefs,
+  upsertSaveSummaryInList,
+} from './persistence';
+import {
+  buildTerrainSubVoxelPbrBundle,
+  buildWaterWaveNormalNode,
+} from './tslVolumetrics';
+import { uniform, vec3 } from 'three/tsl';
 import {
   compareSemver,
   evaluateVersionComparison,
@@ -4532,5 +4547,227 @@ test('renderQuality resolves balanced mobile defaults and adaptive DPR caps clea
   assert.equal(resolveAdaptiveDprCap(2.5, true, true, 0.72), 1.0);
   assert.ok(Math.abs(resolveAdaptiveDprCap(2.0, true, false, 0.72) - 1.08) < 1e-6);
 });
+
+test('Lightweight save metadata & autosave dirty-checking exclude blobs and skip redundant snapshots', () => {
+  const dummyPlanetSnap = {
+    version: 1,
+    seedConfig: { ...DEFAULT_SEED_CONFIG, seed: 777123, radius: 13.0 },
+    gridN: 2,
+    cellsPerAxis: 1,
+    worldHalf: 15,
+    voxelSize: 15,
+    density: new Float32Array(8),
+    material: new Uint8Array(8),
+  } as unknown as PlanetSavePayload['planet'];
+
+  const dummyFluidSnap = {
+    activeCount: 412,
+    positions: new Float32Array(0),
+    velocities: new Float32Array(0),
+  } as unknown as PlanetSavePayload['fluid'];
+
+  const autosavePayload: PlanetSavePayload = {
+    id: AUTOSAVE_SLOT_ID,
+    name: '自动存档',
+    updatedAt: 2000,
+    planet: dummyPlanetSnap,
+    fluid: dummyFluidSnap,
+    playerPos: [0, 13.2, 0],
+    playerFwd: [0, 0, -1],
+    gravityScale: 1.0,
+    sunElevationDeg: 35,
+    sunAzimuthDeg: 110,
+  };
+
+  const summary = extractSaveSummary(autosavePayload);
+  assert.equal(summary.id, AUTOSAVE_SLOT_ID);
+  assert.equal(summary.isAutosave, true);
+  assert.equal(summary.seed, 777123);
+  assert.equal(summary.waterParticles, 412);
+  assert.equal('planet' in (summary as unknown as Record<string, unknown>), false);
+  assert.equal('fluid' in (summary as unknown as Record<string, unknown>), false);
+
+  const manualOld = { ...summary, id: 'slot_1', name: '手动存档', updatedAt: 1000, isAutosave: false };
+  const handoff = { ...summary, id: `${HANDOFF_SLOT_PREFIX}abc`, updatedAt: 9999, isAutosave: false };
+
+  let list = upsertSaveSummaryInList([manualOld], handoff);
+  assert.equal(list.length, 1, 'Tab handoff slots must never pollute user save list');
+
+  list = upsertSaveSummaryInList(list, summary);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].id, AUTOSAVE_SLOT_ID, 'Newest save must sort to top');
+
+  const updatedManual = { ...manualOld, updatedAt: 5000 };
+  list = upsertSaveSummaryInList(list, updatedManual);
+  assert.equal(list[0].id, 'slot_1');
+  assert.equal(list.length, 2);
+
+  const baseParams = {
+    seed: 777123,
+    voxelRevision: 4,
+    waterCount: 412,
+    gravityScale: 1.0,
+    sunElevationDeg: 35,
+    sunAzimuthDeg: 110,
+    playerPos: [0.01, 13.22, -0.02] as const,
+  };
+  const keyA = computeAutosaveStateKey(baseParams);
+  const keyTinyDrift = computeAutosaveStateKey({
+    ...baseParams,
+    playerPos: [0.014, 13.224, -0.021] as const,
+  });
+  const keyEdited = computeAutosaveStateKey({
+    ...baseParams,
+    voxelRevision: 5,
+  });
+  assert.equal(keyA, keyTinyDrift, 'Sub-decimeter micro jitter should keep autosave key stable');
+  assert.notEqual(keyA, keyEdited, 'Terrain edit must dirty the autosave state key');
+});
+
+test('Tiny character (1e-4, 1e-6, 1e-9) stands without clipping/bouncing and jumps/jetpacks cleanly across macro and high-res planets', () => {
+  const macroPlanet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, seed: 303030, radius: 13.0, voxelRadius: 18 });
+  const hiPlanet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, seed: 303030, radius: 13.0, voxelRadius: 512 });
+
+  const simulateStandingAndWalking = (planet: VoxelPlanet, playerScale: number) => {
+    const planetScale = planet.baseRadius / 13.0;
+    const metrics = computeCharacterScaleMetrics(planetScale, playerScale, 1.0, planet.nativeVoxelSize);
+    const startDir: [number, number, number] = [0.28, 0.91, 0.30];
+    const dLen = Math.hypot(startDir[0], startDir[1], startDir[2]);
+    const ux = startDir[0] / dLen;
+    const uy = startDir[1] / dLen;
+    const uz = startDir[2] / dLen;
+
+    const surfR = planet.findSurfaceRadiusAlongRay(ux, uy, uz);
+    const pos: [number, number, number] = [
+      ux * (surfR + metrics.footRadius),
+      uy * (surfR + metrics.footRadius),
+      uz * (surfR + metrics.footRadius),
+    ];
+    const vel: [number, number, number] = [0, 0, 0];
+    let grounded = true;
+    const dt = 1 / 60;
+
+    // Settle initial contact
+    resolveScaledSurfaceContact({
+      pos,
+      vel,
+      up: [ux, uy, uz],
+      footRadius: metrics.footRadius,
+      wasGrounded: true,
+      allowGroundSnap: true,
+      sampleDensityAndNormal: (x, y, z, outN) => planet.sampleDensityAndNormal(x, y, z, outN),
+      sampleDensity: (x, y, z) => planet.sampleDensity(x, y, z),
+      findSurfaceRadiusAlongRay: (dx, dy, dz) => planet.findSurfaceRadiusAlongRay(dx, dy, dz),
+    });
+
+    const heights: number[] = [];
+    const tangentDir: [number, number, number] = [-uz, 0, ux];
+    const tLen = Math.hypot(tangentDir[0], tangentDir[1], tangentDir[2]) || 1;
+    const tx = tangentDir[0] / tLen;
+    const ty = tangentDir[1] / tLen;
+    const tz = tangentDir[2] / tLen;
+
+    for (let frame = 0; frame < 120; frame++) {
+      const rNow = Math.hypot(pos[0], pos[1], pos[2]) || 1;
+      const upNow: [number, number, number] = [pos[0] / rNow, pos[1] / rNow, pos[2] / rNow];
+      // Walk along sloped terrain for frames 30..90, stand still otherwise
+      if (frame >= 30 && frame < 90) {
+        vel[0] = tx * metrics.walkSpeed;
+        vel[1] = ty * metrics.walkSpeed;
+        vel[2] = tz * metrics.walkSpeed;
+      } else if (grounded) {
+        const damp = Math.exp(-16 * dt);
+        vel[0] *= damp;
+        vel[1] *= damp;
+        vel[2] *= damp;
+      }
+
+      // Scaled planetary gravity (matches updateExplorerPhysics: skip when stably grounded)
+      if (!grounded) {
+        const gAccel = 9.81 * metrics.gravityAccelScale;
+        vel[0] -= upNow[0] * gAccel * dt;
+        vel[1] -= upNow[1] * gAccel * dt;
+        vel[2] -= upNow[2] * gAccel * dt;
+      }
+
+      pos[0] += vel[0] * dt;
+      pos[1] += vel[1] * dt;
+      pos[2] += vel[2] * dt;
+
+      const res = resolveScaledSurfaceContact({
+        pos,
+        vel,
+        up: upNow,
+        footRadius: metrics.footRadius,
+        wasGrounded: grounded,
+        allowGroundSnap: true,
+        sampleDensityAndNormal: (x, y, z, outN) => planet.sampleDensityAndNormal(x, y, z, outN),
+        sampleDensity: (x, y, z) => planet.sampleDensity(x, y, z),
+        findSurfaceRadiusAlongRay: (dx, dy, dz) => planet.findSurfaceRadiusAlongRay(dx, dy, dz),
+      });
+      grounded = res.grounded;
+
+      const densityAtCenter = planet.sampleDensity(pos[0], pos[1], pos[2]);
+      assert.ok(
+        densityAtCenter < 0,
+        `scale=${playerScale} frame=${frame}: character center clipped solid (density=${densityAtCenter})`,
+      );
+      assert.equal(grounded, true, `scale=${playerScale} frame=${frame}: character lost ground contact / bounced`);
+      if (frame < 30 || frame >= 95) {
+        heights.push(Math.hypot(pos[0], pos[1], pos[2]));
+      }
+    }
+
+    // Idle frames 0..29 must stay rock steady (zero vertical oscillation or downhill creep)
+    const idleSlice = heights.slice(0, 30);
+    const maxIdle = Math.max(...idleSlice);
+    const minIdle = Math.min(...idleSlice);
+    assert.ok(
+      maxIdle - minIdle < metrics.footRadius * 0.04,
+      `scale=${playerScale}: idle height jitter ${maxIdle - minIdle} exceeded 4% of footRadius (${metrics.footRadius})`,
+    );
+  };
+
+  for (const sc of [1e-4, 1e-6, 1e-9]) {
+    simulateStandingAndWalking(macroPlanet, sc);
+  }
+  simulateStandingAndWalking(hiPlanet, 1e-4);
+
+  // Verify scaled jump & jetpack thrust overcome scaled gravity cleanly at 1e-4
+  const mTiny = computeCharacterScaleMetrics(1.0, 1e-4, 1.0, 0.001);
+  const effectiveG = 9.81 * mTiny.gravityAccelScale;
+  assert.ok(mTiny.jetpackThrust > effectiveG * 1.2, 'Tiny character jetpack must overcome scaled gravity');
+  const expectedApex = (mTiny.jumpSpeed * mTiny.jumpSpeed) / (2 * effectiveG);
+  assert.ok(
+    expectedApex > mTiny.charScale * 0.8 && expectedApex < mTiny.charScale * 12.0,
+    `Expected proportional jump apex at 1e-4 relative to charScale (${mTiny.charScale}), got ${expectedApex}`,
+  );
+});
+
+test('TSL sub-voxel normal and water wave bundles construct precision-safe nodes without cameraPosition cancellation', () => {
+  const subVoxelBundle = buildTerrainSubVoxelPbrBundle({
+    isBlockyNode: uniform(1.0),
+    voxelEdgesNode: uniform(1.0),
+    pbrEnhancedNode: uniform(1.0),
+    pbrReliefDepthNode: uniform(0.65),
+    nativeVoxelSizeNode: uniform(0.0001),
+    sunDirNode: uniform(vec3(0.65, 0.68, 0.34)),
+    matPropsNode: vec3(0.62, 0.08, 0.0),
+  });
+  assert.ok(subVoxelBundle.reliefNode);
+  assert.ok(subVoxelBundle.normalNode);
+  assert.ok(subVoxelBundle.aoNode);
+  assert.ok(subVoxelBundle.roughnessNode);
+  assert.ok(subVoxelBundle.clearcoatNode);
+  assert.ok(subVoxelBundle.emissiveBoostNode);
+
+  const waveNormalNode = buildWaterWaveNormalNode({
+    simTimeNode: uniform(1.25),
+    windSpeedNode: uniform(1.0),
+    pbrEnhancedNode: uniform(1.0),
+  });
+  assert.ok(waveNormalNode);
+});
+
 
 

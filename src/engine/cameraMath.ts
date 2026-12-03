@@ -277,6 +277,7 @@ export interface CharacterScaleMetrics {
   walkSpeed: number;
   jumpSpeed: number;
   jetpackThrust: number;
+  gravityAccelScale: number;
   defaultExplorerCamDist: number;
   minExplorerCamDist: number;
   maxExplorerCamDist: number;
@@ -329,11 +330,17 @@ export function computeCharacterScaleMetrics(
   const maxExplorerCamDist = Math.max(32.0 * charScale, 48.0 * safePlanetScale);
 
   // Smooth strictly monotonic locomotion scaling (matches default ~3.1 m/s at 0.35x and scales down to 1e-12 & up to 1e12)
-  const motionScale =
-    safePlanetScale * Math.pow(clampedScale / DEFAULT_PLAYER_SCALE, 0.9) * 0.58;
+  const scaleRatio = Math.pow(clampedScale / DEFAULT_PLAYER_SCALE, 0.9);
+  const gravityAccelScale = clamp(scaleRatio, 1e-12, 250.0);
+  const motionScale = safePlanetScale * scaleRatio * 0.58;
   const walkSpeed = 5.4 * motionScale;
-  const jumpSpeed = 5.8 * Math.sqrt(Math.max(1e-12, gravityScale * motionScale));
-  const jetpackThrust = (9.81 * gravityScale + 7.5) * motionScale;
+  // Keeps jump apex ~2.8x charScale and air time ~0.9s across all micro/macro scales
+  const jumpSpeed =
+    5.8 * Math.sqrt(Math.max(1e-12, gravityScale * 0.58 * safePlanetScale)) * gravityAccelScale;
+  const jetpackThrust = Math.max(
+    (9.81 * gravityScale + 7.5) * motionScale,
+    (9.81 * gravityScale * 1.45 + 3.5) * gravityAccelScale,
+  );
 
   return {
     playerScale: clampedScale,
@@ -345,9 +352,140 @@ export function computeCharacterScaleMetrics(
     walkSpeed,
     jumpSpeed,
     jetpackThrust,
+    gravityAccelScale,
     defaultExplorerCamDist,
     minExplorerCamDist,
     maxExplorerCamDist,
+  };
+}
+
+export interface SurfaceContactResolveParams {
+  pos: [number, number, number];
+  vel: [number, number, number];
+  up: readonly [number, number, number];
+  footRadius: number;
+  wasGrounded: boolean;
+  allowGroundSnap: boolean;
+  sampleDensityAndNormal: (
+    x: number,
+    y: number,
+    z: number,
+    outNormal: [number, number, number],
+  ) => number;
+  sampleDensity: (x: number, y: number, z: number) => number;
+  findSurfaceRadiusAlongRay?: (dx: number, dy: number, dz: number) => number;
+}
+
+export interface SurfaceContactResolveResult {
+  grounded: boolean;
+  normal: [number, number, number];
+  impactSpeed: number;
+}
+
+/**
+ * Iterative gradient-normalized surface contact & sticky ground-snap solver.
+ * Prevents micro-scale characters (down to 1e-12) from tunneling through terrain or
+ * oscillating vertically on sloped/curved meshes when |∇density| != 1.
+ */
+export function resolveScaledSurfaceContact(
+  params: SurfaceContactResolveParams,
+): SurfaceContactResolveResult {
+  const {
+    pos,
+    vel,
+    up,
+    footRadius,
+    wasGrounded,
+    allowGroundSnap,
+    sampleDensityAndNormal,
+    sampleDensity,
+    findSurfaceRadiusAlongRay,
+  } = params;
+  const safeFoot = Math.max(footRadius, 1e-14);
+  const normal: [number, number, number] = [up[0], up[1], up[2]];
+  let d = sampleDensityAndNormal(pos[0], pos[1], pos[2], normal);
+
+  const radialVel = vel[0] * up[0] + vel[1] * up[1] + vel[2] * up[2];
+  const snapMargin = safeFoot * 2.2;
+  const isPenetrating = d > -safeFoot;
+  const shouldSnap =
+    allowGroundSnap &&
+    wasGrounded &&
+    radialVel <= safeFoot * 2.5 &&
+    d > -(safeFoot + snapMargin);
+
+  if (!isPenetrating && !shouldSnap) {
+    return { grounded: false, normal, impactSpeed: 0 };
+  }
+
+  const gradProbeH = Math.max(safeFoot * 0.25, 1e-11);
+  const tol = safeFoot * 0.004;
+
+  for (let iter = 0; iter < 5; iter++) {
+    if (iter > 0) {
+      d = sampleDensityAndNormal(pos[0], pos[1], pos[2], normal);
+    }
+    const err = d + safeFoot;
+    if (Math.abs(err) <= tol) break;
+
+    const dPlus = sampleDensity(
+      pos[0] + normal[0] * gradProbeH,
+      pos[1] + normal[1] * gradProbeH,
+      pos[2] + normal[2] * gradProbeH,
+    );
+    const dMinus = sampleDensity(
+      pos[0] - normal[0] * gradProbeH,
+      pos[1] - normal[1] * gradProbeH,
+      pos[2] - normal[2] * gradProbeH,
+    );
+    const rawSlope = (dMinus - dPlus) / (2 * gradProbeH);
+    const safeSlope = clamp(Number.isFinite(rawSlope) && rawSlope > 0 ? rawSlope : 1.0, 0.2, 6.0);
+    const step = clamp(err / safeSlope, -safeFoot * 12.0, safeFoot * 12.0);
+    pos[0] += normal[0] * step;
+    pos[1] += normal[1] * step;
+    pos[2] += normal[2] * step;
+  }
+
+  // Deep-penetration radial surface recovery if still buried inside terrain
+  d = sampleDensityAndNormal(pos[0], pos[1], pos[2], normal);
+  if (d > -safeFoot * 0.4 && findSurfaceRadiusAlongRay) {
+    const rCur = Math.hypot(pos[0], pos[1], pos[2]);
+    if (rCur > 1e-6) {
+      const dx = pos[0] / rCur;
+      const dy = pos[1] / rCur;
+      const dz = pos[2] / rCur;
+      const surfR = findSurfaceRadiusAlongRay(dx, dy, dz);
+      const targetR = surfR + safeFoot;
+      if (targetR > rCur) {
+        pos[0] = dx * targetR;
+        pos[1] = dy * targetR;
+        pos[2] = dz * targetR;
+        for (let iter = 0; iter < 2; iter++) {
+          d = sampleDensityAndNormal(pos[0], pos[1], pos[2], normal);
+          const err = d + safeFoot;
+          if (Math.abs(err) <= tol) break;
+          const step = clamp(err, -safeFoot * 4.0, safeFoot * 4.0);
+          pos[0] += normal[0] * step;
+          pos[1] += normal[1] * step;
+          pos[2] += normal[2] * step;
+        }
+      }
+    }
+  }
+
+  const vn = vel[0] * normal[0] + vel[1] * normal[1] + vel[2] * normal[2];
+  const impactSpeed = vn < 0 ? -vn : 0;
+  if (vn < 0 || (shouldSnap && vn > 0)) {
+    vel[0] -= normal[0] * vn;
+    vel[1] -= normal[1] * vn;
+    vel[2] -= normal[2] * vn;
+  }
+
+  const normalDotUp = normal[0] * up[0] + normal[1] * up[1] + normal[2] * up[2];
+  return {
+    grounded: allowGroundSnap && normalDotUp > 0.35,
+    normal,
+    impactSpeed,
   };
 }
 

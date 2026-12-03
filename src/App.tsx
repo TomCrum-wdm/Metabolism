@@ -32,7 +32,9 @@ import {
   AUTOSAVE_SLOT_ID,
   buildNewTabLaunchUrl,
   clearStoredPrefs,
+  computeAutosaveStateKey,
   deletePlanetSaveFromDb,
+  extractSaveSummary,
   HANDOFF_SLOT_PREFIX,
   listPlanetSavesFromDb,
   loadPlanetFromDb,
@@ -40,6 +42,7 @@ import {
   PlanetSaveSummary,
   savePlanetToDb,
   saveStoredPrefs,
+  upsertSaveSummaryInList,
 } from './engine/persistence';
 import { DEFAULT_ATMOS_CONFIG } from './engine/atmosphere';
 import { DEFAULT_THERMAL_CONFIG } from './engine/thermal';
@@ -819,29 +822,79 @@ export default function App() {
     telemetry.waterParticles,
   ]);
 
-  // Periodic IndexedDB autosave + tab-handoff snapshot refresh during active gameplay
+  const lastAutosavedKeyRef = useRef<string>('');
+  const autosaveInFlightRef = useRef<boolean>(false);
+
+  // Dirty-gated, idle-scheduled IndexedDB autosave during active gameplay (no full-DB reloads)
   useEffect(() => {
-    if (phase !== 'playing') return;
-    const timer = window.setInterval(() => {
+    if (phase !== 'playing' || !autoSaveEnabled) return;
+    let cancelled = false;
+    let idleHandle: number | null = null;
+
+    const runIdleAutosave = () => {
+      if (cancelled || autosaveInFlightRef.current) return;
       const eng = engineRef.current;
-      if (!eng) return;
-      if (autoSaveEnabled) {
-        const payload = eng.exportSavePayload(
+      if (!eng || !eng.hasWorld) return;
+      const stateKey = computeAutosaveStateKey({
+        seed: eng.planet.seedConfig.seed,
+        voxelRevision: eng.planet.voxelRevision,
+        waterCount: eng.fluid.activeCount,
+        gravityScale: configRef.current.gravityScale,
+        sunElevationDeg: configRef.current.sunElevationDeg,
+        sunAzimuthDeg: configRef.current.sunAzimuthDeg,
+        playerPos: eng.getPlayerPosition(),
+      });
+      if (stateKey === lastAutosavedKeyRef.current) return;
+
+      const executeSave = () => {
+        if (cancelled || autosaveInFlightRef.current) return;
+        const activeEng = engineRef.current;
+        if (!activeEng || !activeEng.hasWorld) return;
+        autosaveInFlightRef.current = true;
+        const payload = activeEng.exportSavePayload(
           AUTOSAVE_SLOT_ID,
-          `星球 #${eng.planet.seedConfig.seed}`,
+          `星球 #${activeEng.planet.seedConfig.seed}`,
         );
+        lastAutosavedKeyRef.current = stateKey;
+        const summary = extractSaveSummary(payload);
         void savePlanetToDb(payload)
-          .then(() => refreshSavesList())
-          .catch(() => {});
+          .then(() => {
+            if (!cancelled) {
+              setSaves((prev) => upsertSaveSummaryInList(prev, summary));
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            autosaveInFlightRef.current = false;
+          });
+      };
+
+      const winWithIdle = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      };
+      if (typeof winWithIdle.requestIdleCallback === 'function') {
+        idleHandle = winWithIdle.requestIdleCallback(executeSave, { timeout: 2500 });
+      } else {
+        idleHandle = window.setTimeout(executeSave, 32);
       }
-      const handoff = eng.exportSavePayload(
-        tabHandoffIdRef.current,
-        'Tab Handoff',
-      );
-      void savePlanetToDb(handoff).catch(() => {});
-    }, 6000);
-    return () => window.clearInterval(timer);
-  }, [autoSaveEnabled, phase, refreshSavesList]);
+    };
+
+    const timer = window.setInterval(runIdleAutosave, 25000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      if (idleHandle !== null) {
+        const winWithCancelIdle = window as Window & {
+          cancelIdleCallback?: (id: number) => void;
+        };
+        if (typeof winWithCancelIdle.cancelIdleCallback === 'function') {
+          winWithCancelIdle.cancelIdleCallback(idleHandle);
+        } else {
+          window.clearTimeout(idleHandle);
+        }
+      }
+    };
+  }, [autoSaveEnabled, phase]);
 
 
   const handleUpdateConfig = useCallback((partial: Partial<SandboxConfig>) => {

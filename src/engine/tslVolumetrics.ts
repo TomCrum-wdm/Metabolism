@@ -31,6 +31,8 @@ import {
   normalWorldGeometry,
   normalize,
   pow,
+  positionView,
+  positionViewDirection,
   positionWorld,
   screenSize,
   screenUV,
@@ -246,13 +248,17 @@ export function buildTerrainSubVoxelPbrBundle(
     const B = basis.B.toVar();
 
     const p = positionWorld;
-    const viewVec = cameraPosition.sub(p);
-    const camDist = length(viewVec).toVar();
-    const viewDir = viewVec.div(max(camDist, float(1e-5))).toVar();
+    // Use view-space coordinates computed from Float64 modelViewMatrix so tiny closeups never suffer f32 cancellation
+    const camDist = max(length(positionView), float(1e-9)).toVar();
+    const viewDir = normalize(positionViewDirection.transformDirection(cameraWorldMatrix)).toVar();
     const nDotV = dot(viewDir, baseN).toVar();
 
+    // Protect world-space triplanar coordinates & relief normals from f32 ULP stair-stepping at micro character scale
+    const worldUlp = max(length(p), float(1.0)).mul(1.1920929e-7);
+    const safeMinSubSize = max(worldUlp.mul(256.0), float(1e-4));
+
     // Distance-adaptive triplanar octave selection with Distant Horizons Nyquist fade-out
-    const baseSubSize = max(nativeVoxelSizeNode.mul(0.25), float(1e-5)).toVar();
+    const baseSubSize = max(nativeVoxelSizeNode.mul(0.25), safeMinSubSize).toVar();
     const maxHorizonCell = max(baseSubSize.mul(16.0), float(0.055));
     const targetCell = min(max(baseSubSize, camDist.mul(0.022)), maxHorizonCell);
     const octF = log2(max(targetCell.div(baseSubSize), 1.0));
@@ -265,7 +271,7 @@ export function buildTerrainSubVoxelPbrBundle(
     const smoothCoord1 = smoothCoord0.mul(0.5).toVar();
     const blockCoord = uv().mul(4.0).toVar();
 
-    // Analytical Nyquist anti-aliasing (stage-safe & uniform-safe across WebGPU & WebGL2)
+    // Analytical Nyquist anti-aliasing + micro-scale f32 quantization floor fade
     const activeCellSize = select(basis.isBlocky, baseSubSize, cellSize0);
     const pixelWorld = camDist.mul(0.00135);
     const cellFootprint = pixelWorld.div(
@@ -276,8 +282,19 @@ export function buildTerrainSubVoxelPbrBundle(
       max(nativeVoxelSizeNode.mul(90.0), float(8.0)),
       camDist,
     );
-    const reliefAa = smoothstep(0.75, 0.16, cellFootprint).mul(reliefDistFade).toVar();
-    const tier2Aa = smoothstep(0.30, 0.08, cellFootprint).mul(reliefDistFade).toVar();
+    const microPrecisionFade = smoothstep(
+      max(worldUlp.mul(640.0), float(0.002)),
+      max(worldUlp.mul(3600.0), float(0.014)),
+      camDist,
+    );
+    const reliefAa = smoothstep(0.75, 0.16, cellFootprint)
+      .mul(reliefDistFade)
+      .mul(microPrecisionFade)
+      .toVar();
+    const tier2Aa = smoothstep(0.30, 0.08, cellFootprint)
+      .mul(reliefDistFade)
+      .mul(microPrecisionFade)
+      .toVar();
 
     const activeRelief = tslClamp(pbrReliefDepthNode, 0.0, 2.2)
       .mul(tslClamp(pbrEnhancedNode, 0.0, 1.0))
@@ -469,11 +486,20 @@ export function buildTerrainSubVoxelPbrBundle(
       min(blockUv.x, float(1.0).sub(blockUv.x)),
       min(blockUv.y, float(1.0).sub(blockUv.y)),
     );
+    const pWorld = positionWorld;
+    const camDistBevel = length(positionView);
+    const worldUlpBevel = max(length(pWorld), float(1.0)).mul(1.1920929e-7);
+    const bevelCloseFade = smoothstep(
+      max(worldUlpBevel.mul(320.0), float(0.001)),
+      max(worldUlpBevel.mul(1600.0), float(0.006)),
+      camDistBevel,
+    );
     const bevelWeight = float(1.0)
       .sub(smoothstep(0.0, 0.09, edgeDist))
       .mul(voxelEdgesNode)
       .mul(isBlockyNode)
-      .mul(tslClamp(pbrEnhancedNode, 0.0, 1.0));
+      .mul(tslClamp(pbrEnhancedNode, 0.0, 1.0))
+      .mul(bevelCloseFade);
     const bevelPerturb = basis.T
       .mul(uCentered)
       .add(basis.B.mul(vCentered))
@@ -578,7 +604,14 @@ export function buildWaterWaveNormalNode(params: {
 
     const grad = vec3(dwx, dwy, dwz);
     const tangentGrad = grad.sub(baseN.mul(dot(grad, baseN)));
-    const amp = float(0.048).mul(tslClamp(pbrEnhancedNode, 0.0, 1.0));
+    const camDist = length(positionView);
+    const worldUlp = max(length(p), float(1.0)).mul(1.1920929e-7);
+    const wavePrecisionFade = smoothstep(
+      max(worldUlp.mul(640.0), float(0.0015)),
+      max(worldUlp.mul(3600.0), float(0.012)),
+      camDist,
+    );
+    const amp = float(0.048).mul(tslClamp(pbrEnhancedNode, 0.0, 1.0)).mul(wavePrecisionFade);
     const waveWorld = normalize(baseN.add(tangentGrad.mul(amp)));
     return normalize(transformNormalToView(waveWorld));
   })();

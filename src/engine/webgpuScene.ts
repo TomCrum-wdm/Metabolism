@@ -4,7 +4,7 @@ import {
   Fn,
   abs,
   attribute,
-  cameraPosition,
+  cameraWorldMatrix,
   clamp as tslClamp,
   color,
   convertToTexture,
@@ -26,6 +26,7 @@ import {
   pass,
   positionLocal,
   positionView,
+  positionViewDirection,
   positionWorld,
   pow,
   roughness,
@@ -127,6 +128,7 @@ import {
   DEFAULT_PLAYER_SCALE,
   DetailCameraOptics,
   evaluateLandingDescentPose,
+  resolveScaledSurfaceContact,
   resolveSphericalCoreUp,
   stabilizeRadialAnchor,
   transportCameraForwardOnSphere,
@@ -1579,7 +1581,7 @@ export class PlanetarySandboxEngine {
     })();
 
     this.atmosphereMat.opacityNode = Fn(() => {
-      const viewDir = cameraPosition.sub(positionWorld).normalize();
+      const viewDir = positionViewDirection.transformDirection(cameraWorldMatrix);
       const fres = pow(float(1.0).sub(abs(normalWorld.dot(viewDir))), float(2.8));
       const sunDot = normalWorld.dot(sunDirNode).mul(0.5).add(0.5);
       const densScale = tslClamp(atmoDensityNode.mul(0.75).add(0.25), 0.0, 2.2);
@@ -1607,7 +1609,7 @@ export class PlanetarySandboxEngine {
       return mix(daySky, sunsetGlow, tslClamp(term.mul(0.65), 0.0, 0.8));
     })();
     atmoInnerMat.opacityNode = Fn(() => {
-      const viewDir = cameraPosition.sub(positionWorld).normalize();
+      const viewDir = positionViewDirection.transformDirection(cameraWorldMatrix);
       const grazing = pow(float(1.0).sub(tslClamp(abs(normalWorld.dot(viewDir)), 0.0, 1.0)), float(4.0));
       const sunVis = smoothstep(-0.25, 0.55, normalWorld.dot(sunDirNode));
       return grazing
@@ -1876,7 +1878,7 @@ export class PlanetarySandboxEngine {
     mat.colorNode = Fn(() => {
       const p = positionWorld;
       const radialDist = p.length();
-      const viewDist = cameraPosition.sub(p).length();
+      const viewDist = length(positionView);
       // Distant Horizons mip fade: eliminate sub-pixel triplanar shimmer & moiré on far mountains
       const grainFade = smoothstep(
         max(planetRadiusNode.mul(0.85), float(5.0)),
@@ -2029,7 +2031,7 @@ export class PlanetarySandboxEngine {
         const sunGlintCol = color(0xfff4d6);
 
         const n = normalWorld.normalize();
-        const viewDir = cameraPosition.sub(p).normalize();
+        const viewDir = positionViewDirection.transformDirection(cameraWorldMatrix);
         const nDotV = tslClamp(dot(n, viewDir), 0.0, 1.0);
         const fresnel = pow(float(1.0).sub(nDotV), float(2.8));
 
@@ -2050,7 +2052,7 @@ export class PlanetarySandboxEngine {
       wMat.clearcoatNode = float(1.0);
       wMat.clearcoatRoughnessNode = float(0.03);
       wMat.opacityNode = Fn(() => {
-        const viewDir = cameraPosition.sub(positionWorld).normalize();
+        const viewDir = positionViewDirection.transformDirection(cameraWorldMatrix);
         const fres = pow(
           float(1.0).sub(tslClamp(dot(normalWorld.normalize(), viewDir), 0.0, 1.0)),
           float(2.4),
@@ -2496,7 +2498,12 @@ export class PlanetarySandboxEngine {
       this.spawnDebrisBurst(op.wx, op.wy, op.wz, nx, ny, nz, 6);
     }
 
-    this.updateChunksWithLod(28);
+    if (this.gpuVoxelPipeline && this.isHardwareWebGpu()) {
+      this.gpuVoxelPipeline.syncLocalRegionFromPlanet(this.planet, op.wx, op.wy, op.wz, op.radius);
+    }
+    if (!this.isGpuVoxelInstancingActive()) {
+      this.updateChunksWithLod(this.isSoftware ? 3 : 6);
+    }
     this.waterMeshDirty = true;
   }
 
@@ -5935,6 +5942,10 @@ export class PlanetarySandboxEngine {
     return { ...this.config.renderQuality };
   }
 
+  public getPlayerPosition(): [number, number, number] {
+    return [this.playerPos.x, this.playerPos.y, this.playerPos.z];
+  }
+
   public exportSavePayload(id: string, name: string): PlanetSavePayload {
     return {
       id,
@@ -6371,18 +6382,32 @@ export class PlanetarySandboxEngine {
         nextMetrics.maxExplorerCamDist,
       );
       if (this.hasWorld) {
-        const dFoot = this.planet.sampleDensityAndNormal(
+        const contactPos: [number, number, number] = [
           this.playerPos.x,
           this.playerPos.y,
           this.playerPos.z,
-          this._normalArr,
-        );
-        if (dFoot > -nextMetrics.footRadius) {
-          const pen = dFoot + nextMetrics.footRadius;
-          this.playerPos.x += this._normalArr[0] * pen;
-          this.playerPos.y += this._normalArr[1] * pen;
-          this.playerPos.z += this._normalArr[2] * pen;
-        }
+        ];
+        const contactVel: [number, number, number] = [
+          this.playerVel.x,
+          this.playerVel.y,
+          this.playerVel.z,
+        ];
+        const res = resolveScaledSurfaceContact({
+          pos: contactPos,
+          vel: contactVel,
+          up: [this.playerUp.x, this.playerUp.y, this.playerUp.z],
+          footRadius: nextMetrics.footRadius,
+          wasGrounded: this.playerGrounded,
+          allowGroundSnap: (this.config.locomotionMode ?? 'walk_jetpack') === 'walk_jetpack',
+          sampleDensityAndNormal: (x, y, z, outN) =>
+            this.planet.sampleDensityAndNormal(x, y, z, outN),
+          sampleDensity: (x, y, z) => this.planet.sampleDensity(x, y, z),
+          findSurfaceRadiusAlongRay: (dx, dy, dz) =>
+            this.planet.findSurfaceRadiusAlongRay(dx, dy, dz),
+        });
+        this.playerPos.set(contactPos[0], contactPos[1], contactPos[2]);
+        this.playerVel.set(contactVel[0], contactVel[1], contactVel[2]);
+        this.playerGrounded = res.grounded;
         this.syncPlayerTransform();
       }
     }
@@ -10780,6 +10805,7 @@ export class PlanetarySandboxEngine {
     this.playerFwd.set(this._fwdLike.x, this._fwdLike.y, this._fwdLike.z);
     this.playerRight.set(this._rightLike.x, this._rightLike.y, this._rightLike.z);
 
+    const metrics = this.getPlayerMetrics();
     computeGravityVector(
       this.playerPos.x,
       this.playerPos.y,
@@ -10787,9 +10813,11 @@ export class PlanetarySandboxEngine {
       params,
       this._grav,
     );
-    let ax = this._grav.x;
-    let ay = this._grav.y;
-    let az = this._grav.z;
+    const gravScaleEff = this.tractorGrabbedPlayer ? 1.0 : metrics.gravityAccelScale;
+    const groundedIdle = this.playerGrounded && !this.tractorGrabbedPlayer;
+    let ax = groundedIdle ? 0 : this._grav.x * gravScaleEff;
+    let ay = groundedIdle ? 0 : this._grav.y * gravScaleEff;
+    let az = groundedIdle ? 0 : this._grav.z * gravScaleEff;
 
     let grabbedCount = 0;
     let beamForceN = 0;
@@ -10845,11 +10873,16 @@ export class PlanetarySandboxEngine {
       loadRatioSum = this._tractorForceRes.loadRatio;
     }
 
-    this.playerVel.x += ax * dt;
-    this.playerVel.y += ay * dt;
-    this.playerVel.z += az * dt;
+    if (groundedIdle) {
+      const damp = Math.exp(-16 * dt);
+      this.playerVel.multiplyScalar(damp);
+    } else {
+      this.playerVel.x += ax * dt;
+      this.playerVel.y += ay * dt;
+      this.playerVel.z += az * dt;
+    }
 
-    const maxVel = 36 * scale;
+    const maxVel = Math.max(36 * scale * gravScaleEff, metrics.walkSpeed * 6.0);
     const spd = this.playerVel.length();
     if (spd > maxVel) {
       this.playerVel.multiplyScalar(maxVel / spd);
@@ -10859,38 +10892,42 @@ export class PlanetarySandboxEngine {
     }
 
     this.playerPos.addScaledVector(this.playerVel, dt);
-    const maxAtmo = this.planet.baseRadius + 40.0 * scale;
+    const maxAtmo = this.planet.baseRadius + Math.max(40.0 * scale, metrics.charScale * 20.0);
     if (this.playerPos.length() > maxAtmo) {
       this.playerPos.setLength(maxAtmo);
     }
 
-    this.playerGrounded = false;
-    const footRadius = 0.36 * scale;
-    const dFoot = this.planet.sampleDensityAndNormal(
+    const contactPos: [number, number, number] = [
       this.playerPos.x,
       this.playerPos.y,
       this.playerPos.z,
-      this._normalArr,
-    );
-    if (dFoot > -footRadius) {
-      const pen = dFoot + footRadius;
-      const nx = this._normalArr[0];
-      const ny = this._normalArr[1];
-      const nz = this._normalArr[2];
-      this.playerPos.x += nx * pen;
-      this.playerPos.y += ny * pen;
-      this.playerPos.z += nz * pen;
-
-      this._v1.set(nx, ny, nz);
-      const vn = this.playerVel.dot(this._v1);
-      if (vn < 0) {
-        this.playerVel.addScaledVector(this._v1, -vn * (this.tractorGrabbedPlayer ? 1.15 : 1.0));
-        this.playerVel.multiplyScalar(0.86);
-      }
-      if (this._v1.dot(this.playerUp) > 0.35 && !this.tractorGrabbedPlayer) {
-        this.playerGrounded = true;
-      }
+    ];
+    const contactVel: [number, number, number] = [
+      this.playerVel.x,
+      this.playerVel.y,
+      this.playerVel.z,
+    ];
+    const contactRes = resolveScaledSurfaceContact({
+      pos: contactPos,
+      vel: contactVel,
+      up: [this.playerUp.x, this.playerUp.y, this.playerUp.z],
+      footRadius: metrics.footRadius,
+      wasGrounded: this.playerGrounded,
+      allowGroundSnap: !this.tractorGrabbedPlayer,
+      sampleDensityAndNormal: (x, y, z, outN) =>
+        this.planet.sampleDensityAndNormal(x, y, z, outN),
+      sampleDensity: (x, y, z) => this.planet.sampleDensity(x, y, z),
+      findSurfaceRadiusAlongRay: (dx, dy, dz) =>
+        this.planet.findSurfaceRadiusAlongRay(dx, dy, dz),
+    });
+    this.playerPos.set(contactPos[0], contactPos[1], contactPos[2]);
+    if (contactRes.impactSpeed > 0) {
+      const damping = this.tractorGrabbedPlayer ? 0.92 : 0.86;
+      this.playerVel.set(contactVel[0] * damping, contactVel[1] * damping, contactVel[2] * damping);
+    } else {
+      this.playerVel.set(contactVel[0], contactVel[1], contactVel[2]);
     }
+    this.playerGrounded = contactRes.grounded;
 
     this.syncPlayerTransform();
     return { grabbedCount, beamForceN, gravityWeightN, loadRatioSum, peakSpeedMs };
@@ -11873,9 +11910,12 @@ export class PlanetarySandboxEngine {
         params,
         this._grav,
       );
-      this.playerVel.x += this._grav.x * dt;
-      this.playerVel.y += this._grav.y * dt;
-      this.playerVel.z += this._grav.z * dt;
+      const gScaleEff = metrics.gravityAccelScale;
+      if (!this.playerGrounded || this.jumpQueued || shiftHeld || ascendHeld) {
+        this.playerVel.x += this._grav.x * gScaleEff * dt;
+        this.playerVel.y += this._grav.y * gScaleEff * dt;
+        this.playerVel.z += this._grav.z * gScaleEff * dt;
+      }
 
       if (this.jumpQueued && this.playerGrounded) {
         this.playerVel.addScaledVector(this.playerUp, metrics.jumpSpeed);
@@ -11903,11 +11943,11 @@ export class PlanetarySandboxEngine {
         );
         this.walkPhase += (this._v4.length() / Math.max(metrics.charScale, 1e-12)) * dt * 2.2;
       } else if (this.playerGrounded) {
-        this._v4.multiplyScalar(Math.exp(-12 * dt));
+        this._v4.multiplyScalar(Math.exp(-16 * dt));
       }
 
-      this.playerVel.copy(this._v4).addScaledVector(this.playerUp, radialSpeed);
-      const maxVel = Math.max(24 * scale, maxWalkSpeed * 3.5);
+      this.playerVel.copy(this._v4).addScaledVector(this.playerUp, this.playerGrounded ? 0 : radialSpeed);
+      const maxVel = Math.max(24 * scale * gScaleEff, maxWalkSpeed * 3.5);
       if (this.playerVel.length() > maxVel) {
         this.playerVel.setLength(maxVel);
       }
@@ -11927,38 +11967,39 @@ export class PlanetarySandboxEngine {
     }
 
     const wasGrounded = this.playerGrounded;
-    this.playerGrounded = false;
-    const footRadius = metrics.footRadius;
-    const dFoot = this.planet.sampleDensityAndNormal(
+    const contactPos: [number, number, number] = [
       this.playerPos.x,
       this.playerPos.y,
       this.playerPos.z,
-      this._normalArr,
-    );
-    if (dFoot > -footRadius) {
-      const pen = dFoot + footRadius;
-      const nx = this._normalArr[0];
-      const ny = this._normalArr[1];
-      const nz = this._normalArr[2];
-      this.playerPos.x += nx * pen;
-      this.playerPos.y += ny * pen;
-      this.playerPos.z += nz * pen;
-
-      this._v1.set(nx, ny, nz);
-      const vn = this.playerVel.dot(this._v1);
-      if (vn < 0) {
-        this.playerVel.addScaledVector(this._v1, -vn);
-        if (
-          locoMode === 'walk_jetpack' &&
-          !wasGrounded &&
-          vn < -2.2 * Math.sqrt(Math.max(metrics.charScale, 1e-10))
-        ) {
-          this.squashY = 0.78;
-        }
-      }
-      if (locoMode === 'walk_jetpack' && this._v1.dot(this.playerUp) > 0.35) {
-        this.playerGrounded = true;
-      }
+    ];
+    const contactVel: [number, number, number] = [
+      this.playerVel.x,
+      this.playerVel.y,
+      this.playerVel.z,
+    ];
+    const contactRes = resolveScaledSurfaceContact({
+      pos: contactPos,
+      vel: contactVel,
+      up: [this.playerUp.x, this.playerUp.y, this.playerUp.z],
+      footRadius: metrics.footRadius,
+      wasGrounded,
+      allowGroundSnap: locoMode === 'walk_jetpack' && !this.jetpackActive && !this.tractorGrabbedPlayer,
+      sampleDensityAndNormal: (x, y, z, outN) =>
+        this.planet.sampleDensityAndNormal(x, y, z, outN),
+      sampleDensity: (x, y, z) => this.planet.sampleDensity(x, y, z),
+      findSurfaceRadiusAlongRay: (dx, dy, dz) =>
+        this.planet.findSurfaceRadiusAlongRay(dx, dy, dz),
+    });
+    this.playerPos.set(contactPos[0], contactPos[1], contactPos[2]);
+    this.playerVel.set(contactVel[0], contactVel[1], contactVel[2]);
+    this.playerGrounded = contactRes.grounded;
+    if (
+      locoMode === 'walk_jetpack' &&
+      !wasGrounded &&
+      contactRes.grounded &&
+      contactRes.impactSpeed > 2.2 * Math.sqrt(Math.max(metrics.charScale, 1e-10)) * metrics.gravityAccelScale
+    ) {
+      this.squashY = 0.78;
     }
 
     this.squashY += (1.0 - this.squashY) * (1 - Math.exp(-14 * dt));

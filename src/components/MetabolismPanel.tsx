@@ -300,25 +300,8 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
 
       {/* Top Scenario Switcher & Transport Strip */}
       <div className="px-2.5 py-2 border-b border-slate-800 bg-[#0b101d] space-y-1.5 shrink-0">
-        <div className="grid grid-cols-3 gap-1">
-          {MODE_OPTIONS.slice(0, 3).map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              data-testid={m.testId}
-              onClick={() => onSetMode(m.id)}
-              className={`h-6 px-1.5 rounded-xs border text-[10px] font-medium whitespace-nowrap truncate cursor-pointer transition-colors ${
-                snapshot.mode === m.id
-                  ? m.activeCls
-                  : 'border-slate-800 bg-[#090d18] text-slate-400 hover:text-white'
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
-        <div className="grid grid-cols-2 gap-1">
-          {MODE_OPTIONS.slice(3).map((m) => (
+        <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
+          {MODE_OPTIONS.map((m) => (
             <button
               key={m.id}
               type="button"
@@ -336,18 +319,18 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
         </div>
 
         {/* Transport & Quick Action Controls */}
-        <div className="flex items-center gap-1 pt-0.5">
+        <div className={`grid gap-1 pt-0.5 ${onFocusProtocell ? 'grid-cols-5' : 'grid-cols-4'}`}>
           <button
             type="button"
             data-testid="metabolism-run-toggle"
             onClick={() => onSetRunning(!snapshot.running)}
-            className={`h-6 px-2 rounded-xs border text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`h-6 px-1.5 rounded-xs border text-[10px] flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
               snapshot.running
                 ? 'border-amber-500/70 bg-amber-950/50 text-amber-200'
                 : 'border-emerald-500/70 bg-emerald-950/50 text-emerald-200'
             }`}
           >
-            {snapshot.running ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+            {snapshot.running ? <Pause className="w-3 h-3 shrink-0" /> : <Play className="w-3 h-3 shrink-0" />}
             <span>{snapshot.running ? '暂停' : '运行'}</span>
           </button>
 
@@ -355,10 +338,10 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
             type="button"
             data-testid="metabolism-step-btn"
             onClick={onStepOnce}
-            className="h-6 px-2 rounded-xs border border-slate-700 bg-[#090d18] text-slate-200 hover:border-slate-500 flex items-center gap-1 text-[10px] whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-6 px-1.5 rounded-xs border border-slate-700 bg-[#090d18] text-slate-200 hover:border-slate-500 flex items-center justify-center gap-1 text-[10px] whitespace-nowrap cursor-pointer"
             title="执行单步固定算子分裂：先通量算子，后反应算子"
           >
-            <StepForward className="w-3 h-3" />
+            <StepForward className="w-3 h-3 shrink-0" />
             <span>单步</span>
           </button>
 
@@ -366,9 +349,9 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
             type="button"
             data-testid="metabolism-reset-btn"
             onClick={() => onSetMode(snapshot.mode)}
-            className="h-6 px-2 rounded-xs border border-slate-700 bg-[#090d18] text-slate-200 hover:border-slate-500 flex items-center gap-1 text-[10px] whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-6 px-1.5 rounded-xs border border-slate-700 bg-[#090d18] text-slate-200 hover:border-slate-500 flex items-center justify-center gap-1 text-[10px] whitespace-nowrap cursor-pointer"
           >
-            <RotateCcw className="w-3 h-3" />
+            <RotateCcw className="w-3 h-3 shrink-0" />
             <span>重置</span>
           </button>
 
@@ -377,11 +360,11 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
               type="button"
               data-testid="metabolism-focus-cell-btn"
               onClick={onFocusProtocell}
-              className="h-6 px-2 rounded-xs border border-emerald-500/70 bg-emerald-950/40 text-emerald-200 hover:bg-emerald-900/50 flex items-center gap-1 text-[10px] whitespace-nowrap shrink-0 cursor-pointer ml-auto"
+              className="h-6 px-1.5 rounded-xs border border-emerald-500/70 bg-emerald-950/40 text-emerald-200 hover:bg-emerald-900/50 flex items-center justify-center gap-1 text-[10px] whitespace-nowrap cursor-pointer"
               title="飞掠至赤道热泉 PIC 耦合区特写视角观察 3D 原核细胞与布朗粒子"
             >
-              <Crosshair className="w-3 h-3" />
-              <span>聚焦细胞</span>
+              <Crosshair className="w-3 h-3 shrink-0" />
+              <span>聚焦</span>
             </button>
           )}
 
@@ -389,10 +372,10 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
             type="button"
             data-testid="metabolism-inject-btn"
             onClick={onInjectPerturbation}
-            className="h-6 px-2 rounded-xs border border-cyan-600/70 bg-cyan-950/40 text-cyan-200 hover:bg-cyan-900/50 flex items-center gap-1 text-[10px] whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-6 px-1.5 rounded-xs border border-cyan-600/70 bg-cyan-950/40 text-cyan-200 hover:bg-cyan-900/50 flex items-center justify-center gap-1 text-[10px] whitespace-nowrap cursor-pointer"
             title="向热泉耦合区注入活性组分扰动"
           >
-            <Sparkles className="w-3 h-3" />
+            <Sparkles className="w-3 h-3 shrink-0" />
             <span>+脉冲</span>
           </button>
         </div>
@@ -820,28 +803,28 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center justify-between pt-0.5 text-[10px] text-slate-300">
-                <label className="flex items-center gap-1 cursor-pointer">
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5 text-[10px] text-slate-300">
+                <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#090d18] px-2 py-1 cursor-pointer">
+                  <span className="truncate">FVM 构造/地貌</span>
                   <input
                     type="checkbox"
                     checked={geologicalConfig.tectonicEvolutionEnabled}
                     onChange={(e) =>
                       onSetGeologicalConfig?.({ tectonicEvolutionEnabled: e.target.checked })
                     }
-                    className="accent-orange-400"
+                    className="accent-orange-400 shrink-0"
                   />
-                  <span>FVM 自动驱动构造/地貌</span>
                 </label>
-                <label className="flex items-center gap-1 cursor-pointer">
+                <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#090d18] px-2 py-1 cursor-pointer">
+                  <span className="truncate">降水 · 海洋耦合</span>
                   <input
                     type="checkbox"
                     checked={geologicalConfig.hydrologyCouplingEnabled}
                     onChange={(e) =>
                       onSetGeologicalConfig?.({ hydrologyCouplingEnabled: e.target.checked })
                     }
-                    className="accent-sky-400"
+                    className="accent-sky-400 shrink-0"
                   />
-                  <span>降水凝结 · 海洋消涨耦合</span>
                 </label>
               </div>
             </div>

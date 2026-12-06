@@ -537,4 +537,334 @@ export function computeFirstPersonEyePose(
   };
 }
 
+export interface TrackballBasisResult {
+  radial: [number, number, number];
+  up: [number, number, number];
+  right: [number, number, number];
+}
+
+function normalizeVec3(
+  x: number,
+  y: number,
+  z: number,
+  fx = 0,
+  fy = 1,
+  fz = 0,
+): [number, number, number] {
+  const len = Math.hypot(x, y, z);
+  if (len < 1e-12 || !Number.isFinite(len)) {
+    return [fx, fy, fz];
+  }
+  return [x / len, y / len, z / len];
+}
+
+function rotateUnitAroundUnitAxis(
+  vx: number,
+  vy: number,
+  vz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  angleRad: number,
+): [number, number, number] {
+  if (Math.abs(angleRad) < 1e-12) return [vx, vy, vz];
+  const c = Math.cos(angleRad);
+  const s = Math.sin(angleRad);
+  const dot = vx * ax + vy * ay + vz * az;
+  const cx = ay * vz - az * vy;
+  const cy = az * vx - ax * vz;
+  const cz = ax * vy - ay * vx;
+  const oneMinusC = 1 - c;
+  const rx = vx * c + cx * s + ax * dot * oneMinusC;
+  const ry = vy * c + cy * s + ay * dot * oneMinusC;
+  const rz = vz * c + cz * s + az * dot * oneMinusC;
+  return normalizeVec3(rx, ry, rz, vx, vy, vz);
+}
+
+/**
+ * Orthonormal pole-free 3D trackball stepper around a planet/target center.
+ * Supports infinite 360° continuous loops over North and South poles without gimbal lock or clamping.
+ */
+export function stepSphericalTrackballBasis(
+  radialDir: readonly [number, number, number],
+  upDir: readonly [number, number, number],
+  deltaYawRad: number,
+  deltaPitchRad: number,
+): TrackballBasisResult {
+  const r0 = normalizeVec3(radialDir[0], radialDir[1], radialDir[2], 0, 0, 1);
+  // Gram-Schmidt orthogonalize up0 against r0
+  const dotRU = r0[0] * upDir[0] + r0[1] * upDir[1] + r0[2] * upDir[2];
+  let ux = upDir[0] - dotRU * r0[0];
+  let uy = upDir[1] - dotRU * r0[1];
+  let uz = upDir[2] - dotRU * r0[2];
+  if (Math.hypot(ux, uy, uz) < 1e-6) {
+    const ax = Math.abs(r0[1]) < 0.8 ? 0 : 1;
+    const ay = Math.abs(r0[1]) < 0.8 ? 1 : 0;
+    const az = 0;
+    const d = r0[0] * ax + r0[1] * ay + r0[2] * az;
+    ux = ax - d * r0[0];
+    uy = ay - d * r0[1];
+    uz = az - d * r0[2];
+  }
+  const u0 = normalizeVec3(ux, uy, uz, 0, 1, 0);
+
+  // Yaw rotates radial position smoothly around current camera up vector u0
+  const r1 = rotateUnitAroundUnitAxis(r0[0], r0[1], r0[2], u0[0], u0[1], u0[2], deltaYawRad);
+
+  // Camera right = camForward (-r1) x u0 = u0 x r1
+  const right0 = normalizeVec3(
+    u0[1] * r1[2] - u0[2] * r1[1],
+    u0[2] * r1[0] - u0[0] * r1[2],
+    u0[0] * r1[1] - u0[1] * r1[0],
+    1,
+    0,
+    0,
+  );
+
+  // Pitch tilts radialDir toward +u0 while parallel-rotating u0 so continuous 360° polar loops never flip
+  const cosP = Math.cos(deltaPitchRad);
+  const sinP = Math.sin(deltaPitchRad);
+  const rNext = normalizeVec3(
+    r1[0] * cosP + u0[0] * sinP,
+    r1[1] * cosP + u0[1] * sinP,
+    r1[2] * cosP + u0[2] * sinP,
+    r1[0],
+    r1[1],
+    r1[2],
+  );
+  // Re-orthogonalize uNext strictly against rNext & right0 (uNext = rNext x right0)
+  const uRawX = u0[0] * cosP - r1[0] * sinP;
+  const uRawY = u0[1] * cosP - r1[1] * sinP;
+  const uRawZ = u0[2] * cosP - r1[2] * sinP;
+  const dotNext = rNext[0] * uRawX + rNext[1] * uRawY + rNext[2] * uRawZ;
+  const uNext = normalizeVec3(
+    uRawX - dotNext * rNext[0],
+    uRawY - dotNext * rNext[1],
+    uRawZ - dotNext * rNext[2],
+    u0[0],
+    u0[1],
+    u0[2],
+  );
+  const rightNext = normalizeVec3(
+    uNext[1] * rNext[2] - uNext[2] * rNext[1],
+    uNext[2] * rNext[0] - uNext[0] * rNext[2],
+    uNext[0] * rNext[1] - uNext[1] * rNext[0],
+    right0[0],
+    right0[1],
+    right0[2],
+  );
+
+  return {
+    radial: rNext,
+    up: uNext,
+    right: rightNext,
+  };
+}
+
+/**
+ * Orthonormal free-flight 6DoF camera stepper allowing pitch loops straight over zenith/nadir.
+ */
+export function stepFreeFlightBasis(
+  forwardDir: readonly [number, number, number],
+  upDir: readonly [number, number, number],
+  deltaYawRad: number,
+  deltaPitchRad: number,
+): {
+  forward: [number, number, number];
+  up: [number, number, number];
+  right: [number, number, number];
+} {
+  const f0 = normalizeVec3(forwardDir[0], forwardDir[1], forwardDir[2], 0, 0, -1);
+  const dotFU = f0[0] * upDir[0] + f0[1] * upDir[1] + f0[2] * upDir[2];
+  let ux = upDir[0] - dotFU * f0[0];
+  let uy = upDir[1] - dotFU * f0[1];
+  let uz = upDir[2] - dotFU * f0[2];
+  if (Math.hypot(ux, uy, uz) < 1e-6) {
+    const ax = Math.abs(f0[1]) < 0.8 ? 0 : 1;
+    const ay = Math.abs(f0[1]) < 0.8 ? 1 : 0;
+    const d = f0[0] * ax + f0[1] * ay;
+    ux = ax - d * f0[0];
+    uy = ay - d * f0[1];
+    uz = -d * f0[2];
+  }
+  const u0 = normalizeVec3(ux, uy, uz, 0, 1, 0);
+  const f1 = rotateUnitAroundUnitAxis(f0[0], f0[1], f0[2], u0[0], u0[1], u0[2], deltaYawRad);
+
+  const cosP = Math.cos(deltaPitchRad);
+  const sinP = Math.sin(deltaPitchRad);
+  const fNext = normalizeVec3(
+    f1[0] * cosP + u0[0] * sinP,
+    f1[1] * cosP + u0[1] * sinP,
+    f1[2] * cosP + u0[2] * sinP,
+    f1[0],
+    f1[1],
+    f1[2],
+  );
+  const uRawX = u0[0] * cosP - f1[0] * sinP;
+  const uRawY = u0[1] * cosP - f1[1] * sinP;
+  const uRawZ = u0[2] * cosP - f1[2] * sinP;
+  const dotNext = fNext[0] * uRawX + fNext[1] * uRawY + fNext[2] * uRawZ;
+  const uNext = normalizeVec3(
+    uRawX - dotNext * fNext[0],
+    uRawY - dotNext * fNext[1],
+    uRawZ - dotNext * fNext[2],
+    u0[0],
+    u0[1],
+    u0[2],
+  );
+  const rightNext = normalizeVec3(
+    fNext[1] * uNext[2] - fNext[2] * uNext[1],
+    fNext[2] * uNext[0] - fNext[0] * uNext[2],
+    fNext[0] * uNext[1] - fNext[1] * uNext[0],
+    1,
+    0,
+    0,
+  );
+  return { forward: fNext, up: uNext, right: rightNext };
+}
+
+export type GyroPitchState = 'zenith' | 'pitch_up' | 'level' | 'pitch_down' | 'nadir';
+
+export interface CameraGyroscopeAttitude {
+  /** Signed pitch angle relative to local spherical horizon in degrees (-90° looking straight down .. +90° looking straight up) */
+  pitchDeg: number;
+  /** Roll / bank angle relative to local planetary gravity up in degrees (-180..180, positive = right wing down) */
+  rollDeg: number;
+  /** Compass heading azimuth clockwise from planetary North in degrees [0, 360) */
+  headingDeg: number;
+  /** True when camera up vector points opposite planetary zenith (upside-down polar loop) */
+  isInverted: boolean;
+  pitchState: GyroPitchState;
+  pitchLabel: string;
+}
+
+/**
+ * Computes real-time artificial-horizon gyroscope telemetry (pitch, roll, compass heading,
+ * and upside-down inversion) of the active 3D camera relative to the local planetary gravity normal.
+ */
+export function computeCameraGyroscopeAttitude(
+  camPos: readonly [number, number, number],
+  camForward: readonly [number, number, number],
+  camUp: readonly [number, number, number],
+  localUpFallback: readonly [number, number, number] = [0, 1, 0],
+): CameraGyroscopeAttitude {
+  const posR = Math.hypot(camPos[0], camPos[1], camPos[2]);
+  const up =
+    posR > 1e-4
+      ? ([camPos[0] / posR, camPos[1] / posR, camPos[2] / posR] as const)
+      : normalizeVec3(localUpFallback[0], localUpFallback[1], localUpFallback[2], 0, 1, 0);
+
+  const fwd = normalizeVec3(camForward[0], camForward[1], camForward[2], 0, 0, -1);
+  const cUp = normalizeVec3(camUp[0], camUp[1], camUp[2], up[0], up[1], up[2]);
+
+  const sinPitch = clamp(fwd[0] * up[0] + fwd[1] * up[1] + fwd[2] * up[2], -1, 1);
+  const pitchDeg = Number(((Math.asin(sinPitch) * 180) / Math.PI).toFixed(1));
+
+  // Camera right = fwd x cUp
+  const camRight = normalizeVec3(
+    fwd[1] * cUp[2] - fwd[2] * cUp[1],
+    fwd[2] * cUp[0] - fwd[0] * cUp[2],
+    fwd[0] * cUp[1] - fwd[1] * cUp[0],
+    1,
+    0,
+    0,
+  );
+  const cUpDotGravity = cUp[0] * up[0] + cUp[1] * up[1] + cUp[2] * up[2];
+  const camRightDotGravity = camRight[0] * up[0] + camRight[1] * up[1] + camRight[2] * up[2];
+  const rollDegRaw = (Math.atan2(-camRightDotGravity, cUpDotGravity) * 180) / Math.PI;
+  const rollDeg = Number(rollDegRaw.toFixed(1));
+  const isInverted = cUpDotGravity < -0.05;
+
+  // Horizontal tangent projection for heading (fallback to camera up/down if looking straight zenith/nadir)
+  let hx = fwd[0] - sinPitch * up[0];
+  let hy = fwd[1] - sinPitch * up[1];
+  let hz = fwd[2] - sinPitch * up[2];
+  if (Math.hypot(hx, hy, hz) < 1e-4) {
+    const refVec = sinPitch >= 0 ? [-cUp[0], -cUp[1], -cUp[2]] : cUp;
+    const rd = refVec[0] * up[0] + refVec[1] * up[1] + refVec[2] * up[2];
+    hx = refVec[0] - rd * up[0];
+    hy = refVec[1] - rd * up[1];
+    hz = refVec[2] - rd * up[2];
+  }
+  const horiz = normalizeVec3(hx, hy, hz, 0, 0, -1);
+
+  // Local ENU tangent basis: East = poleY x up, North = up x East
+  let ex = up[2];
+  let ey = 0;
+  let ez = -up[0];
+  const eLen = Math.hypot(ex, ez);
+  if (eLen < 1e-4) {
+    ex = 1;
+    ey = 0;
+    ez = 0;
+  } else {
+    ex /= eLen;
+    ez /= eLen;
+  }
+  const nx = up[1] * ez - up[2] * ey;
+  const ny = up[2] * ex - up[0] * ez;
+  const nz = up[0] * ey - up[1] * ex;
+
+  const compE = horiz[0] * ex + horiz[1] * ey + horiz[2] * ez;
+  const compN = horiz[0] * nx + horiz[1] * ny + horiz[2] * nz;
+  const headingDeg = Number((((Math.atan2(compE, compN) * 180) / Math.PI + 360) % 360).toFixed(0));
+
+  let pitchState: GyroPitchState = 'level';
+  let pitchLabel = '平视地平';
+  if (pitchDeg >= 52) {
+    pitchState = 'zenith';
+    pitchLabel = '仰视天顶';
+  } else if (pitchDeg > 6) {
+    pitchState = 'pitch_up';
+    pitchLabel = '抬头仰视';
+  } else if (pitchDeg <= -52) {
+    pitchState = 'nadir';
+    pitchLabel = '垂向俯视';
+  } else if (pitchDeg < -6) {
+    pitchState = 'pitch_down';
+    pitchLabel = '低头俯视';
+  }
+
+  return {
+    pitchDeg,
+    rollDeg,
+    headingDeg,
+    isInverted,
+    pitchState,
+    pitchLabel,
+  };
+}
+
+/**
+ * Asymmetric occlusion spring-arm solver for Smart Camera: snaps inward rapidly when terrain
+ * or obstacles intrude between camera and character, and extends back gently once unobstructed.
+ */
+export function computeSmartCameraSpringDistance(
+  prevSafeDist: number,
+  desiredDist: number,
+  hitDistOrNull: number | null,
+  minSafeDist: number,
+  dt: number,
+): number {
+  const safeMin = Math.max(1e-12, Math.min(minSafeDist, desiredDist));
+  const obstructedTarget =
+    hitDistOrNull !== null && hitDistOrNull < desiredDist
+      ? clamp(hitDistOrNull, safeMin, desiredDist)
+      : desiredDist;
+
+  const prev = clamp(
+    Number.isFinite(prevSafeDist) && prevSafeDist > 0 ? prevSafeDist : desiredDist,
+    safeMin,
+    Math.max(desiredDist, prevSafeDist || desiredDist),
+  );
+  const clampedDt = clamp(dt, 0, 0.1);
+  if (obstructedTarget < prev) {
+    const pullInAlpha = 1 - Math.exp(-24 * clampedDt);
+    return prev + (obstructedTarget - prev) * pullInAlpha;
+  }
+  const extendAlpha = 1 - Math.exp(-5.5 * clampedDt);
+  return prev + (obstructedTarget - prev) * extendAlpha;
+}
+
+
 

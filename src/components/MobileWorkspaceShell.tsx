@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Aperture,
   Axis3d,
@@ -10,6 +10,7 @@ import {
   Clapperboard,
   Cloud,
   Compass,
+  Crosshair,
   Droplets,
   ExternalLink,
   Eye,
@@ -24,6 +25,7 @@ import {
   HeartHandshake,
   Layers,
   LayoutGrid,
+  Lock,
   Magnet,
   Map as MapIcon,
   Menu,
@@ -39,6 +41,7 @@ import {
   Terminal,
   Thermometer,
   Undo2,
+  Unlock,
   Volume2,
   VolumeX,
   Wind,
@@ -63,6 +66,7 @@ import {
 } from '../engine/locomotion';
 import { PlanetToolDef, ToolGroup } from '../engine/toolRegistry';
 import { TerrainOverlayMode } from '../engine/voxelPlanet';
+import { countEnabledSubsystems } from '../engine/perfMonitor';
 import { CameraMode, SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
 import { AppUpdateControl } from './AppUpdateControl';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
@@ -284,6 +288,8 @@ export interface MobileWorkspaceShellProps {
   onToggleWidgetRack?: () => void;
   onChangeCameraZoomNorm?: (norm: number) => void;
   onNudgeCameraZoom?: (delta: number) => void;
+  onLevelHorizon?: () => void;
+  onTogglePointerLock?: () => void;
   legendNode?: React.ReactNode;
   inspectorContent?: React.ReactNode;
 }
@@ -404,21 +410,35 @@ export const MobileCompactTopBar: React.FC<
           </button>
         )}
 
-        <button
-          type="button"
-          tabIndex={-1}
-          data-testid="mobile-sim-pause-btn"
-          onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
-          title={config.simPaused ? '恢复物理模拟 [K]' : '冻结物理模拟 [K]'}
-          aria-label={config.simPaused ? '恢复物理模拟' : '冻结物理模拟'}
-          className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
-            config.simPaused
-              ? 'border-amber-400 bg-amber-950/80 text-amber-200'
-              : 'border-slate-700/80 bg-[#0d1322] text-emerald-300'
-          }`}
-        >
-          {config.simPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-        </button>
+        {(() => {
+          const { enabled, total } = countEnabledSubsystems(config.simSubsystems);
+          const partialPaused = !config.simPaused && enabled < total;
+          return (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="mobile-sim-pause-btn"
+              onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+              title={
+                config.simPaused
+                  ? '恢复物理模拟 [K]'
+                  : partialPaused
+                    ? `局部模拟运行中 (${enabled}/${total}) · 点击冻结 [K]`
+                    : '冻结物理模拟 [K]'
+              }
+              aria-label={config.simPaused ? '恢复物理模拟' : '冻结物理模拟'}
+              className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+                config.simPaused
+                  ? 'border-amber-400 bg-amber-950/80 text-amber-200'
+                  : partialPaused
+                    ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                    : 'border-slate-700/80 bg-[#0d1322] text-emerald-300'
+              }`}
+            >
+              {config.simPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+            </button>
+          );
+        })()}
 
         <button
           type="button"
@@ -951,6 +971,7 @@ export const MobileControlWidgetRack: React.FC<
     | 'onResetPlanet'
     | 'onChangeCameraZoomNorm'
     | 'onNudgeCameraZoom'
+    | 'onLevelHorizon'
   >
 > = ({
   telemetry,
@@ -965,6 +986,7 @@ export const MobileControlWidgetRack: React.FC<
   onResetPlanet,
   onChangeCameraZoomNorm,
   onNudgeCameraZoom,
+  onLevelHorizon,
 }) => {
   const [expanded, setExpanded] = useState(false);
 
@@ -1475,6 +1497,77 @@ export const MobileControlWidgetRack: React.FC<
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             </div>
+            <div className="grid grid-cols-4 gap-1">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="mobile-orbit-unlock-btn"
+                aria-pressed={Boolean(config.orbitCameraUnlocked)}
+                title={config.orbitCameraUnlocked ? '极点已解锁 (360°环绕)' : '环绕极点解锁'}
+                aria-label="环绕极点解锁"
+                onClick={() =>
+                  onUpdateConfig({ orbitCameraUnlocked: !config.orbitCameraUnlocked })
+                }
+                className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                  config.orbitCameraUnlocked
+                    ? 'border-cyan-400 bg-cyan-950/80 text-cyan-200'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-300'
+                }`}
+              >
+                {config.orbitCameraUnlocked ? (
+                  <Unlock className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="mobile-smart-cam-btn"
+                aria-pressed={config.smartCameraEnabled ?? true}
+                title="智能防遮挡相机"
+                aria-label="智能相机"
+                onClick={() =>
+                  onUpdateConfig({ smartCameraEnabled: !(config.smartCameraEnabled ?? true) })
+                }
+                className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                  (config.smartCameraEnabled ?? true)
+                    ? 'border-sky-400 bg-sky-950/75 text-sky-200'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-400'
+                }`}
+              >
+                <Globe2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="mobile-gyro-hud-btn"
+                aria-pressed={config.showGyroscopeHud ?? true}
+                title="陀螺仪姿态仪"
+                aria-label="陀螺仪姿态仪"
+                onClick={() =>
+                  onUpdateConfig({ showGyroscopeHud: !(config.showGyroscopeHud ?? true) })
+                }
+                className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                  (config.showGyroscopeHud ?? true)
+                    ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-400'
+                }`}
+              >
+                <Compass className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="mobile-level-horizon-btn"
+                title="平视归正地平线"
+                aria-label="平视归正"
+                onClick={() => onLevelHorizon?.()}
+                className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-emerald-300 flex items-center justify-center cursor-pointer"
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1683,7 +1776,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                           </span>
                         </div>
                       )}
-                      <div className="flex flex-wrap gap-2">
+                      <div className="grid grid-cols-2 gap-1.5">
                         {(config.cameraMode === 'detail' ||
                           config.cameraMode === 'perspective') && (
                           <button
@@ -1692,7 +1785,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                               onFocusCamera();
                               closeSheet();
                             }}
-                            className="flex-1 min-h-10 px-3 rounded-xs border border-cyan-500/60 bg-cyan-950/60 text-xs text-cyan-200 cursor-pointer"
+                            className="min-h-10 px-2 rounded-xs border border-cyan-500/60 bg-cyan-950/60 text-xs text-cyan-200 cursor-pointer whitespace-nowrap"
                           >
                             锁定/重置聚焦 [F]
                           </button>
@@ -1704,7 +1797,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                               onReselectLanding();
                               closeSheet();
                             }}
-                            className="flex-1 min-h-10 px-3 rounded-xs border border-emerald-500/60 bg-emerald-950/60 text-xs text-emerald-200 cursor-pointer"
+                            className="min-h-10 px-2 rounded-xs border border-emerald-500/60 bg-emerald-950/60 text-xs text-emerald-200 cursor-pointer whitespace-nowrap"
                           >
                             重选降落点 [R]
                           </button>
@@ -1713,7 +1806,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                           <button
                             type="button"
                             onClick={() => onUpdateConfig({ cameraMode: 'explorer' })}
-                            className="flex-1 min-h-10 px-3 rounded-xs border border-sky-500/60 bg-sky-950/60 text-xs text-sky-200 cursor-pointer"
+                            className="min-h-10 px-2 rounded-xs border border-sky-500/60 bg-sky-950/60 text-xs text-sky-200 cursor-pointer whitespace-nowrap"
                           >
                             切回第三人称
                           </button>
@@ -1847,16 +1940,15 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
 
               {menuTab === 'geo' && (
                 <>
-                  {/* Telemetry Readout */}
-                  <section className="rounded-xs border border-slate-800 bg-[#0b101d] p-2.5 space-y-1.5 text-[11px] font-mono-tabular">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">坐标系</span>
+                  {/* Telemetry Readout Grid */}
+                  <section className="rounded-xs border border-slate-800 bg-[#0b101d] p-2.5 space-y-2 text-[11px] font-mono-tabular">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 items-center">
                       <select
                         value={config.coordSystem}
                         onChange={(e) =>
                           onUpdateConfig({ coordSystem: e.target.value as CoordSystemId })
                         }
-                        className="bg-[#080c15] border border-slate-700 rounded-xs px-2 py-1 text-cyan-300"
+                        className="bg-[#080c15] border border-slate-700 rounded-xs px-2 h-8 text-cyan-300"
                       >
                         {COORD_SYSTEM_SPECS.map((s) => (
                           <option key={s.id} value={s.id}>
@@ -1864,31 +1956,31 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                           </option>
                         ))}
                       </select>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">玩家坐标</span>
-                      <span className="text-slate-100">{telemetry.playerCoord.compact}</span>
-                    </div>
-                    {telemetry.hoveredCoord && (
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-400">准星指针</span>
-                        <span className="text-teal-300">{telemetry.hoveredCoord.compact}</span>
+                      <div className="rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 truncate">
+                        <span className="text-[9.5px] text-slate-400 mr-1.5">玩家</span>
+                        <span className="text-slate-100">{telemetry.playerCoord.compact}</span>
                       </div>
-                    )}
+                      <div className="rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 truncate">
+                        <span className="text-[9.5px] text-slate-400 mr-1.5">准星</span>
+                        <span className="text-teal-300">
+                          {telemetry.hoveredCoord ? telemetry.hoveredCoord.compact : '悬停读取'}
+                        </span>
+                      </div>
+                    </div>
                     <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-slate-800 text-center">
-                      <div>
+                      <div className="rounded-xs border border-slate-800/80 bg-[#070b14] py-1">
                         <span className="text-slate-500 block text-[9.5px]">海拔</span>
                         <span>{telemetry.altitude.toFixed(1)}m</span>
                       </div>
-                      <div>
+                      <div className="rounded-xs border border-slate-800/80 bg-[#070b14] py-1">
                         <span className="text-slate-500 block text-[9.5px]">温度</span>
                         <span className="text-amber-300">{telemetry.localTempC.toFixed(1)}°C</span>
                       </div>
-                      <div>
+                      <div className="rounded-xs border border-slate-800/80 bg-[#070b14] py-1">
                         <span className="text-slate-500 block text-[9.5px]">气压</span>
                         <span className="text-cyan-200">{telemetry.localPressureAtm.toFixed(2)}atm</span>
                       </div>
-                      <div>
+                      <div className="rounded-xs border border-slate-800/80 bg-[#070b14] py-1">
                         <span className="text-slate-500 block text-[9.5px]">水/熔/汽</span>
                         <span className="text-cyan-300">
                           {Math.round(telemetry.waterParticles)}/{Math.round(telemetry.magmaParticles)}/{Math.round(telemetry.steamParticles)}
@@ -1925,28 +2017,40 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                       {!iconOnlyMode && <span className="truncate">方块化 [V]</span>}
                     </button>
 
-                    <button
-                      type="button"
-                      title={config.simPaused ? '恢复模拟 [K]' : '冻结模拟 [K]'}
-                      aria-label={config.simPaused ? '恢复模拟' : '冻结模拟'}
-                      onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
-                      className={`min-h-10 px-2 rounded-xs border text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
-                        config.simPaused
-                          ? 'border-amber-400 bg-amber-950/70 text-amber-100'
-                          : 'border-slate-800 bg-[#0d1322] text-slate-200'
-                      }`}
-                    >
-                      {config.simPaused ? (
-                        <Play className="w-4 h-4 shrink-0" />
-                      ) : (
-                        <Pause className="w-4 h-4 shrink-0" />
-                      )}
-                      {!iconOnlyMode && (
-                        <span className="truncate">
-                          {config.simPaused ? '恢复 [K]' : '冻结 [K]'}
-                        </span>
-                      )}
-                    </button>
+                    {(() => {
+                      const { enabled, total } = countEnabledSubsystems(config.simSubsystems);
+                      const partialPaused = !config.simPaused && enabled < total;
+                      return (
+                        <button
+                          type="button"
+                          title={config.simPaused ? '恢复模拟 [K]' : `冻结模拟 [K] (活跃 ${enabled}/${total})`}
+                          aria-label={config.simPaused ? '恢复模拟' : '冻结模拟'}
+                          onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+                          className={`min-h-10 px-2 rounded-xs border text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
+                            config.simPaused
+                              ? 'border-amber-400 bg-amber-950/70 text-amber-100'
+                              : partialPaused
+                                ? 'border-cyan-400/80 bg-cyan-950/60 text-cyan-100'
+                                : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                          }`}
+                        >
+                          {config.simPaused ? (
+                            <Play className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <Pause className="w-4 h-4 shrink-0" />
+                          )}
+                          {!iconOnlyMode && (
+                            <span className="truncate">
+                              {config.simPaused
+                                ? '恢复 [K]'
+                                : partialPaused
+                                  ? `局部 ${enabled}/${total}`
+                                  : '冻结 [K]'}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
 
                     <button
                       type="button"
@@ -2615,8 +2719,8 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
         {/* SHEET 4: ACTIVE INSPECTOR DRAWER */}
         {effectiveSheet === 'inspector' && (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* Responsive Multi-Column Grid Across All 7 Inspectors */}
-            <div className="shrink-0 grid grid-cols-4 sm:grid-cols-7 gap-1 p-2 border-b border-slate-800 bg-[#070b14]">
+            {/* Responsive Balanced Grid (4x2 on portrait, 8x1 on wide) Across 7 Inspectors + Panoramic Map */}
+            <div className="shrink-0 grid grid-cols-4 sm:grid-cols-8 gap-1 p-2 border-b border-slate-800 bg-[#070b14]">
               {INSPECTOR_TABS.map((t) => {
                 const active = rightTab === t.id;
                 return (
@@ -2637,6 +2741,23 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                   </button>
                 );
               })}
+              <button
+                type="button"
+                title="全景地图与星球剖面 [N]"
+                aria-label="全景地图"
+                onClick={() => {
+                  closeSheet();
+                  onToggleMaps();
+                }}
+                className={`min-h-9 px-1.5 rounded-xs border text-xs flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                  mapsOpen
+                    ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                    : 'border-slate-800 bg-[#0d1322] text-cyan-300'
+                }`}
+              >
+                <MapIcon className="w-4 h-4 shrink-0" />
+                {!iconOnlyMode && <span className="truncate">地图</span>}
+              </button>
             </div>
             <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
               {inspectorContent}
@@ -2650,5 +2771,1084 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
         )}
       </div>
     </div>
+  );
+};
+
+type LandscapeDeckTab = 'tools' | 'controls' | 'params' | 'inspector' | 'system';
+
+export interface MobileLandscapeLeftDeckProps
+  extends Omit<MobileWorkspaceShellProps, 'activeSheet' | 'onChangeActiveSheet'> {
+  paneWidthPx: number;
+}
+
+/**
+ * Unified Left Control Deck for Mobile Mode in Landscape Orientation (`vw > vh`).
+ * Consolidates all top-bar, bottom-dock, 12-widget CAD rack, tools, camera/locomotion,
+ * and science inspectors on the left pane so the right-side 3D viewport spans 100% full height.
+ */
+export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = ({
+  paneWidthPx,
+  telemetry,
+  config,
+  tools,
+  activeTool,
+  benchmarks,
+  rightTab,
+  touchEnabled,
+  uiLayoutMode,
+  iconOnlyMode = false,
+  mapsOpen,
+  directorOpen,
+  directorPreviewing,
+  kidSafeGuard,
+  newTabUrl,
+  onSelectRightTab,
+  onSelectTool,
+  onUpdateConfig,
+  onChangeLocomotionMode,
+  onVirtualOrthoChange,
+  onChangeUiLayoutMode,
+  onToggleIconOnlyMode,
+  onToggleDirector,
+  onQuickScreenshot,
+  onPrepareNewTab,
+  onOpenSeedModal,
+  onToggleMaps,
+  onToggleTouch,
+  onUndo,
+  onRedo,
+  onClearWater,
+  onResetPlanet,
+  onPause,
+  onReselectLanding,
+  onFocusCamera,
+  onStopDirectorPreview,
+  onChangeCameraZoomNorm,
+  onNudgeCameraZoom,
+  onLevelHorizon,
+  legendNode,
+  inspectorContent,
+}) => {
+  const [deckTab, setDeckTab] = useState<LandscapeDeckTab>(
+    rightTab ? 'inspector' : 'tools',
+  );
+  const [toolFilter, setToolFilter] = useState<'all' | ToolGroup>('all');
+  const prevRightTabRef = useRef<RightInspectorTab | null>(rightTab);
+
+  useEffect(() => {
+    if (rightTab !== null && prevRightTabRef.current !== rightTab) {
+      setDeckTab('inspector');
+    }
+    prevRightTabRef.current = rightTab;
+  }, [rightTab]);
+
+  const customCount = useMemo(
+    () => tools.filter((t) => t.group === 'custom').length,
+    [tools],
+  );
+  const filteredTools = useMemo(() => {
+    if (toolFilter === 'all') return tools;
+    return tools.filter((t) => t.group === toolFilter);
+  }, [toolFilter, tools]);
+
+  const quickTools = useMemo(
+    () =>
+      QUICK_MOBILE_TOOL_IDS.map((id) => tools.find((t) => t.id === id)).filter(
+        (t): t is PlanetToolDef => Boolean(t),
+      ),
+    [tools],
+  );
+
+  const zoomPct = Math.round((telemetry.cameraZoomNorm ?? 0.45) * 100);
+  const { enabled: simEnabled, total: simTotal } = countEnabledSubsystems(config.simSubsystems);
+  const partialSimPaused = !config.simPaused && simEnabled < simTotal;
+  const matSpec =
+    EDITOR_MATERIALS.find((m) => m.id === config.material) ?? EDITOR_MATERIALS[0];
+
+  const openInspector = (tab: RightInspectorTab) => {
+    onSelectRightTab(tab);
+    setDeckTab('inspector');
+  };
+
+  return (
+    <aside
+      data-testid="mobile-landscape-left-deck"
+      style={{ width: `${paneWidthPx}px` }}
+      className="h-full shrink-0 border-r border-slate-800 bg-[#080c15] text-slate-200 flex flex-col overflow-hidden z-20 select-none"
+    >
+      {/* Top Status + High-Density Quick Grid */}
+      <div className="shrink-0 p-1.5 border-b border-slate-800 bg-[#0b101d] space-y-1.5">
+        <div className="flex items-center justify-between gap-1">
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={onOpenSeedModal}
+            title="调整复杂种子 / 存档 [B]"
+            className="h-7 px-2 rounded-xs border border-slate-700/80 bg-[#0d1322] font-mono-tabular text-[10px] flex items-center gap-1.5 min-w-0 cursor-pointer"
+          >
+            <Globe2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            {!iconOnlyMode && (
+              <span className="font-semibold text-white truncate">#{telemetry.seed}</span>
+            )}
+            <span className="text-emerald-300 shrink-0">{Math.round(telemetry.fps)}FPS</span>
+          </button>
+
+          <div className="grid grid-cols-6 gap-1 shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={!telemetry.canUndo}
+              title="撤销"
+              aria-label="撤销"
+              onClick={onUndo}
+              className="w-7 h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-slate-200 disabled:opacity-35 flex items-center justify-center cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={!telemetry.canRedo}
+              title="重做"
+              aria-label="重做"
+              onClick={onRedo}
+              className="w-7 h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-slate-200 disabled:opacity-35 flex items-center justify-center cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title={config.simPaused ? '恢复模拟 [K]' : `冻结模拟 [K] (${simEnabled}/${simTotal})`}
+              aria-label={config.simPaused ? '恢复模拟' : '冻结模拟'}
+              onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+              className={`w-7 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                config.simPaused
+                  ? 'border-amber-400 bg-amber-950/75 text-amber-200'
+                  : partialSimPaused
+                    ? 'border-cyan-400 bg-cyan-950/65 text-cyan-200'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-200'
+              }`}
+            >
+              {config.simPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title={config.orbitCameraUnlocked ? '极点已解锁 (360°环绕) [O]' : '解锁环绕极点 [O]'}
+              aria-label="环绕极点解锁"
+              onClick={() => onUpdateConfig({ orbitCameraUnlocked: !config.orbitCameraUnlocked })}
+              className={`w-7 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                config.orbitCameraUnlocked
+                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                  : 'border-slate-800 bg-[#0d1322] text-slate-300'
+              }`}
+            >
+              {config.orbitCameraUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="全景地图与星球剖面 [N]"
+              aria-label="全景地图"
+              onClick={onToggleMaps}
+              className={`w-7 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                mapsOpen
+                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                  : 'border-slate-800 bg-[#0d1322] text-cyan-300'
+              }`}
+            >
+              <MapIcon className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="暂停与子系统剖析菜单 [P]"
+              aria-label="暂停菜单"
+              onClick={onPause}
+              className="w-7 h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-slate-200 flex items-center justify-center cursor-pointer"
+            >
+              <Menu className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {directorPreviewing && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={onStopDirectorPreview}
+            className="w-full h-7 rounded-xs border border-rose-500/70 bg-rose-950/75 text-[11px] text-rose-100 flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Square className="w-3 h-3 fill-current" />
+            <span>停止导演预览 [Esc]</span>
+          </button>
+        )}
+
+        {/* 5-Tab Unified Control Deck Switcher */}
+        <div className="grid grid-cols-5 gap-1">
+          {(
+            [
+              { id: 'tools', label: '工具', icon: Hammer, color: 'text-amber-400' },
+              { id: 'controls', label: '操控', icon: Camera, color: 'text-sky-400' },
+              { id: 'params', label: '参数', icon: Sliders, color: 'text-cyan-400' },
+              { id: 'inspector', label: '检查', icon: FlaskConical, color: 'text-emerald-400' },
+              { id: 'system', label: '系统', icon: LayoutGrid, color: 'text-slate-300' },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = deckTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                tabIndex={-1}
+                data-testid={`landscape-deck-tab-${t.id}`}
+                onClick={() => {
+                  setDeckTab(t.id);
+                  if (t.id === 'inspector' && !rightTab) {
+                    onSelectRightTab('system');
+                  }
+                }}
+                className={`h-8 px-1 rounded-xs border text-[10.5px] font-medium flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                  active
+                    ? 'border-cyan-400 bg-cyan-950/75 text-white'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
+                }`}
+              >
+                <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-cyan-300' : t.color}`} />
+                {!iconOnlyMode && <span className="truncate">{t.label}</span>}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Scrollable Deck Body */}
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {deckTab === 'tools' && (
+          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
+            {/* Active Tool + Material Summary Card */}
+            <div className="rounded-xs border border-slate-800 bg-[#0b101d] px-2 py-1.5 grid grid-cols-2 gap-2 items-center text-[11px]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span style={{ color: activeTool.attributes.colorHex }}>
+                  <ToolIcon iconName={activeTool.iconName} className="w-4 h-4 shrink-0" />
+                </span>
+                <span className="font-semibold text-white truncate">{activeTool.name}</span>
+              </div>
+              <div className="flex items-center justify-end gap-1.5 min-w-0 font-mono-tabular text-[10px]">
+                <span
+                  className="w-2.5 h-2.5 rounded-[1px] shrink-0 border border-slate-500"
+                  style={{ backgroundColor: matSpec.swatch }}
+                />
+                <span className="text-slate-300 truncate">{matSpec.label}</span>
+                <span className="text-amber-300 shrink-0">
+                  {(config.brushRadius * activeTool.attributes.radiusMult).toPrecision(2)}m
+                </span>
+              </div>
+            </div>
+
+            {/* 7 Quick Core Tools + 7 Material Swatches */}
+            <div className="grid grid-cols-7 gap-1">
+              {quickTools.map((tool) => {
+                const active = config.tool === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    tabIndex={-1}
+                    title={tool.name}
+                    aria-label={tool.name}
+                    onClick={() => onSelectTool(tool)}
+                    className={`h-8 rounded-xs border flex items-center justify-center cursor-pointer ${
+                      active
+                        ? 'border-amber-400 bg-amber-950/75 text-white'
+                        : 'border-slate-800 bg-[#0d1322] text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <span style={{ color: tool.attributes.colorHex }}>
+                      <ToolIcon iconName={tool.iconName} className="w-3.5 h-3.5" />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-7 gap-1">
+              {EDITOR_MATERIALS.map((mat) => {
+                const active = config.material === mat.id;
+                return (
+                  <button
+                    key={mat.id}
+                    type="button"
+                    tabIndex={-1}
+                    title={mat.label}
+                    aria-label={mat.label}
+                    onClick={() => onUpdateConfig({ material: mat.id })}
+                    className={`h-7 rounded-xs border flex items-center justify-center gap-1 cursor-pointer ${
+                      active
+                        ? 'border-emerald-400 bg-slate-800 text-white'
+                        : 'border-slate-800 bg-[#0d1322] text-slate-300'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-[1px] shrink-0"
+                      style={{ backgroundColor: mat.swatch }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Tool Group Tabs */}
+            <div className="grid grid-cols-4 gap-1 pt-1 border-t border-slate-800">
+              {TOOL_GROUPS.map((grp) => {
+                if (grp.id === 'custom' && customCount === 0) return null;
+                const active = toolFilter === grp.id;
+                return (
+                  <button
+                    key={grp.id}
+                    type="button"
+                    onClick={() => setToolFilter(grp.id)}
+                    className={`h-7 px-1 rounded-xs border text-[10.5px] whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'border-amber-400 bg-amber-950/70 text-amber-100'
+                        : 'border-slate-800 bg-[#0d1322] text-slate-400'
+                    }`}
+                  >
+                    {grp.label}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => openInspector('studio')}
+                className="h-7 px-1 rounded-xs border border-sky-500/60 bg-sky-950/60 text-[10.5px] text-sky-200 flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3 h-3 shrink-0" />
+                <span>工坊</span>
+              </button>
+            </div>
+
+            {/* Full Tool Grid */}
+            <div className={`grid gap-1 ${iconOnlyMode ? 'grid-cols-5' : 'grid-cols-3'}`}>
+              {filteredTools.map((tool) => {
+                const active = config.tool === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    title={`${tool.name} · ${tool.desc}`}
+                    aria-label={tool.name}
+                    onClick={() => onSelectTool(tool)}
+                    className={`min-h-9 px-1.5 rounded-xs border flex items-center cursor-pointer ${
+                      iconOnlyMode ? 'justify-center' : 'gap-1.5 text-left'
+                    } ${
+                      active
+                        ? 'border-amber-400 bg-amber-950/70 text-white'
+                        : 'border-slate-800 bg-[#0d1322] text-slate-300'
+                    }`}
+                  >
+                    <span
+                      className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+                      style={{ color: tool.attributes.colorHex }}
+                    >
+                      <ToolIcon iconName={tool.iconName} className="w-3.5 h-3.5" />
+                    </span>
+                    {!iconOnlyMode && (
+                      <span className="text-[10.5px] font-medium truncate">{tool.name}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {deckTab === 'controls' && (
+          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2.5 text-[11px]">
+            {/* Geo Telemetry 2+4 Card Grid */}
+            <div className="rounded-xs border border-slate-800 bg-[#0b101d] p-2 space-y-1.5 font-mono-tabular">
+              <div className="grid grid-cols-2 gap-1.5 items-center text-[10px]">
+                <select
+                  value={config.coordSystem}
+                  onChange={(e) =>
+                    onUpdateConfig({ coordSystem: e.target.value as CoordSystemId })
+                  }
+                  className="bg-[#080c15] border border-slate-700 rounded-xs px-1.5 h-7 text-cyan-300"
+                >
+                  {COORD_SYSTEM_SPECS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} · {s.shortName}
+                    </option>
+                  ))}
+                </select>
+                <div className="rounded-xs border border-slate-800/80 bg-[#070b14] px-1.5 py-1 truncate">
+                  <span className="text-slate-400 mr-1">位:</span>
+                  <span className="text-slate-100">{telemetry.playerCoord.compact}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1 text-center text-[10px]">
+                <div className="rounded-xs border border-slate-800/80 bg-[#070b14] py-1">
+                  <span className="text-slate-500 block text-[9px]">海拔</span>
+                  <span>{telemetry.altitude.toFixed(1)}m</span>
+                </div>
+                <div className="rounded-xs border border-slate-800/80 bg-[#070b14] py-1">
+                  <span className="text-slate-500 block text-[9px]">温度</span>
+                  <span className="text-amber-300">{telemetry.localTempC.toFixed(1)}°C</span>
+                </div>
+                <div className="rounded-xs border border-slate-800/80 bg-[#070b14] py-1">
+                  <span className="text-slate-500 block text-[9px]">气压</span>
+                  <span className="text-cyan-200">{telemetry.localPressureAtm.toFixed(2)}atm</span>
+                </div>
+                <div className="rounded-xs border border-slate-800/80 bg-[#070b14] py-1">
+                  <span className="text-slate-500 block text-[9px]">水/熔/汽</span>
+                  <span className="text-cyan-300">
+                    {Math.round(telemetry.waterParticles)}/{Math.round(telemetry.magmaParticles)}/{Math.round(telemetry.steamParticles)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Camera Modes Grid */}
+            <section className="space-y-1">
+              <div className="flex items-center justify-between text-[10.5px] text-slate-400">
+                <span className="font-semibold">摄像机模式 [Tab]</span>
+                <div className="flex items-center gap-1">
+                  {(config.cameraMode === 'detail' || config.cameraMode === 'perspective') && (
+                    <button
+                      type="button"
+                      onClick={onFocusCamera}
+                      className="px-1.5 py-0.5 rounded-xs border border-cyan-500/60 bg-cyan-950/60 text-[10px] text-cyan-200 cursor-pointer"
+                    >
+                      聚焦 [F]
+                    </button>
+                  )}
+                  {config.cameraMode === 'landing' && (
+                    <button
+                      type="button"
+                      onClick={onReselectLanding}
+                      className="px-1.5 py-0.5 rounded-xs border border-emerald-500/60 bg-emerald-950/60 text-[10px] text-emerald-200 cursor-pointer"
+                    >
+                      重选着陆 [R]
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {CAMERA_MODES.map((m) => {
+                  const active = config.cameraMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onUpdateConfig({ cameraMode: m.id })}
+                      className={`min-h-9 px-1.5 rounded-xs border text-left flex flex-col justify-center cursor-pointer ${
+                        active
+                          ? 'border-sky-400 bg-sky-950/75 text-white'
+                          : 'border-slate-800 bg-[#0d1322] text-slate-300'
+                      }`}
+                    >
+                      <span className="text-[10.5px] font-medium truncate">{m.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Locomotion 3 Modes + XYZ Ortho */}
+            <section className="space-y-1">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="font-semibold text-slate-400">机动模式 [H]</span>
+                <span className="font-mono-tabular text-emerald-300">
+                  {formatSpeedMetric(telemetry.playerSpeedMs)}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {LOCOMOTION_MODES.map((m) => {
+                  const active = (config.locomotionMode ?? 'walk_jetpack') === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onChangeLocomotionMode(m.id)}
+                      className={`h-8 px-1.5 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'border-cyan-400 bg-cyan-950/80 text-white'
+                          : 'border-slate-800 bg-[#0d1322] text-slate-300'
+                      }`}
+                    >
+                      {m.id === 'walk_jetpack' ? (
+                        <Footprints className="w-3.5 h-3.5 shrink-0" />
+                      ) : m.id === 'vector_flight' ? (
+                        <Wind className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Axis3d className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">{m.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {(config.locomotionMode ?? 'walk_jetpack') === 'xyz_ortho' && (
+                <div className="grid grid-cols-6 gap-1 pt-0.5">
+                  {(
+                    [
+                      { label: '-X', v: [-1, 0, 0] },
+                      { label: '+X', v: [1, 0, 0] },
+                      { label: '-Y', v: [0, -1, 0] },
+                      { label: '+Y', v: [0, 1, 0] },
+                      { label: '-Z', v: [0, 0, -1] },
+                      { label: '+Z', v: [0, 0, 1] },
+                    ] as const
+                  ).map((ax) => (
+                    <button
+                      key={ax.label}
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onVirtualOrthoChange(ax.v[0], ax.v[1], ax.v[2]);
+                      }}
+                      onPointerUp={() => onVirtualOrthoChange(0, 0, 0)}
+                      onPointerLeave={() => onVirtualOrthoChange(0, 0, 0)}
+                      className="h-8 rounded-xs border border-amber-500/50 bg-amber-950/35 text-xs font-mono-tabular text-amber-200 cursor-pointer"
+                    >
+                      {ax.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Viewport & Physics Quick Grid */}
+            <section className="space-y-1">
+              <div className="text-[10.5px] font-semibold text-slate-400">
+                视图着色 &amp; 物理快捷矩阵
+              </div>
+              <div className="grid grid-cols-4 gap-1 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig({
+                      terrainRenderMode:
+                        config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
+                    })
+                  }
+                  className={`h-8 rounded-xs border flex items-center justify-center gap-1 cursor-pointer ${
+                    config.terrainRenderMode === 'blocky'
+                      ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100'
+                      : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                  }`}
+                >
+                  <Box className="w-3.5 h-3.5 shrink-0" />
+                  <span>方块</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig({ showGravityVectors: !config.showGravityVectors })
+                  }
+                  className={`h-8 rounded-xs border flex items-center justify-center gap-1 cursor-pointer ${
+                    config.showGravityVectors
+                      ? 'border-sky-400 bg-sky-950/70 text-sky-100'
+                      : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                  }`}
+                >
+                  <Magnet className="w-3.5 h-3.5 shrink-0" />
+                  <span>引力场</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ showCoordGrid: !config.showCoordGrid })}
+                  className={`h-8 rounded-xs border flex items-center justify-center gap-1 cursor-pointer ${
+                    config.showCoordGrid
+                      ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100'
+                      : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                  }`}
+                >
+                  <Grid className="w-3.5 h-3.5 shrink-0" />
+                  <span>经纬网</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onLevelHorizon?.()}
+                  className="h-8 rounded-xs border border-slate-800 bg-[#0d1322] text-emerald-300 flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                  <span>归正</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1 text-[10px]">
+                {OVERLAY_OPTIONS.map((ov) => (
+                  <button
+                    key={ov.id}
+                    type="button"
+                    onClick={() => onUpdateConfig({ terrainOverlay: ov.id })}
+                    className={`h-7 px-1 rounded-xs border truncate cursor-pointer ${
+                      config.terrainOverlay === ov.id
+                        ? 'border-amber-400 bg-amber-950/70 text-amber-100'
+                        : 'border-slate-800 bg-[#0d1322] text-slate-300'
+                    }`}
+                  >
+                    {ov.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-1 text-[10px]">
+                <button
+                  type="button"
+                  onClick={onClearWater}
+                  className="h-8 rounded-xs border border-slate-700 bg-[#0d1322] text-cyan-200 cursor-pointer"
+                >
+                  排空水体
+                </button>
+                <button
+                  type="button"
+                  onClick={onResetPlanet}
+                  className="h-8 rounded-xs border border-slate-700 bg-[#0d1322] text-amber-200 cursor-pointer"
+                >
+                  随机重置星球
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {deckTab === 'params' && (
+          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2 text-[10px]">
+            {/* All CAD Manipulation Widgets in 2-col Grid */}
+            <div className="grid grid-cols-2 gap-1.5">
+              {/* 1. Planet Zoom */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-cyan-300 font-medium">
+                  <span className="flex items-center gap-1">
+                    <ZoomIn className="w-3 h-3" />
+                    <span>星球缩放</span>
+                  </span>
+                  <span className="font-mono-tabular">{zoomPct}%</span>
+                </div>
+                <NumericCadInput
+                  value={zoomPct}
+                  minValid={0}
+                  maxValid={100}
+                  integer
+                  unit="%"
+                  ariaLabel="星球视距缩放"
+                  sliderMin={0}
+                  sliderMax={100}
+                  sliderStep={1}
+                  requireInputUnlock
+                  onChangeValue={(v) => onChangeCameraZoomNorm?.(v / 100)}
+                />
+              </div>
+
+              {/* 2. Player Scale */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-emerald-300 font-medium">
+                  <span className="flex items-center gap-1">
+                    <Footprints className="w-3 h-3" />
+                    <span>角色尺度</span>
+                  </span>
+                  <span className="font-mono-tabular">
+                    {formatPlayerScaleLabel(config.playerScale)}×
+                  </span>
+                </div>
+                <NumericCadInput
+                  value={config.playerScale}
+                  minValid={MIN_PLAYER_SCALE}
+                  maxValid={MAX_PLAYER_SCALE}
+                  unit="×"
+                  ariaLabel="角色大小"
+                  sliderScale="log"
+                  sliderMin={1e-7}
+                  sliderMax={1e6}
+                  presets={QUICK_SCALE_CHIPS}
+                  requireInputUnlock
+                  onChangeValue={(v) => onUpdateConfig({ playerScale: v })}
+                />
+              </div>
+
+              {/* 3. Brush Radius */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-amber-300 font-medium">
+                  <span>笔刷半径</span>
+                  <span className="font-mono-tabular">{config.brushRadius.toPrecision(2)}m</span>
+                </div>
+                <NumericCadInput
+                  value={config.brushRadius}
+                  minValid={1e-9}
+                  unit="m"
+                  ariaLabel="笔刷半径"
+                  sliderScale="log"
+                  sliderMin={Math.max(
+                    1e-8,
+                    Number((telemetry.nativeVoxelSize * 1.5).toPrecision(2)),
+                  )}
+                  sliderMax={Math.max(10, Number((telemetry.planetRadius * 0.6).toFixed(1)))}
+                  requireInputUnlock
+                  onChangeValue={(v) => onUpdateConfig({ brushRadius: v })}
+                />
+              </div>
+
+              {/* 4. Brush Strength */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-orange-300 font-medium">
+                  <span>笔刷强度</span>
+                  <span className="font-mono-tabular">{config.brushStrength.toFixed(2)}</span>
+                </div>
+                <NumericCadInput
+                  value={config.brushStrength}
+                  minValid={0.01}
+                  ariaLabel="笔刷强度"
+                  sliderMin={0.1}
+                  sliderMax={6}
+                  sliderStep={0.05}
+                  requireInputUnlock
+                  onChangeValue={(v) => onUpdateConfig({ brushStrength: v })}
+                />
+              </div>
+
+              {/* 5. Gravity */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-sky-300 font-medium">
+                  <span>重力倍率</span>
+                  <span className="font-mono-tabular">{config.gravityScale.toFixed(2)}g</span>
+                </div>
+                <NumericCadInput
+                  value={config.gravityScale}
+                  unit="g"
+                  ariaLabel="引力系数"
+                  sliderMin={0}
+                  sliderMax={4}
+                  sliderStep={0.05}
+                  requireInputUnlock
+                  onChangeValue={(v) => onUpdateConfig({ gravityScale: v })}
+                />
+              </div>
+
+              {/* 6. Movement Speed */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-teal-300 font-medium">
+                  <span>移速倍率</span>
+                  <span className="font-mono-tabular">{(config.fpsSpeedMult ?? 1).toFixed(2)}×</span>
+                </div>
+                <NumericCadInput
+                  value={config.fpsSpeedMult ?? 1}
+                  minValid={0.05}
+                  maxValid={10}
+                  unit="×"
+                  ariaLabel="移速倍率"
+                  sliderMin={0.1}
+                  sliderMax={5}
+                  sliderStep={0.05}
+                  requireInputUnlock
+                  onChangeValue={(v) => onUpdateConfig({ fpsSpeedMult: v })}
+                />
+              </div>
+
+              {/* 7. Sun Elevation */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-yellow-300 font-medium">
+                  <span>日照仰角</span>
+                  <span className="font-mono-tabular">{Math.round(config.sunElevationDeg)}°</span>
+                </div>
+                <NumericCadInput
+                  value={config.sunElevationDeg}
+                  unit="°"
+                  ariaLabel="太阳高度角"
+                  sliderMin={-90}
+                  sliderMax={90}
+                  sliderStep={1}
+                  integer
+                  requireInputUnlock
+                  onChangeValue={(v) => onUpdateConfig({ sunElevationDeg: v })}
+                />
+              </div>
+
+              {/* 8. Sun Azimuth */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-amber-200 font-medium">
+                  <span>日照方位</span>
+                  <span className="font-mono-tabular">{Math.round(config.sunAzimuthDeg)}°</span>
+                </div>
+                <NumericCadInput
+                  value={config.sunAzimuthDeg}
+                  unit="°"
+                  ariaLabel="太阳方位角"
+                  sliderMin={0}
+                  sliderMax={360}
+                  sliderStep={1}
+                  integer
+                  requireInputUnlock
+                  onChangeValue={(v) => onUpdateConfig({ sunAzimuthDeg: v })}
+                />
+              </div>
+
+              {/* 9. Perspective FOV */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-indigo-300 font-medium">
+                  <span>透视 FOV</span>
+                  <span className="font-mono-tabular">{Math.round(config.perspectiveFov)}°</span>
+                </div>
+                <NumericCadInput
+                  value={config.perspectiveFov}
+                  minValid={15}
+                  maxValid={125}
+                  integer
+                  unit="°"
+                  ariaLabel="相机FOV"
+                  sliderMin={18}
+                  sliderMax={115}
+                  sliderStep={1}
+                  requireInputUnlock
+                  onChangeValue={(v) => onUpdateConfig({ perspectiveFov: v })}
+                />
+              </div>
+
+              {/* 10. Quick Zoom Nudge & Smart Camera */}
+              <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-1.5 space-y-1">
+                <div className="text-sky-300 font-medium">相机与陀螺仪</div>
+                <div className="grid grid-cols-4 gap-1">
+                  <button
+                    type="button"
+                    title="拉远星球"
+                    onClick={() => onNudgeCameraZoom?.(1.8)}
+                    className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-slate-300 flex items-center justify-center cursor-pointer"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="放大星球"
+                    onClick={() => onNudgeCameraZoom?.(-1.8)}
+                    className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-cyan-300 flex items-center justify-center cursor-pointer"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="智能防遮挡相机"
+                    onClick={() =>
+                      onUpdateConfig({ smartCameraEnabled: !(config.smartCameraEnabled ?? true) })
+                    }
+                    className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                      (config.smartCameraEnabled ?? true)
+                        ? 'border-sky-400 bg-sky-950/75 text-sky-200'
+                        : 'border-slate-800 bg-[#0d1322] text-slate-400'
+                    }`}
+                  >
+                    <Globe2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="陀螺仪姿态仪"
+                    onClick={() =>
+                      onUpdateConfig({ showGyroscopeHud: !(config.showGyroscopeHud ?? true) })
+                    }
+                    className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                      (config.showGyroscopeHud ?? true)
+                        ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
+                        : 'border-slate-800 bg-[#0d1322] text-slate-400'
+                    }`}
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Quick Player Scale Chips */}
+            <div className="grid grid-cols-6 gap-1">
+              {QUICK_SCALE_CHIPS.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => onUpdateConfig({ playerScale: chip.value })}
+                  className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-[10px] font-mono-tabular text-slate-300 cursor-pointer"
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {deckTab === 'inspector' && (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {/* 4x2 Balanced Inspector Grid */}
+            <div className="shrink-0 grid grid-cols-4 gap-1 p-1.5 border-b border-slate-800 bg-[#070b14]">
+              {INSPECTOR_TABS.map((t) => {
+                const active = rightTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    title={t.label}
+                    aria-label={t.label}
+                    onClick={() => onSelectRightTab(t.id)}
+                    className={`h-8 px-1 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                      active
+                        ? t.accent
+                        : 'border-slate-800 bg-[#0d1322] text-slate-400'
+                    }`}
+                  >
+                    {t.icon}
+                    {!iconOnlyMode && (
+                      <span className="truncate">
+                        {t.shortLabel}
+                        {t.id === 'survey' && benchmarks.length > 0 ? `(${benchmarks.length})` : ''}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                title="全景地图与星球剖面 [N]"
+                aria-label="全景地图"
+                onClick={onToggleMaps}
+                className={`h-8 px-1 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                  mapsOpen
+                    ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                    : 'border-slate-800 bg-[#0d1322] text-cyan-300'
+                }`}
+              >
+                <MapIcon className="w-4 h-4 shrink-0" />
+                {!iconOnlyMode && <span className="truncate">地图</span>}
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
+              {inspectorContent}
+            </div>
+            {legendNode && (
+              <div className="shrink-0 max-h-36 overflow-y-auto border-t border-slate-800">
+                {legendNode}
+              </div>
+            )}
+          </div>
+        )}
+
+        {deckTab === 'system' && (
+          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2 text-[11px]">
+            <div className="grid grid-cols-3 gap-1.5">
+              {onToggleIconOnlyMode && (
+                <button
+                  type="button"
+                  onClick={onToggleIconOnlyMode}
+                  className={`h-9 px-2 rounded-xs border flex items-center justify-center gap-1.5 cursor-pointer ${
+                    iconOnlyMode
+                      ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
+                      : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                  }`}
+                >
+                  {iconOnlyMode ? <Eye className="w-3.5 h-3.5 shrink-0" /> : <EyeOff className="w-3.5 h-3.5 shrink-0" />}
+                  <span className="truncate">无字 [F8]</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeUiLayoutMode(uiLayoutMode === 'spore' ? 'workstation' : 'spore')
+                }
+                className="h-9 px-2 rounded-xs border border-cyan-500/60 bg-cyan-950/60 text-cyan-100 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Spore [F4]</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openInspector('companion')}
+                className={`h-9 px-2 rounded-xs border flex items-center justify-center gap-1.5 cursor-pointer ${
+                  kidSafeGuard
+                    ? 'border-amber-400 bg-amber-950/75 text-amber-100'
+                    : 'border-slate-800 bg-[#0d1322] text-rose-300'
+                }`}
+              >
+                <HeartHandshake className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">陪娃 [F6]</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleDirector}
+                className={`h-9 px-2 rounded-xs border flex items-center justify-center gap-1.5 cursor-pointer ${
+                  directorOpen
+                    ? 'border-rose-400 bg-rose-950/70 text-rose-100'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                }`}
+              >
+                <Clapperboard className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span className="truncate">导演 [F9]</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onQuickScreenshot}
+                className="h-9 px-2 rounded-xs border border-slate-800 bg-[#0d1322] text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Aperture className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="truncate">截屏 [F10]</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenSeedModal}
+                className="h-9 px-2 rounded-xs border border-slate-800 bg-[#0d1322] text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Sliders className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">种子 [B]</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleTouch}
+                className={`h-9 px-2 rounded-xs border flex items-center justify-center gap-1.5 cursor-pointer ${
+                  touchEnabled
+                    ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-200'
+                }`}
+              >
+                <Hand className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">触屏:{touchEnabled ? '开' : '关'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onUpdateConfig({ muted: !config.muted })}
+                className="h-9 px-2 rounded-xs border border-slate-800 bg-[#0d1322] text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {config.muted ? (
+                  <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="truncate">{config.muted ? '静音' : '声音'}</span>
+              </button>
+
+              <a
+                href={newTabUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onPointerDown={onPrepareNewTab}
+                onClick={onPrepareNewTab}
+                className="h-9 px-2 rounded-xs border border-slate-800 bg-[#0d1322] text-slate-200 flex items-center justify-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="truncate">新标签页</span>
+              </a>
+            </div>
+
+            <div className="rounded-xs border border-slate-800 bg-[#0b101d] p-2 grid grid-cols-3 gap-1.5 items-center">
+              <OfflineIndicator iconOnly={iconOnlyMode} />
+              <AppUpdateControl iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
+              <PWAInstallButton iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
   );
 };

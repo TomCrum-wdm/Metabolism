@@ -22,7 +22,6 @@ import {
   attribute,
   clamp as tslClamp,
   color,
-  dot,
   exp,
   float,
   floor,
@@ -34,7 +33,6 @@ import {
   max,
   min,
   mix,
-  positionLocal,
   select,
   sin,
   smoothstep,
@@ -59,8 +57,29 @@ export enum FluidPhase {
 export const MAX_GPU_FLUID_PARTICLES = 65536;
 export const FLUID_GRID_AXIS = 40;
 export const FLUID_GRID_TOTAL = FLUID_GRID_AXIS * FLUID_GRID_AXIS * FLUID_GRID_AXIS; // 64,000
+export const FLUID_GRID_STRIDE = 8; // mass, water, magma, steam, temp, momX, momY, momZ
 export const FEEDBACK_BIN_AXIS = 8;
 export const FEEDBACK_BIN_TOTAL = FEEDBACK_BIN_AXIS * FEEDBACK_BIN_AXIS * FEEDBACK_BIN_AXIS; // 512
+export const FLUID_COUNTERS_LEN = 8;
+export const FLUID_FEEDBACK_SOLIDIFY_OFFSET = FLUID_COUNTERS_LEN;
+export const FLUID_FEEDBACK_EROSION_OFFSET = FLUID_COUNTERS_LEN + FEEDBACK_BIN_TOTAL;
+export const FLUID_COUNTERS_FEEDBACK_TOTAL = FLUID_COUNTERS_LEN + FEEDBACK_BIN_TOTAL * 2;
+
+export const GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS = {
+  clearGrid: 4,
+  p2g: 3,
+  gridThermoPass: 3,
+  g2pAdvect: 7,
+  fluidToVoxel: 3,
+} as const;
+
+export interface GpuFluidCpuSnapshot {
+  activeCount: number;
+  positions: Float32Array;
+  velocities: Float32Array;
+  phases?: Uint8Array;
+  temperaturesK?: Float32Array;
+}
 
 /**
  * Aligns active GPU particle slot span to WebGPU workgroup size (64) without allocating
@@ -131,8 +150,8 @@ export function computeMultiphaseCellPressureAtm(
 ): number {
   const safeSurf = Math.max(0.02, surfaceAtm);
   const liquidFrac = Math.max(0, waterFrac + magmaFrac);
-  const taitStiffness = waterFrac * 42.0 + magmaFrac * 96.0;
-  const overDens = Math.max(0, massDensityNorm - 1.0);
+  const taitStiffness = waterFrac * 36.0 + magmaFrac * 88.0;
+  const overDens = Math.min(4.0, Math.max(0, massDensityNorm - 0.35));
   const liquidP = liquidFrac * taitStiffness * overDens;
   const steamGasP = steamFrac * Math.max(0.2, massDensityNorm) * (Math.max(200, tempK) / 373.15) * 4.8;
   const thermalMagmaP = magmaFrac * Math.max(0, tempK - 950) * 0.085;
@@ -178,15 +197,9 @@ export class GpuMultiphaseFluidSolver {
   public readonly velTempReadNode;
   public readonly thermoReadNode;
 
-  // Eulerian Atomic Fixed-Point PIC Grid Buffers (i32)
-  private readonly gridMassAttr: THREE.StorageBufferAttribute;
-  private readonly gridWaterAttr: THREE.StorageBufferAttribute;
-  private readonly gridMagmaAttr: THREE.StorageBufferAttribute;
-  private readonly gridSteamAttr: THREE.StorageBufferAttribute;
-  private readonly gridTempAttr: THREE.StorageBufferAttribute;
-  private readonly gridMomXAttr: THREE.StorageBufferAttribute;
-  private readonly gridMomYAttr: THREE.StorageBufferAttribute;
-  private readonly gridMomZAttr: THREE.StorageBufferAttribute;
+  // Interleaved Eulerian Atomic Fixed-Point PIC Grid Buffer (i32, stride 8 per cell:
+  // [0]=mass, [1]=water, [2]=magma, [3]=steam, [4]=temp, [5]=momX, [6]=momY, [7]=momZ)
+  private readonly gridAccumAttr: THREE.StorageBufferAttribute;
 
   // Resolved Grid Float vec4 Buffers
   // vec4(avgVx, avgVy, avgVz, avgTempK)
@@ -194,10 +207,8 @@ export class GpuMultiphaseFluidSolver {
   // vec4(pressAtm, densityNorm, magmaFrac, steamFrac)
   public readonly gridPressPhaseAttr: THREE.StorageBufferAttribute;
 
-  // Atomic Telemetry Counters [0..7] & 8^3 Geo-Feedback Atomic Bins
-  private readonly countersAtomicAttr: THREE.StorageBufferAttribute;
-  private readonly feedbackSolidifyAttr: THREE.StorageBufferAttribute;
-  private readonly feedbackErosionAttr: THREE.StorageBufferAttribute;
+  // Combined Atomic Telemetry Counters [0..7] & 8^3 Solidify/Erosion Feedback Bins [8..1031]
+  private readonly countersFeedbackAttr: THREE.StorageBufferAttribute;
 
   // Optional fallback density buffer if voxelPipeline is absent
   private readonly fallbackDensityAttr: THREE.StorageBufferAttribute | null = null;
@@ -214,6 +225,9 @@ export class GpuMultiphaseFluidSolver {
   private readonly uFluidGeoCoupling = uniform(1.0);
   private readonly uCutawayActive = uniform(0.0);
   private readonly uWaterVolumeScale = uniform(1.0);
+  private readonly uRunWater = uniform(1.0);
+  private readonly uRunMagma = uniform(1.0);
+  private readonly uRunSteam = uniform(1.0);
 
   // Interactive GPU force & tool uniforms (xyz = pos/vel, w = radius/power/flag)
   private readonly uDrainCenterRad = uniform(new THREE.Vector4(0, 0, 0, -1));
@@ -238,6 +252,7 @@ export class GpuMultiphaseFluidSolver {
   private writeCursor = 0;
   private particleCountHint = 0;
   private activeSlotCeiling = 0;
+  private prevActiveSlotCeiling = 0;
   private prevFluidGeoCoupled = false;
   private lastCouplingAtMs = -1000;
   public readonly couplingIntervalMs = 64;
@@ -245,6 +260,7 @@ export class GpuMultiphaseFluidSolver {
   private readonly pendingRanges: Array<[number, number]> = [];
 
   // Telemetry & Async Geo Feedback Readback State
+  public gpuHealthy = true;
   private readbackInFlight = false;
   private lastReadbackAtMs = -1000;
   public readonly readbackCooldownMs = 120;
@@ -273,30 +289,24 @@ export class GpuMultiphaseFluidSolver {
     this.worldHalf = planet.worldHalf * 1.12;
     this.gridStep = (this.worldHalf * 2) / Math.max(1, this.gridAxis - 1);
     this.uPlanetRadius.value = planet.baseRadius;
-    this.uParticleSize.value = Math.max(0.01, 0.21 * (planet.baseRadius / 13.0));
+    this.uParticleSize.value = Math.max(0.01, 0.265 * (planet.baseRadius / 13.0));
 
     this.posPhaseAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxParticles * 4), 4);
     this.velTempAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxParticles * 4), 4);
     this.thermoAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxParticles * 4), 4);
 
     const N = this.gridTotal;
-    this.gridMassAttr = new THREE.StorageBufferAttribute(new Int32Array(N), 1);
-    this.gridWaterAttr = new THREE.StorageBufferAttribute(new Int32Array(N), 1);
-    this.gridMagmaAttr = new THREE.StorageBufferAttribute(new Int32Array(N), 1);
-    this.gridSteamAttr = new THREE.StorageBufferAttribute(new Int32Array(N), 1);
-    this.gridTempAttr = new THREE.StorageBufferAttribute(new Int32Array(N), 1);
-    this.gridMomXAttr = new THREE.StorageBufferAttribute(new Int32Array(N), 1);
-    this.gridMomYAttr = new THREE.StorageBufferAttribute(new Int32Array(N), 1);
-    this.gridMomZAttr = new THREE.StorageBufferAttribute(new Int32Array(N), 1);
+    this.gridAccumAttr = new THREE.StorageBufferAttribute(new Int32Array(N * FLUID_GRID_STRIDE), 1);
 
     this.gridVelTempAttr = new THREE.StorageBufferAttribute(new Float32Array(N * 4), 4);
     this.gridPressPhaseAttr = new THREE.StorageBufferAttribute(new Float32Array(N * 4), 4);
 
-    this.countersAtomicAttr = new THREE.StorageBufferAttribute(new Uint32Array(8), 1);
-    this.feedbackSolidifyAttr = new THREE.StorageBufferAttribute(new Uint32Array(FEEDBACK_BIN_TOTAL), 1);
-    this.feedbackErosionAttr = new THREE.StorageBufferAttribute(new Uint32Array(FEEDBACK_BIN_TOTAL), 1);
+    this.countersFeedbackAttr = new THREE.StorageBufferAttribute(
+      new Uint32Array(FLUID_COUNTERS_FEEDBACK_TOTAL),
+      1,
+    );
 
-    // Storage nodes
+    // Storage nodes (consolidated so every compute shader binds <= 7 storage buffers, under WebGPU baseline 8)
     this.posPhaseReadNode = storage(this.posPhaseAttr, 'vec4', maxParticles).toReadOnly();
     const posPhaseWrite = storage(this.posPhaseAttr, 'vec4', maxParticles);
     this.velTempReadNode = storage(this.velTempAttr, 'vec4', maxParticles).toReadOnly();
@@ -304,32 +314,19 @@ export class GpuMultiphaseFluidSolver {
     this.thermoReadNode = storage(this.thermoAttr, 'vec4', maxParticles).toReadOnly();
     const thermoWrite = storage(this.thermoAttr, 'vec4', maxParticles);
 
-    const gridMassAtomic = storage(this.gridMassAttr, 'int', N).toAtomic();
-    const gridWaterAtomic = storage(this.gridWaterAttr, 'int', N).toAtomic();
-    const gridMagmaAtomic = storage(this.gridMagmaAttr, 'int', N).toAtomic();
-    const gridSteamAtomic = storage(this.gridSteamAttr, 'int', N).toAtomic();
-    const gridTempAtomic = storage(this.gridTempAttr, 'int', N).toAtomic();
-    const gridMomXAtomic = storage(this.gridMomXAttr, 'int', N).toAtomic();
-    const gridMomYAtomic = storage(this.gridMomYAttr, 'int', N).toAtomic();
-    const gridMomZAtomic = storage(this.gridMomZAttr, 'int', N).toAtomic();
-
-    const gridMassRead = storage(this.gridMassAttr, 'int', N).toReadOnly();
-    const gridWaterRead = storage(this.gridWaterAttr, 'int', N).toReadOnly();
-    const gridMagmaRead = storage(this.gridMagmaAttr, 'int', N).toReadOnly();
-    const gridSteamRead = storage(this.gridSteamAttr, 'int', N).toReadOnly();
-    const gridTempRead = storage(this.gridTempAttr, 'int', N).toReadOnly();
-    const gridMomXRead = storage(this.gridMomXAttr, 'int', N).toReadOnly();
-    const gridMomYRead = storage(this.gridMomYAttr, 'int', N).toReadOnly();
-    const gridMomZRead = storage(this.gridMomZAttr, 'int', N).toReadOnly();
+    const gridAccumAtomic = storage(this.gridAccumAttr, 'int', N * FLUID_GRID_STRIDE).toAtomic();
+    const gridAccumRead = storage(this.gridAccumAttr, 'int', N * FLUID_GRID_STRIDE).toReadOnly();
 
     const gridVelTempWrite = storage(this.gridVelTempAttr, 'vec4', N);
     const gridVelTempRead = storage(this.gridVelTempAttr, 'vec4', N).toReadOnly();
     const gridPressPhaseWrite = storage(this.gridPressPhaseAttr, 'vec4', N);
     const gridPressPhaseRead = storage(this.gridPressPhaseAttr, 'vec4', N).toReadOnly();
 
-    const countersAtomic = storage(this.countersAtomicAttr, 'uint', 8).toAtomic();
-    const fbSolidifyAtomic = storage(this.feedbackSolidifyAttr, 'uint', FEEDBACK_BIN_TOTAL).toAtomic();
-    const fbErosionAtomic = storage(this.feedbackErosionAttr, 'uint', FEEDBACK_BIN_TOTAL).toAtomic();
+    const countersFeedbackAtomic = storage(
+      this.countersFeedbackAttr,
+      'uint',
+      FLUID_COUNTERS_FEEDBACK_TOTAL,
+    ).toAtomic();
 
     // Terrain SDF source (shared zero-readback GPU voxel pipeline or fallback)
     const terrainAxis = voxelPipeline ? voxelPipeline.axisSize : planet.gridN;
@@ -344,6 +341,7 @@ export class GpuMultiphaseFluidSolver {
 
     const gAxisU = uint(this.gridAxis);
     const gSqU = uint(this.gridAxis * this.gridAxis);
+    const gStrideU = uint(FLUID_GRID_STRIDE);
     const gMaxF = float(this.gridAxis - 1);
     const gHalfF = float(this.worldHalf);
     const gInvStepF = float(1.0 / this.gridStep);
@@ -351,7 +349,6 @@ export class GpuMultiphaseFluidSolver {
 
     const tAxisU = uint(terrainAxis);
     const tSqU = uint(terrainAxis * terrainAxis);
-    const tMaxU = uint(terrainAxis - 1);
     const tMaxF = float(terrainAxis - 1);
     const tHalfF = float(terrainHalf);
     const tInvStepF = float(1.0 / terrainVoxelSize);
@@ -360,29 +357,26 @@ export class GpuMultiphaseFluidSolver {
     const fbSqU = uint(FEEDBACK_BIN_AXIS * FEEDBACK_BIN_AXIS);
     const fbMaxF = float(FEEDBACK_BIN_AXIS - 1);
 
-    // Compute Pass 0: Clear Eulerian Grid + Reset Counters
+    // Compute Pass 0: Clear Eulerian Grid + Reset Combined Counters & Geo-Feedback Bins (4 storage buffers)
     this.clearGridNode = Fn(() => {
       const idx = instanceIndex;
-      atomicStore(gridMassAtomic.element(idx), int(0));
-      atomicStore(gridWaterAtomic.element(idx), int(0));
-      atomicStore(gridMagmaAtomic.element(idx), int(0));
-      atomicStore(gridSteamAtomic.element(idx), int(0));
-      atomicStore(gridTempAtomic.element(idx), int(0));
-      atomicStore(gridMomXAtomic.element(idx), int(0));
-      atomicStore(gridMomYAtomic.element(idx), int(0));
-      atomicStore(gridMomZAtomic.element(idx), int(0));
+      const gBase = idx.mul(gStrideU);
+      atomicStore(gridAccumAtomic.element(gBase), int(0));
+      atomicStore(gridAccumAtomic.element(gBase.add(uint(1))), int(0));
+      atomicStore(gridAccumAtomic.element(gBase.add(uint(2))), int(0));
+      atomicStore(gridAccumAtomic.element(gBase.add(uint(3))), int(0));
+      atomicStore(gridAccumAtomic.element(gBase.add(uint(4))), int(0));
+      atomicStore(gridAccumAtomic.element(gBase.add(uint(5))), int(0));
+      atomicStore(gridAccumAtomic.element(gBase.add(uint(6))), int(0));
+      atomicStore(gridAccumAtomic.element(gBase.add(uint(7))), int(0));
       gridVelTempWrite.element(idx).assign(vec4(0.0, 0.0, 0.0, 290.0));
       gridPressPhaseWrite.element(idx).assign(vec4(this.uSurfaceAtm, 0.0, 0.0, 0.0));
-      If(idx.lessThan(uint(8)), () => {
-        atomicStore(countersAtomic.element(idx), uint(0));
-      });
-      If(idx.lessThan(uint(FEEDBACK_BIN_TOTAL)), () => {
-        atomicStore(fbSolidifyAtomic.element(idx), uint(0));
-        atomicStore(fbErosionAtomic.element(idx), uint(0));
+      If(idx.lessThan(uint(FLUID_COUNTERS_FEEDBACK_TOTAL)), () => {
+        atomicStore(countersFeedbackAtomic.element(idx), uint(0));
       });
     })().compute(N, [64]).setName('GpuFluidClearGrid');
 
-    // Compute Pass 1: Particle-to-Grid (P2G) Atomic Fixed-Point Deposition
+    // Compute Pass 1: Particle-to-Grid (P2G) Atomic Fixed-Point Deposition (3 storage buffers)
     this.p2gNode = Fn(() => {
       const idx = instanceIndex;
       const posSt = this.posPhaseReadNode.element(idx);
@@ -396,6 +390,7 @@ export class GpuMultiphaseFluidSolver {
         const gy = uint(tslClamp(floor(py.add(gHalfF).mul(gInvStepF).add(0.5)), 0.0, gMaxF));
         const gz = uint(tslClamp(floor(pz.add(gHalfF).mul(gInvStepF).add(0.5)), 0.0, gMaxF));
         const cell = gx.add(gy.mul(gAxisU)).add(gz.mul(gSqU));
+        const gBase = cell.mul(gStrideU);
 
         const isWater = state.lessThan(1.5);
         const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
@@ -403,31 +398,33 @@ export class GpuMultiphaseFluidSolver {
 
         // Relative particle mass by phase (Water=1.0, Magma=2.7, Steam=0.12)
         const massFp = select(isMagma, int(2700), select(isSteam, int(120), int(1000)));
-        atomicAdd(gridMassAtomic.element(cell), massFp);
+        atomicAdd(gridAccumAtomic.element(gBase), massFp);
         If(isWater, () => {
-          atomicAdd(gridWaterAtomic.element(cell), int(1000));
+          atomicAdd(gridAccumAtomic.element(gBase.add(uint(1))), int(1000));
         }).ElseIf(isMagma, () => {
-          atomicAdd(gridMagmaAtomic.element(cell), int(1000));
+          atomicAdd(gridAccumAtomic.element(gBase.add(uint(2))), int(1000));
         }).Else(() => {
-          atomicAdd(gridSteamAtomic.element(cell), int(1000));
+          atomicAdd(gridAccumAtomic.element(gBase.add(uint(3))), int(1000));
         });
 
-        const tempFp = int(tslClamp(vt.w.mul(4.0), 200.0, 20000.0));
-        atomicAdd(gridTempAtomic.element(cell), tempFp);
-        atomicAdd(gridMomXAtomic.element(cell), int(tslClamp(vt.x.mul(256.0), -80000.0, 80000.0)));
-        atomicAdd(gridMomYAtomic.element(cell), int(tslClamp(vt.y.mul(256.0), -80000.0, 80000.0)));
-        atomicAdd(gridMomZAtomic.element(cell), int(tslClamp(vt.z.mul(256.0), -80000.0, 80000.0)));
+        // Overflow-safe fixed-point accumulation even if all 65k particles share a single grid cell
+        const tempFp = int(tslClamp(vt.w.mul(4.0), 200.0, 12000.0));
+        atomicAdd(gridAccumAtomic.element(gBase.add(uint(4))), tempFp);
+        atomicAdd(gridAccumAtomic.element(gBase.add(uint(5))), int(tslClamp(vt.x.mul(256.0), -24000.0, 24000.0)));
+        atomicAdd(gridAccumAtomic.element(gBase.add(uint(6))), int(tslClamp(vt.y.mul(256.0), -24000.0, 24000.0)));
+        atomicAdd(gridAccumAtomic.element(gBase.add(uint(7))), int(tslClamp(vt.z.mul(256.0), -24000.0, 24000.0)));
       });
     })().compute(maxParticles, [64]).setName('GpuFluidP2G');
 
-    // Compute Pass 2: Grid Thermodynamic EOS & Multiphase Pressure Solve
+    // Compute Pass 2: Grid Thermodynamic EOS & Multiphase Pressure Solve (3 storage buffers)
     this.gridThermoPassNode = Fn(() => {
       const idx = instanceIndex;
-      const mInt = gridMassRead.element(idx);
+      const gBase = idx.mul(gStrideU);
+      const mInt = gridAccumRead.element(gBase);
       If(mInt.greaterThan(int(0)), () => {
-        const wInt = gridWaterRead.element(idx);
-        const mgInt = gridMagmaRead.element(idx);
-        const stInt = gridSteamRead.element(idx);
+        const wInt = gridAccumRead.element(gBase.add(uint(1)));
+        const mgInt = gridAccumRead.element(gBase.add(uint(2)));
+        const stInt = gridAccumRead.element(gBase.add(uint(3)));
         const countUnits = max(float(wInt.add(mgInt).add(stInt)).div(1000.0), float(1.0));
 
         const waterFrac = float(wInt).div(1000.0).div(countUnits);
@@ -435,19 +432,19 @@ export class GpuMultiphaseFluidSolver {
         const steamFrac = float(stInt).div(1000.0).div(countUnits);
 
         const avgTempK = tslClamp(
-          float(gridTempRead.element(idx)).div(countUnits.mul(4.0)),
+          float(gridAccumRead.element(gBase.add(uint(4)))).div(countUnits.mul(4.0)),
           float(180.0),
           float(2600.0),
         );
-        const avgVx = float(gridMomXRead.element(idx)).div(countUnits.mul(256.0));
-        const avgVy = float(gridMomYRead.element(idx)).div(countUnits.mul(256.0));
-        const avgVz = float(gridMomZRead.element(idx)).div(countUnits.mul(256.0));
+        const avgVx = float(gridAccumRead.element(gBase.add(uint(5)))).div(countUnits.mul(256.0));
+        const avgVy = float(gridAccumRead.element(gBase.add(uint(6)))).div(countUnits.mul(256.0));
+        const avgVz = float(gridAccumRead.element(gBase.add(uint(7)))).div(countUnits.mul(256.0));
 
-        // Normalized density against nominal rest density (5 particles/cell baseline)
-        const massNorm = float(mInt).div(5000.0);
+        // Normalized density against thin fluid baseline (~4.2 particles/cell) so poured streams & lakes spread laterally
+        const massNorm = float(mInt).div(4200.0);
         const liqFrac = max(float(0.0), waterFrac.add(magmaFrac));
-        const taitStiff = waterFrac.mul(42.0).add(magmaFrac.mul(96.0));
-        const overDens = max(float(0.0), massNorm.sub(1.0));
+        const taitStiff = waterFrac.mul(36.0).add(magmaFrac.mul(88.0));
+        const overDens = min(float(4.0), max(float(0.0), massNorm.sub(0.35)));
         const liquidP = liqFrac.mul(taitStiff).mul(overDens);
         const steamP = steamFrac.mul(max(massNorm, float(0.2))).mul(avgTempK.div(373.15)).mul(4.8);
         const magmaThermalP = magmaFrac.mul(max(float(0.0), avgTempK.sub(950.0))).mul(0.085);
@@ -464,7 +461,7 @@ export class GpuMultiphaseFluidSolver {
       });
     })().compute(N, [64]).setName('GpuFluidGridThermoPass');
 
-    // Compute Pass 3: G2P Pressure Gradient Forces, Arrhenius Viscosity, Phase Transition & Terrain Collision
+    // Compute Pass 3: G2P Pressure Gradient Forces, Arrhenius Viscosity, Phase Transition & Trilinear Terrain Collision (7 storage buffers)
     const sampleGridIndex = (wx: unknown, wy: unknown, wz: unknown) => {
       const gx = uint(tslClamp(floor(float(wx as number).add(gHalfF).mul(gInvStepF).add(0.5)), 0.0, gMaxF));
       const gy = uint(tslClamp(floor(float(wy as number).add(gHalfF).mul(gInvStepF).add(0.5)), 0.0, gMaxF));
@@ -511,7 +508,14 @@ export class GpuMultiphaseFluidSolver {
         const isWater = state.lessThan(1.5);
         const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
         const isSteam = state.greaterThanEqual(2.5);
+        const phaseRun = select(
+          isWater,
+          this.uRunWater,
+          select(isMagma, this.uRunMagma, this.uRunSteam),
+        ).greaterThan(0.5);
+        const outPress = float(th.x).toVar('outPress');
 
+        If(phaseRun, () => {
         // 1. Sample Eulerian cell & 6-neighbor Pressure Gradient Force (-∇P / ρ)
         const cIdx = sampleGridIndex(px, py, pz);
         const gridVT = gridVelTempRead.element(cIdx);
@@ -532,9 +536,9 @@ export class GpuMultiphaseFluidSolver {
         const gradPy = pYp.sub(pYn).mul(inv2H);
         const gradPz = pZp.sub(pZn).mul(inv2H);
 
-        const rhoPhase = select(isMagma, float(2.75), select(isSteam, float(0.32), float(1.05)));
+        const rhoPhase = select(isMagma, float(2.75), select(isSteam, float(0.32), float(1.0)));
         const scale = max(this.uPlanetRadius.div(13.0), float(0.01));
-        const pressAccelScale = float(0.42).mul(scale).div(rhoPhase);
+        const pressAccelScale = float(0.28).mul(scale).div(rhoPhase);
 
         // 2. Spherical Newtonian Gravity + Steam Thermal Buoyancy
         const r = max(length(vec3(px, py, pz)), float(0.05));
@@ -682,30 +686,48 @@ export class GpuMultiphaseFluidSolver {
           });
         });
 
-        // Fast GPU terrain SDF + central-difference normal
-        const txF = tslClamp(px.add(tHalfF).mul(tInvStepF).add(0.5), float(1.0), tMaxF.sub(1.0));
-        const tyF = tslClamp(py.add(tHalfF).mul(tInvStepF).add(0.5), float(1.0), tMaxF.sub(1.0));
-        const tzF = tslClamp(pz.add(tHalfF).mul(tInvStepF).add(0.5), float(1.0), tMaxF.sub(1.0));
-        const txU = uint(floor(txF));
-        const tyU = uint(floor(tyF));
-        const tzU = uint(floor(tzF));
+        // Exact Trilinear GPU Terrain SDF + Analytic Sub-Voxel Outward Normal (matches VoxelPlanet.sampleDensity)
+        const gxF = tslClamp(px.add(tHalfF).mul(tInvStepF), float(0.0), tMaxF.sub(1.001));
+        const gyF = tslClamp(py.add(tHalfF).mul(tInvStepF), float(0.0), tMaxF.sub(1.001));
+        const gzF = tslClamp(pz.add(tHalfF).mul(tInvStepF), float(0.0), tMaxF.sub(1.001));
+        const tx0F = floor(gxF);
+        const ty0F = floor(gyF);
+        const tz0F = floor(gzF);
+        const tx0 = uint(tx0F);
+        const ty0 = uint(ty0F);
+        const tz0 = uint(tz0F);
+        const tx1 = uint(min(tx0F.add(1.0), tMaxF));
+        const ty1 = uint(min(ty0F.add(1.0), tMaxF));
+        const tz1 = uint(min(tz0F.add(1.0), tMaxF));
+        const fx = gxF.sub(tx0F);
+        const fy = gyF.sub(ty0F);
+        const fz = gzF.sub(tz0F);
 
-        const dHere = sampleTerrainDensityAtIdx(txU, tyU, tzU);
-        const margin = float(0.22).mul(scale);
+        const c000 = sampleTerrainDensityAtIdx(tx0, ty0, tz0);
+        const c100 = sampleTerrainDensityAtIdx(tx1, ty0, tz0);
+        const c010 = sampleTerrainDensityAtIdx(tx0, ty1, tz0);
+        const c110 = sampleTerrainDensityAtIdx(tx1, ty1, tz0);
+        const c001 = sampleTerrainDensityAtIdx(tx0, ty0, tz1);
+        const c101 = sampleTerrainDensityAtIdx(tx1, ty0, tz1);
+        const c011 = sampleTerrainDensityAtIdx(tx0, ty1, tz1);
+        const c111 = sampleTerrainDensityAtIdx(tx1, ty1, tz1);
+
+        const x00 = mix(c000, c100, fx);
+        const x10 = mix(c010, c110, fx);
+        const x01 = mix(c001, c101, fx);
+        const x11 = mix(c011, c111, fx);
+        const y0 = mix(x00, x10, fy);
+        const y1 = mix(x01, x11, fy);
+        const dHere = mix(y0, y1, fz);
+
+        const margin = float(0.14).mul(scale);
         const erosionWork = float(0.0).toVar('erosionW');
 
         If(dHere.greaterThan(margin.negate()), () => {
-          const dXp = sampleTerrainDensityAtIdx(txU.add(uint(1)), tyU, tzU);
-          const dXn = sampleTerrainDensityAtIdx(txU.sub(uint(1)), tyU, tzU);
-          const dYp = sampleTerrainDensityAtIdx(txU, tyU.add(uint(1)), tzU);
-          const dYn = sampleTerrainDensityAtIdx(txU, tyU.sub(uint(1)), tzU);
-          const dZp = sampleTerrainDensityAtIdx(txU, tyU, tzU.add(uint(1)));
-          const dZn = sampleTerrainDensityAtIdx(txU, tyU, tzU.sub(uint(1)));
-
-          // Outward normal points from positive (rock) to negative (air)
-          const gxN = dXn.sub(dXp);
-          const gyN = dYn.sub(dYp);
-          const gzN = dZn.sub(dZp);
+          // Outward normal (-∇density) points from positive (rock) to negative (air)
+          const gxN = mix(mix(c000.sub(c100), c010.sub(c110), fy), mix(c001.sub(c101), c011.sub(c111), fy), fz);
+          const gyN = mix(mix(c000.sub(c010), c100.sub(c110), fx), mix(c001.sub(c011), c101.sub(c111), fx), fz);
+          const gzN = y0.sub(y1);
           const nLen = length(vec3(gxN, gyN, gzN));
           const safeLen = max(nLen, float(1e-4));
           const nx = select(nLen.greaterThan(1e-4), gxN.div(safeLen), radX);
@@ -719,11 +741,11 @@ export class GpuMultiphaseFluidSolver {
 
           const vn = vx.mul(nx).add(vy.mul(ny)).add(vz.mul(nz));
           If(vn.lessThan(0.0), () => {
-            const rest = select(isMagma, float(0.04), float(0.14));
+            const rest = select(isMagma, float(0.04), float(0.12));
             vx.subAssign(nx.mul(vn.mul(float(1.0).add(rest))));
             vy.subAssign(ny.mul(vn.mul(float(1.0).add(rest))));
             vz.subAssign(nz.mul(vn.mul(float(1.0).add(rest))));
-            const slipDrag = select(isMagma, float(0.84), float(0.95));
+            const slipDrag = select(isMagma, float(0.84), float(0.955));
             vx.mulAssign(slipDrag);
             vy.mulAssign(slipDrag);
             vz.mulAssign(slipDrag);
@@ -751,18 +773,28 @@ export class GpuMultiphaseFluidSolver {
         const safeP = tslClamp(cellP, float(0.04), float(350.0));
         const tBoil = float(373.15).div(max(float(0.42), float(1.0).sub(float(0.088).mul(log(safeP)))));
 
-        If(isWater.and(tempK.greaterThan(tBoil).or(cellMagmaF.greaterThan(0.22).and(ageSec.greaterThan(0.12)))), () => {
-          // Phreatic flash to steam!
-          state.assign(float(3.0));
-          tempK.assign(max(tempK, tBoil.add(25.0)));
-          vx.addAssign(radX.mul(float(3.2).mul(sqrt(scale))));
-          vy.addAssign(radY.mul(float(3.2).mul(sqrt(scale))));
-          vz.addAssign(radZ.mul(float(3.2).mul(sqrt(scale))));
-        }).ElseIf(isSteam.and(tempK.lessThan(tBoil.sub(12.0)).or(ageSec.greaterThan(11.0).and(cellSteamF.greaterThan(0.6)))), () => {
-          // Condense back to liquid raindrop
-          state.assign(float(1.0));
-          ageSec.assign(0.0);
-        });
+        If(
+          isWater
+            .and(this.uRunSteam.greaterThan(0.5))
+            .and(tempK.greaterThan(tBoil).or(cellMagmaF.greaterThan(0.22).and(ageSec.greaterThan(0.12)))),
+          () => {
+            // Phreatic flash to steam!
+            state.assign(float(3.0));
+            tempK.assign(max(tempK, tBoil.add(25.0)));
+            vx.addAssign(radX.mul(float(3.2).mul(sqrt(scale))));
+            vy.addAssign(radY.mul(float(3.2).mul(sqrt(scale))));
+            vz.addAssign(radZ.mul(float(3.2).mul(sqrt(scale))));
+          },
+        ).ElseIf(
+          isSteam
+            .and(this.uRunWater.greaterThan(0.5))
+            .and(tempK.lessThan(tBoil.sub(12.0)).or(ageSec.greaterThan(11.0).and(cellSteamF.greaterThan(0.6)))),
+          () => {
+            // Condense back to liquid raindrop
+            state.assign(float(1.0));
+            ageSec.assign(0.0);
+          },
+        );
 
         // Feedback bin index (8x8x8)
         const bx = uint(tslClamp(floor(px.add(gHalfF).div(gHalfF.mul(2.0)).mul(fbMaxF).add(0.5)), 0.0, fbMaxF));
@@ -772,34 +804,36 @@ export class GpuMultiphaseFluidSolver {
 
         // Magma solidifies into Basalt crust below ~910 K once slowed down!
         If(isMagma.and(tempK.lessThan(910.0)).and(ageSec.greaterThan(1.4)).and(dHere.greaterThan(margin.mul(-2.8))), () => {
-          atomicAdd(fbSolidifyAtomic.element(binIdx), uint(1));
-          atomicAdd(countersAtomic.element(uint(6)), uint(1));
+          atomicAdd(countersFeedbackAtomic.element(binIdx.add(uint(FLUID_FEEDBACK_SOLIDIFY_OFFSET))), uint(1));
+          atomicAdd(countersFeedbackAtomic.element(uint(6)), uint(1));
           state.assign(float(0.0)); // Consumed into solid basalt rock!
         });
 
         If(erosionWork.greaterThan(0.85), () => {
-          atomicAdd(fbErosionAtomic.element(binIdx), uint(1));
-          atomicAdd(countersAtomic.element(uint(7)), uint(1));
+          atomicAdd(countersFeedbackAtomic.element(binIdx.add(uint(FLUID_FEEDBACK_EROSION_OFFSET))), uint(1));
+          atomicAdd(countersFeedbackAtomic.element(uint(7)), uint(1));
         });
 
         // Write updated particle state
+        outPress.assign(cellP);
         posPhaseWrite.element(idx).assign(vec4(px, py, pz, state));
         velTempWrite.element(idx).assign(vec4(vx, vy, vz, tempK));
         const visOut = select(isMagma, etaMagma, select(isSteam, float(0.02), float(0.18)));
         thermoWrite.element(idx).assign(vec4(cellP, visOut, ageSec, erosionWork));
+        });
 
         // Reduction telemetry counters (zero-CPU-sort exact counts)
         If(state.greaterThan(0.5), () => {
-          atomicAdd(countersAtomic.element(uint(5)), uint(1));
+          atomicAdd(countersFeedbackAtomic.element(uint(5)), uint(1));
           If(state.lessThan(1.5), () => {
-            atomicAdd(countersAtomic.element(uint(0)), uint(1));
+            atomicAdd(countersFeedbackAtomic.element(uint(0)), uint(1));
           }).ElseIf(state.lessThan(2.5), () => {
-            atomicAdd(countersAtomic.element(uint(1)), uint(1));
+            atomicAdd(countersFeedbackAtomic.element(uint(1)), uint(1));
           }).Else(() => {
-            atomicAdd(countersAtomic.element(uint(2)), uint(1));
+            atomicAdd(countersFeedbackAtomic.element(uint(2)), uint(1));
           });
-          atomicMax(countersAtomic.element(uint(3)), uint(tslClamp(cellP.mul(100.0), 0.0, 400000000.0)));
-          atomicMax(countersAtomic.element(uint(4)), uint(tslClamp(tempK.mul(10.0), 0.0, 1000000.0)));
+          atomicMax(countersFeedbackAtomic.element(uint(3)), uint(tslClamp(outPress.mul(100.0), 0.0, 400000000.0)));
+          atomicMax(countersFeedbackAtomic.element(uint(4)), uint(tslClamp(tempK.mul(10.0), 0.0, 1000000.0)));
         });
         });
       });
@@ -877,7 +911,7 @@ export class GpuMultiphaseFluidSolver {
       const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
       const isSteam = state.greaterThanEqual(2.5);
       const volScaleUp = mix(float(1.0), float(1.38), tslClamp(this.uWaterVolumeScale.sub(1.0), float(0.0), float(1.5)));
-      const phaseScale = select(isMagma, float(1.22), select(isSteam, float(1.42), float(1.12).mul(volScaleUp)));
+      const phaseScale = select(isMagma, float(1.24), select(isSteam, float(1.42), float(1.18).mul(volScaleUp)));
       const rad = select(active, this.uParticleSize.mul(phaseScale), float(0.0));
       return attribute('position', 'vec3').mul(rad).add(posSt.xyz);
     })();
@@ -919,7 +953,7 @@ export class GpuMultiphaseFluidSolver {
 
       const tNorm = tslClamp(tempK.sub(780.0).div(980.0), 0.0, 1.0);
       const glowRgb = mix(color(0x991b1b), color(0xfef08a), tNorm).mul(float(0.6).add(tNorm.mul(2.1)));
-      const waterGlow = color(0x0369a1).mul(0.18);
+      const waterGlow = color(0x0284c7).mul(0.22);
       const steamGlow = color(0x94a3b8).mul(0.22);
       return select(isMagma, glowRgb, select(isSteam, steamGlow, waterGlow));
     })();
@@ -935,7 +969,7 @@ export class GpuMultiphaseFluidSolver {
       const state = vPosPhase.w;
       const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
       const isSteam = state.greaterThanEqual(2.5);
-      return select(state.lessThan(0.5), float(0.0), select(isMagma, float(0.98), select(isSteam, float(0.38), float(0.86))));
+      return select(state.lessThan(0.5), float(0.0), select(isMagma, float(0.98), select(isSteam, float(0.38), float(0.92))));
     })();
 
     this.particleMaterial = mat;
@@ -994,7 +1028,21 @@ export class GpuMultiphaseFluidSolver {
     return this.activeSlotCeiling;
   }
 
+  public getComputePassStorageBufferCounts(): Record<string, number> {
+    const counts: Record<string, number> = {
+      clearGrid: GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS.clearGrid,
+      p2g: GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS.p2g,
+      gridThermoPass: GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS.gridThermoPass,
+      g2pAdvect: GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS.g2pAdvect,
+    };
+    if (this.fluidToVoxelNode) {
+      counts.fluidToVoxel = GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS.fluidToVoxel;
+    }
+    return counts;
+  }
+
   public clear(): void {
+    this.prevActiveSlotCeiling = Math.max(this.prevActiveSlotCeiling, this.activeSlotCeiling);
     (this.posPhaseAttr.array as Float32Array).fill(0);
     (this.velTempAttr.array as Float32Array).fill(0);
     (this.thermoAttr.array as Float32Array).fill(0);
@@ -1013,6 +1061,8 @@ export class GpuMultiphaseFluidSolver {
     this.liveWaterCount = 0;
     this.liveMagmaCount = 0;
     this.liveSteamCount = 0;
+    this.livePeakPressureAtm = 1.0;
+    this.livePeakTempK = 289.0;
     this.pendingGeoEvents.length = 0;
     this.uDrainCenterRad.value.set(0, 0, 0, -1);
     this.uImpulseCenterRad.value.set(0, 0, 0, -1);
@@ -1078,6 +1128,15 @@ export class GpuMultiphaseFluidSolver {
       spawned++;
     }
 
+    if (this.prevActiveSlotCeiling > 0) {
+      const zeroEnd = Math.min(
+        this.maxParticles,
+        computeAdaptiveFluidDispatchCount(this.prevActiveSlotCeiling, this.maxParticles),
+      );
+      this.prevActiveSlotCeiling = 0;
+      this.recordPendingRange(0, zeroEnd);
+    }
+
     if (spawned >= this.maxParticles) {
       this.recordPendingRange(0, this.maxParticles);
     } else if (startSlot + spawned <= this.maxParticles) {
@@ -1090,6 +1149,14 @@ export class GpuMultiphaseFluidSolver {
     }
 
     this.particleMesh.count = this.activeSlotCeiling;
+    this.liveTotalParticles = Math.min(this.maxParticles, this.liveTotalParticles + spawned);
+    if (phase === FluidPhase.Water) {
+      this.liveWaterCount = Math.min(this.maxParticles, this.liveWaterCount + spawned);
+    } else if (phase === FluidPhase.Magma) {
+      this.liveMagmaCount = Math.min(this.maxParticles, this.liveMagmaCount + spawned);
+    } else {
+      this.liveSteamCount = Math.min(this.maxParticles, this.liveSteamCount + spawned);
+    }
     return spawned;
   }
 
@@ -1169,16 +1236,25 @@ export class GpuMultiphaseFluidSolver {
       return seed / 4294967296;
     };
 
-    const perBasin = Math.min(640, Math.round(360 * fill));
+    const rawBasins = planet.lakeBasinCenters;
+    const qualifyingBasins = rawBasins.filter(([bx, by, bz]) => {
+      const bLen = Math.hypot(bx, by, bz) || 1;
+      const rCenter = planet.findSurfaceRadiusAlongRay(bx / bLen, by / bLen, bz / bLen);
+      return rCenter <= planet.baseRadius + 0.15 * radScale;
+    });
+    const activeBasins = qualifyingBasins.length > 0 ? qualifyingBasins : rawBasins.slice(0, 3);
+    const totalTarget = Math.min(2600, Math.round(1800 * fill));
+    const perBasin = Math.min(720, Math.max(120, Math.round(totalTarget / Math.max(1, activeBasins.length))));
     const posArr = this.posPhaseAttr.array as Float32Array;
     const vtArr = this.velTempAttr.array as Float32Array;
     const thArr = this.thermoAttr.array as Float32Array;
 
-    for (const [bx, by, bz] of planet.lakeBasinCenters) {
+    for (const [bx, by, bz] of activeBasins) {
       const bLen = Math.hypot(bx, by, bz) || 1;
       const nx = bx / bLen;
       const ny = by / bLen;
       const nz = bz / bLen;
+      const centerSurfR = planet.findSurfaceRadiusAlongRay(nx, ny, nz);
       const ax = Math.abs(ny) < 0.9 ? 0 : 1;
       const ay = Math.abs(ny) < 0.9 ? 1 : 0;
       let tx = ay * nz;
@@ -1190,20 +1266,27 @@ export class GpuMultiphaseFluidSolver {
       const uy = nz * tx - nx * tz;
       const uz = nx * ty - ny * tx;
 
-      for (let k = 0; k < perBasin; k++) {
-        const slot = this.writeCursor;
-        this.writeCursor = (this.writeCursor + 1) % this.maxParticles;
-        this.particleCountHint = Math.min(this.maxParticles, this.particleCountHint + 1);
-        this.activeSlotCeiling = Math.max(this.activeSlotCeiling, slot + 1);
-
+      let placed = 0;
+      let attempts = 0;
+      const maxAttempts = perBasin * 3;
+      while (placed < perBasin && attempts < maxAttempts) {
+        attempts++;
         const ang = rand() * Math.PI * 2;
-        const rad = Math.sqrt(rand()) * 2.4 * radScale;
+        const rad = Math.sqrt(rand()) * 2.25 * radScale;
         const dx = nx + (tx * Math.cos(ang) + ux * Math.sin(ang)) * (rad / Math.max(0.1, planet.baseRadius));
         const dy = ny + (ty * Math.cos(ang) + uy * Math.sin(ang)) * (rad / Math.max(0.1, planet.baseRadius));
         const dz = nz + (tz * Math.cos(ang) + uz * Math.sin(ang)) * (rad / Math.max(0.1, planet.baseRadius));
         const dLen = Math.hypot(dx, dy, dz) || 1;
         const rSurf = planet.findSurfaceRadiusAlongRay(dx / dLen, dy / dLen, dz / dLen);
-        const spawnR = rSurf + (0.14 + rand() * 0.24) * radScale;
+        if (rSurf > centerSurfR + 0.85 * radScale && attempts < perBasin * 2) {
+          continue;
+        }
+        const spawnR = rSurf + (0.12 + rand() * 0.28) * radScale;
+
+        const slot = this.writeCursor;
+        this.writeCursor = (this.writeCursor + 1) % this.maxParticles;
+        this.particleCountHint = Math.min(this.maxParticles, this.particleCountHint + 1);
+        this.activeSlotCeiling = Math.max(this.activeSlotCeiling, slot + 1);
 
         const s4 = slot * 4;
         posArr[s4 + 0] = (dx / dLen) * spawnR;
@@ -1220,17 +1303,121 @@ export class GpuMultiphaseFluidSolver {
         thArr[s4 + 1] = 0.18;
         thArr[s4 + 2] = 0;
         thArr[s4 + 3] = 0;
+        placed++;
       }
     }
 
+    const uploadMax = Math.max(
+      this.prevActiveSlotCeiling,
+      computeAdaptiveFluidDispatchCount(this.activeSlotCeiling, this.maxParticles),
+    );
+    this.prevActiveSlotCeiling = 0;
     this.particleMesh.count = this.activeSlotCeiling;
-    this.recordPendingRange(0, this.activeSlotCeiling);
+    this.recordPendingRange(0, uploadMax);
     this.liveTotalParticles = this.activeSlotCeiling;
     this.liveWaterCount = this.activeSlotCeiling;
   }
 
+  /**
+   * Imports a saved or CPU FluidSnapshot into GPU multiphase StorageBuffers.
+   */
+  public importFromCpuSnapshot(snap: GpuFluidCpuSnapshot): number {
+    this.clear();
+    const n = Math.min(snap.activeCount || 0, this.maxParticles);
+    if (n <= 0) {
+      return 0;
+    }
+
+    const posArr = this.posPhaseAttr.array as Float32Array;
+    const vtArr = this.velTempAttr.array as Float32Array;
+    const thArr = this.thermoAttr.array as Float32Array;
+    let wCnt = 0;
+    let mCnt = 0;
+    let sCnt = 0;
+
+    for (let i = 0; i < n; i++) {
+      const i3 = i * 3;
+      const i4 = i * 4;
+      const ph = snap.phases ? (snap.phases[i] as FluidPhase) : FluidPhase.Water;
+      const stateCode = ph === FluidPhase.Magma ? 2.0 : ph === FluidPhase.Steam ? 3.0 : 1.0;
+      const defaultTemp = ph === FluidPhase.Magma ? 1450 : ph === FluidPhase.Steam ? 425 : 289;
+      const tK = snap.temperaturesK ? (snap.temperaturesK[i] ?? defaultTemp) : defaultTemp;
+
+      posArr[i4 + 0] = snap.positions[i3] ?? 0;
+      posArr[i4 + 1] = snap.positions[i3 + 1] ?? 0;
+      posArr[i4 + 2] = snap.positions[i3 + 2] ?? 0;
+      posArr[i4 + 3] = stateCode;
+
+      vtArr[i4 + 0] = snap.velocities[i3] ?? 0;
+      vtArr[i4 + 1] = snap.velocities[i3 + 1] ?? 0;
+      vtArr[i4 + 2] = snap.velocities[i3 + 2] ?? 0;
+      vtArr[i4 + 3] = tK;
+
+      thArr[i4 + 0] = Number(this.uSurfaceAtm.value) || 1.0;
+      thArr[i4 + 1] =
+        ph === FluidPhase.Magma ? evaluateArrheniusMagmaViscosity(tK) : ph === FluidPhase.Steam ? 0.02 : 0.18;
+      thArr[i4 + 2] = 0.0;
+      thArr[i4 + 3] = 0.0;
+
+      if (ph === FluidPhase.Magma) mCnt++;
+      else if (ph === FluidPhase.Steam) sCnt++;
+      else wCnt++;
+    }
+
+    this.writeCursor = n % this.maxParticles;
+    this.particleCountHint = n;
+    this.activeSlotCeiling = n;
+    const uploadMax = Math.max(
+      this.prevActiveSlotCeiling,
+      computeAdaptiveFluidDispatchCount(n, this.maxParticles),
+    );
+    this.prevActiveSlotCeiling = 0;
+    this.particleMesh.count = n;
+    this.recordPendingRange(0, uploadMax);
+    this.liveTotalParticles = n;
+    this.liveWaterCount = wCnt;
+    this.liveMagmaCount = mCnt;
+    this.liveSteamCount = sCnt;
+    return n;
+  }
+
+  /**
+   * Exports active GPU particle slots (CPU-backed initial/emitted coordinates, capped for save compatibility).
+   */
+  public exportCpuSnapshot(maxExportCount = 2200): GpuFluidCpuSnapshot {
+    const posArr = this.posPhaseAttr.array as Float32Array;
+    const vtArr = this.velTempAttr.array as Float32Array;
+    const ceiling = Math.min(this.activeSlotCeiling, this.maxParticles);
+    const picked: number[] = [];
+    for (let i = 0; i < ceiling; i++) {
+      if ((posArr[i * 4 + 3] ?? 0) > 0.5) {
+        picked.push(i);
+        if (picked.length >= maxExportCount) break;
+      }
+    }
+    const n = picked.length;
+    const positions = new Float32Array(n * 3);
+    const velocities = new Float32Array(n * 3);
+    const phases = new Uint8Array(n);
+    const temperaturesK = new Float32Array(n);
+    for (let k = 0; k < n; k++) {
+      const i4 = picked[k] * 4;
+      const k3 = k * 3;
+      positions[k3 + 0] = posArr[i4 + 0];
+      positions[k3 + 1] = posArr[i4 + 1];
+      positions[k3 + 2] = posArr[i4 + 2];
+      velocities[k3 + 0] = vtArr[i4 + 0];
+      velocities[k3 + 1] = vtArr[i4 + 1];
+      velocities[k3 + 2] = vtArr[i4 + 2];
+      const st = posArr[i4 + 3];
+      phases[k] = st >= 2.5 ? FluidPhase.Steam : st >= 1.5 ? FluidPhase.Magma : FluidPhase.Water;
+      temperaturesK[k] = vtArr[i4 + 3];
+    }
+    return { activeCount: n, positions, velocities, phases, temperaturesK };
+  }
+
   public preSettle(renderer: THREE.WebGPURenderer, steps = 12): void {
-    if (this.activeSlotCeiling === 0 || steps <= 0) return;
+    if (!this.gpuHealthy || this.activeSlotCeiling === 0 || steps <= 0) return;
     const prevCoupling = this.uFluidGeoCoupling.value;
     this.uFluidGeoCoupling.value = 0.0;
     try {
@@ -1250,6 +1437,9 @@ export class GpuMultiphaseFluidSolver {
     ambientTempK: number;
     fluidGeoCoupling: boolean;
     cutawayActive: boolean;
+    runWater?: boolean;
+    runMagma?: boolean;
+    runSteam?: boolean;
   }): void {
     this.uPlanetRadius.value = params.planetRadius;
     this.uSurfaceAtm.value = Math.max(0.02, params.surfaceAtm);
@@ -1258,7 +1448,10 @@ export class GpuMultiphaseFluidSolver {
     this.uAmbientTempK.value = Math.max(150, params.ambientTempK);
     this.uFluidGeoCoupling.value = params.fluidGeoCoupling ? 1.0 : 0.0;
     this.uCutawayActive.value = params.cutawayActive ? 1.0 : 0.0;
-    this.uParticleSize.value = Math.max(0.01, 0.21 * (params.planetRadius / 13.0));
+    this.uRunWater.value = (params.runWater ?? true) ? 1.0 : 0.0;
+    this.uRunMagma.value = (params.runMagma ?? true) ? 1.0 : 0.0;
+    this.uRunSteam.value = (params.runSteam ?? true) ? 1.0 : 0.0;
+    this.uParticleSize.value = Math.max(0.01, 0.265 * (params.planetRadius / 13.0));
   }
 
   public getPerformanceCounters(): {
@@ -1275,10 +1468,62 @@ export class GpuMultiphaseFluidSolver {
     };
   }
 
-  public dispatchStep(renderer: THREE.WebGPURenderer, dtSec: number, allowReadback = true): void {
+  /**
+   * Executes one-shot GPU drain / counter recount when simulation stepping is paused.
+   */
+  public flushPendingToolMutations(renderer: THREE.WebGPURenderer): void {
+    if (!this.gpuHealthy || this.uDrainCenterRad.value.w <= 0) return;
     const dispatchCount = computeAdaptiveFluidDispatchCount(this.activeSlotCeiling, this.maxParticles);
     if (dispatchCount === 0) {
+      this.uDrainCenterRad.value.w = -1;
+      return;
+    }
+    const prevW = this.uRunWater.value;
+    const prevM = this.uRunMagma.value;
+    const prevS = this.uRunSteam.value;
+    this.uRunWater.value = 0.0;
+    this.uRunMagma.value = 0.0;
+    this.uRunSteam.value = 0.0;
+    (this.g2pAdvectNode as unknown as { count: number }).count = dispatchCount;
+    this.particleMesh.count = this.activeSlotCeiling;
+    try {
+      renderer.compute([this.clearGridNode, this.g2pAdvectNode]);
+      this.uDrainCenterRad.value.w = -1;
+      if (this.pendingRanges.length > 0) {
+        this.pendingRanges.length = 0;
+        this.posPhaseAttr.clearUpdateRanges();
+        this.velTempAttr.clearUpdateRanges();
+        this.thermoAttr.clearUpdateRanges();
+      }
+      this.scheduleReadback(renderer);
+    } catch {
+      this.gpuHealthy = false;
+    } finally {
+      this.uRunWater.value = prevW;
+      this.uRunMagma.value = prevM;
+      this.uRunSteam.value = prevS;
+    }
+  }
+
+  public dispatchStep(renderer: THREE.WebGPURenderer, dtSec: number, allowReadback = true): void {
+    if (!this.gpuHealthy) {
+      this.particleMesh.visible = false;
       this.didCouplingDispatchLastStep = false;
+      this.lastDispatchMs = 0;
+      return;
+    }
+    const anyPhaseEnabled =
+      (Number(this.uRunWater.value) || 0) > 0.5 ||
+      (Number(this.uRunMagma.value) || 0) > 0.5 ||
+      (Number(this.uRunSteam.value) || 0) > 0.5;
+    const dispatchCount = computeAdaptiveFluidDispatchCount(this.activeSlotCeiling, this.maxParticles);
+    if (dispatchCount === 0 || !anyPhaseEnabled) {
+      this.particleMesh.count = this.activeSlotCeiling;
+      if (dispatchCount > 0 && this.uDrainCenterRad.value.w > 0) {
+        this.flushPendingToolMutations(renderer);
+      }
+      this.didCouplingDispatchLastStep = false;
+      this.lastDispatchMs = 0;
       return;
     }
     const t0 = performance.now();
@@ -1336,7 +1581,8 @@ export class GpuMultiphaseFluidSolver {
         this.scheduleReadback(renderer);
       }
     } catch {
-      // Preserve simulation stability on transient device loss
+      this.gpuHealthy = false;
+      this.didCouplingDispatchLastStep = false;
     }
   }
 
@@ -1349,9 +1595,9 @@ export class GpuMultiphaseFluidSolver {
     this.readbackCount++;
 
     void renderer
-      .getArrayBufferAsync(this.countersAtomicAttr)
-      .then(async (cntBuf) => {
-        const c = new Uint32Array(cntBuf);
+      .getArrayBufferAsync(this.countersFeedbackAttr)
+      .then((buf) => {
+        const c = new Uint32Array(buf);
         this.liveWaterCount = c[0] ?? 0;
         this.liveMagmaCount = c[1] ?? 0;
         this.liveSteamCount = c[2] ?? 0;
@@ -1363,12 +1609,6 @@ export class GpuMultiphaseFluidSolver {
 
         if (!hasSol && !hasEro) return;
 
-        const [solBuf, eroBuf] = await Promise.all([
-          hasSol ? renderer.getArrayBufferAsync(this.feedbackSolidifyAttr) : Promise.resolve<ArrayBuffer | null>(null),
-          hasEro ? renderer.getArrayBufferAsync(this.feedbackErosionAttr) : Promise.resolve<ArrayBuffer | null>(null),
-        ]);
-        const solArr = solBuf ? new Uint32Array(solBuf) : null;
-        const eroArr = eroBuf ? new Uint32Array(eroBuf) : null;
         const stepBin = (this.worldHalf * 2) / Math.max(1, FEEDBACK_BIN_AXIS - 1);
         const sq = FEEDBACK_BIN_AXIS * FEEDBACK_BIN_AXIS;
         for (let bz = 0; bz < FEEDBACK_BIN_AXIS; bz++) {
@@ -1379,7 +1619,7 @@ export class GpuMultiphaseFluidSolver {
               const wx = -this.worldHalf + bx * stepBin;
               const wy = -this.worldHalf + by * stepBin;
               const wz = -this.worldHalf + bz * stepBin;
-              const sCount = solArr ? (solArr[bIdx] ?? 0) : 0;
+              const sCount = hasSol ? (c[FLUID_FEEDBACK_SOLIDIFY_OFFSET + bIdx] ?? 0) : 0;
               if (sCount >= 2) {
                 this.pendingGeoEvents.push({
                   x: wx,
@@ -1389,7 +1629,7 @@ export class GpuMultiphaseFluidSolver {
                   intensity: Math.min(2.5, sCount * 0.28),
                 });
               }
-              const eCount = eroArr ? (eroArr[bIdx] ?? 0) : 0;
+              const eCount = hasEro ? (c[FLUID_FEEDBACK_EROSION_OFFSET + bIdx] ?? 0) : 0;
               if (eCount >= 4) {
                 this.pendingGeoEvents.push({
                   x: wx,
@@ -1423,14 +1663,13 @@ export class GpuMultiphaseFluidSolver {
       this.posPhaseAttr.array.byteLength +
       this.velTempAttr.array.byteLength +
       this.thermoAttr.array.byteLength +
-      this.gridMassAttr.array.byteLength * 8 +
+      this.gridAccumAttr.array.byteLength +
       this.gridVelTempAttr.array.byteLength +
       this.gridPressPhaseAttr.array.byteLength +
-      this.countersAtomicAttr.array.byteLength +
-      this.feedbackSolidifyAttr.array.byteLength * 2;
+      this.countersFeedbackAttr.array.byteLength;
     return {
       enabled,
-      active: enabled && this.particleMesh.visible,
+      active: enabled && this.gpuHealthy && this.particleMesh.visible,
       totalActiveParticles: this.liveTotalParticles,
       waterCount: this.liveWaterCount,
       magmaCount: this.liveMagmaCount,

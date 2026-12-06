@@ -85,6 +85,7 @@ import {
   OfflineQualityOverride,
   ShadowQualityLevel,
 } from '../engine/renderQuality';
+import { GpuAdapterTier, HardwareEncoderSupport } from '../engine/perfMonitor';
 import { MaterialId, MATERIAL_NAMES } from '../engine/voxelPlanet';
 import { DirectorWorldSnapshot, PlanetarySandboxEngine } from '../engine/webgpuScene';
 import { BezierCurveEditor } from './director/BezierCurveEditor';
@@ -125,6 +126,10 @@ interface DirectorCinemaStudioProps {
     maxGpuTextureDim: number;
     webCodecsAvailable: boolean;
     mediaRecorderAvailable: boolean;
+    gpuTier?: GpuAdapterTier;
+    adapterLabel?: string;
+    isWebGPU?: boolean;
+    hardwareEncoders?: HardwareEncoderSupport | null;
   };
   onUpdateProject: (
     updater: (prev: DirectorTimelineProject) => DirectorTimelineProject,
@@ -226,6 +231,8 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
     setRenderJobs(jobs);
   }, []);
 
+  const autoAppliedDgpuRef = useRef<boolean>(false);
+
   // Capture initial pre-shot planetary restore snapshot + anchor on Cinema Studio entry
   useEffect(() => {
     restoreSnapRef.current = engine.exportDirectorWorldRestoreSnapshot();
@@ -240,6 +247,28 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
       onProgramRectChange(null);
     };
   }, [engine, onProgramRectChange, refreshDbLists]);
+
+  // Auto-apply Discrete GPU Fast Adaptation mode once when entering on a detected dGPU
+  useEffect(() => {
+    if (
+      !autoAppliedDgpuRef.current &&
+      hardwareCaps.gpuTier === 'discrete' &&
+      project.offlineQuality?.overrideMode === 'cinematic' &&
+      project.offlineQuality?.gpuZeroReadbackDirect === undefined
+    ) {
+      autoAppliedDgpuRef.current = true;
+      onUpdateProject((prev) => ({
+        ...prev,
+        format: prev.format === 'webm-vp9' ? 'webm-auto' : prev.format,
+        offlineQuality: createDefaultDirectorQuality('discrete'),
+      }));
+    }
+  }, [
+    hardwareCaps.gpuTier,
+    onUpdateProject,
+    project.offlineQuality?.gpuZeroReadbackDirect,
+    project.offlineQuality?.overrideMode,
+  ]);
 
   // Measure Program Monitor container rect so App.tsx docks mountRef seamlessly inside it
   useEffect(() => {
@@ -2684,9 +2713,25 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                       />
                     </div>
 
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 px-0.5">
+                      <span className="truncate">
+                        {hardwareCaps.gpuTier === 'discrete'
+                          ? '独立显卡'
+                          : hardwareCaps.isWebGPU
+                            ? 'WebGPU 适配器'
+                            : 'WebGL2 兼容'}{' '}
+                        · {hardwareCaps.adapterLabel ?? 'GPU'}
+                      </span>
+                      <span className="font-mono-tabular text-cyan-300 shrink-0 whitespace-nowrap">
+                        {hardwareCaps.hardwareEncoders?.preferredCodecLabel ??
+                          (hardwareCaps.webCodecsAvailable ? 'WebCodecs 可用' : 'PNG 回退')}
+                      </span>
+                    </div>
+
                     <div className="grid grid-cols-2 gap-1.5">
                       <select
                         disabled={rendering}
+                        data-testid="director-format-select"
                         value={project.format}
                         onChange={(e) =>
                           onUpdateProject((prev) => ({
@@ -2696,13 +2741,15 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                         }
                         className="h-7 px-1.5 rounded-xs border border-slate-700 bg-[#0d1322] text-white text-[10px]"
                       >
+                        <option value="webm-auto">WebM 智能硬编 (AV1/VP9 优先)</option>
+                        <option value="webm-av1">WebM AV1 (独显硬编)</option>
                         <option value="webm-vp9">WebM VP9 (WebCodecs)</option>
                         <option value="webm-vp8">WebM VP8 (高兼容)</option>
                         <option value="png-tar">PNG 逐帧无损 (.tar)</option>
                       </select>
 
                       <label className="flex items-center gap-1 text-[10px] text-slate-300 px-1.5 border border-slate-800 rounded-xs bg-[#0d1322]">
-                        <span className="text-slate-400 whitespace-nowrap">断点间隔</span>
+                        <span className="text-slate-400 whitespace-nowrap">GOP间隔</span>
                         <input
                           type="number"
                           min={4}
@@ -2725,15 +2772,16 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                   {/* Offline Quality Controls */}
                   <div className="p-2 rounded-xs border border-cyan-500/35 bg-[#0b101d] space-y-2">
                     <div className="flex items-center justify-between text-[10px]">
-                      <span className="font-semibold text-white">离线画质策略</span>
-                      <span className="font-mono-tabular text-cyan-300">
+                      <span className="font-semibold text-white">离线画质与独显加速</span>
+                      <span className="font-mono-tabular text-cyan-300 whitespace-nowrap">
                         {project.offlineQuality.accumSamples}×SSAA · 光追 {project.offlineQuality.rayTracing ? '开' : '关'}
                       </span>
                     </div>
-                    <div className="grid grid-cols-3 gap-1">
+                    <div className="grid grid-cols-4 gap-1">
                       {(
                         [
                           ['inherit', '沿用实时'],
+                          ['discrete_gpu_fast', '独显高速'],
                           ['cinematic', '影院光追'],
                           ['offline_raytraced', '极限路径'],
                         ] as const
@@ -2741,6 +2789,7 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                         <button
                           key={mode}
                           type="button"
+                          tabIndex={-1}
                           data-testid={`director-offline-mode-${mode}`}
                           disabled={rendering}
                           onClick={() =>
@@ -2754,9 +2803,17 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                                     : 1,
                               rayTracing: mode !== 'inherit',
                               volumetrics: mode !== 'inherit',
+                              shadowQuality:
+                                mode === 'offline_raytraced' || mode === 'cinematic'
+                                  ? 'ultra'
+                                  : 'high',
+                              gpuZeroReadbackDirect:
+                                mode === 'discrete_gpu_fast' || mode === 'inherit',
+                              encoderLatencyMode:
+                                mode === 'discrete_gpu_fast' ? 'realtime' : 'quality',
                             })
                           }
-                          className={`h-6 rounded-xs border text-[10px] cursor-pointer ${
+                          className={`h-6 px-1 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap ${
                             project.offlineQuality.overrideMode === mode
                               ? 'border-cyan-400 bg-cyan-950/60 text-white'
                               : 'border-slate-800 bg-[#090d18] text-slate-400'
@@ -2766,16 +2823,60 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                         </button>
                       ))}
                     </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      <label className="flex items-center justify-between gap-1.5 px-1.5 h-6 rounded-xs border border-slate-800 bg-[#090d18] cursor-pointer">
+                        <span className="text-slate-300 whitespace-nowrap">GPU 零回读直通</span>
+                        <input
+                          type="checkbox"
+                          disabled={rendering || project.offlineQuality.accumSamples > 2}
+                          checked={
+                            (project.offlineQuality.gpuZeroReadbackDirect ??
+                              (project.offlineQuality.overrideMode === 'discrete_gpu_fast' ||
+                                project.offlineQuality.overrideMode === 'inherit')) &&
+                            project.offlineQuality.accumSamples <= 2
+                          }
+                          onChange={(e) =>
+                            updateOfflineQuality({ gpuZeroReadbackDirect: e.target.checked })
+                          }
+                          className="accent-cyan-400"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between gap-1.5 px-1.5 h-6 rounded-xs border border-slate-800 bg-[#090d18] cursor-pointer">
+                        <span className="text-slate-300 whitespace-nowrap">实时硬编低延迟</span>
+                        <input
+                          type="checkbox"
+                          disabled={rendering}
+                          checked={
+                            (project.offlineQuality.encoderLatencyMode ??
+                              (project.offlineQuality.overrideMode === 'discrete_gpu_fast'
+                                ? 'realtime'
+                                : 'quality')) === 'realtime'
+                          }
+                          onChange={(e) =>
+                            updateOfflineQuality({
+                              encoderLatencyMode: e.target.checked ? 'realtime' : 'quality',
+                            })
+                          }
+                          className="accent-emerald-400"
+                        />
+                      </label>
+                    </div>
+
                     <div className="flex items-center justify-between text-[10px] gap-2">
-                      <span className="text-slate-400">超采样 SSAA</span>
+                      <span className="text-slate-400 whitespace-nowrap">
+                        超采样 SSAA {project.offlineQuality.accumSamples > 2 ? '(>2×回退读取)' : ''}
+                      </span>
                       <div className="flex gap-1">
                         {([1, 2, 4, 8] as OfflineAccumSamples[]).map((s) => (
                           <button
                             key={s}
                             type="button"
+                            tabIndex={-1}
                             disabled={rendering}
                             onClick={() => updateOfflineQuality({ accumSamples: s })}
-                            className={`h-5 px-1.5 rounded-xs border font-mono-tabular cursor-pointer ${
+                            className={`h-5 px-1.5 rounded-xs border font-mono-tabular cursor-pointer whitespace-nowrap ${
                               project.offlineQuality.accumSamples === s
                                 ? 'border-emerald-400 bg-emerald-950/60 text-white'
                                 : 'border-slate-800 bg-[#090d18] text-slate-400'

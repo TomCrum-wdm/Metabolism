@@ -67,8 +67,14 @@ export const RenderMonitorPane: React.FC<RenderMonitorPaneProps> = ({
               {inspectedFrame.isKeyFrame ? ' [I-KEY]' : ''}
             </span>
           )}
+          {progress?.zeroReadbackActive && (
+            <span className="font-mono-tabular text-emerald-300 whitespace-nowrap">
+              · GPU 零回读直通
+            </span>
+          )}
         </div>
         <div className="font-mono-tabular text-slate-400 whitespace-nowrap">
+          {progress?.exportFps !== undefined ? `${progress.exportFps.toFixed(1)} fps · ` : ''}
           {progress
             ? `${progress.actualWidth}×${progress.actualHeight} @ ${fps}fps`
             : `${targetWidth}×${targetHeight} @ ${fps}fps`}
@@ -99,13 +105,14 @@ export const RenderMonitorPane: React.FC<RenderMonitorPaneProps> = ({
           {/* Live Telemetry Overlay */}
           {(rendering || progress || inspectedFrame) && (
             <div className="absolute top-1.5 left-1.5 right-1.5 flex items-center justify-between gap-2 pointer-events-none text-[10px] font-mono-tabular">
-              <span className="px-1.5 py-0.5 rounded-xs bg-[#05070d]/85 border border-slate-700/80 text-slate-200">
+              <span className="px-1.5 py-0.5 rounded-xs bg-[#05070d]/85 border border-slate-700/80 text-slate-200 truncate">
                 {progress?.statusText ?? 'IndexedDB 快照已加载'}
+                {progress?.gpuTierLabel ? ` · ${progress.gpuTierLabel}` : ''}
               </span>
               {progress?.checkpointSaved && (
-                <span className="px-1.5 py-0.5 rounded-xs bg-emerald-950/90 border border-emerald-500/50 text-emerald-300 flex items-center gap-1">
+                <span className="px-1.5 py-0.5 rounded-xs bg-emerald-950/90 border border-emerald-500/50 text-emerald-300 flex items-center gap-1 shrink-0">
                   <ShieldCheck className="w-3 h-3" />
-                  断点已写入
+                  2s 异步断点
                 </span>
               )}
             </div>
@@ -113,7 +120,7 @@ export const RenderMonitorPane: React.FC<RenderMonitorPaneProps> = ({
         </div>
 
         {/* RGB + Luma Histogram & Frame Diagnostics */}
-        <div className="h-[92px] shrink-0 rounded-xs border border-slate-800 bg-[#090d17] p-2 flex gap-3 items-stretch">
+        <div className="h-[96px] shrink-0 rounded-xs border border-slate-800 bg-[#090d17] p-2 flex gap-3 items-stretch">
           <div className="flex-1 min-w-0 flex flex-col justify-between">
             <div className="flex items-center justify-between text-[10px]">
               <span className="text-slate-300 flex items-center gap-1">
@@ -148,30 +155,37 @@ export const RenderMonitorPane: React.FC<RenderMonitorPaneProps> = ({
           </div>
 
           {/* Numeric Frame Telemetry Column */}
-          <div className="w-44 shrink-0 border-l border-slate-800 pl-2.5 flex flex-col justify-between text-[10px] font-mono-tabular">
+          <div className="w-48 shrink-0 border-l border-slate-800 pl-2.5 flex flex-col justify-between text-[10px] font-mono-tabular">
             <div className="flex items-center justify-between">
-              <span className="text-slate-400">平均亮度 Luma</span>
-              <span className="text-slate-100">
-                {meanLuma !== undefined ? meanLuma.toFixed(1) : '--'}
+              <span className="text-slate-400">实际导出 FPS</span>
+              <span className="text-emerald-300">
+                {progress?.exportFps !== undefined ? `${progress.exportFps.toFixed(1)} fps` : '--'}
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-slate-400">不透明度 AlphaMin</span>
-              <span className="text-emerald-300 flex items-center gap-0.5">
-                {alphaMin !== undefined ? (
-                  <>
-                    <CheckCircle2 className="w-3 h-3" />
-                    {alphaMin}
-                  </>
-                ) : (
-                  '--'
-                )}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">单帧耗时</span>
+              <span className="text-slate-400">阶段耗时 (仿/渲/编)</span>
               <span className="text-cyan-300">
-                {frameMs !== undefined ? `${frameMs.toFixed(0)} ms` : '--'}
+                {progress?.gpuRenderMs !== undefined
+                  ? `${(progress.simMs ?? 0).toFixed(0)}/${progress.gpuRenderMs.toFixed(0)}/${(progress.encodeMs ?? 0).toFixed(0)}ms`
+                  : frameMs !== undefined
+                    ? `${frameMs.toFixed(0)} ms`
+                    : '--'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">亮度 / Alpha</span>
+              <span className="text-slate-100 flex items-center gap-1">
+                {meanLuma !== undefined ? meanLuma.toFixed(1) : '--'}
+                <span className="text-emerald-300 flex items-center gap-0.5">
+                  {alphaMin !== undefined ? (
+                    <>
+                      <CheckCircle2 className="w-3 h-3" />
+                      {alphaMin}
+                    </>
+                  ) : (
+                    ''
+                  )}
+                </span>
               </span>
             </div>
             <div className="flex items-center justify-between">

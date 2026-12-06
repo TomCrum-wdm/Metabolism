@@ -25,6 +25,7 @@ interface DebugMenuProps {
   config: SandboxConfig;
   voxelStats: VoxelFormatStats;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
+  onStepOnce?: () => void;
   onClose: () => void;
 }
 
@@ -45,6 +46,7 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
   config,
   voxelStats,
   onUpdateConfig,
+  onStepOnce,
   onClose,
 }) => {
   const [tab, setTab] = useState<'lod' | 'voxel'>('lod');
@@ -118,6 +120,9 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
               perf={telemetry.perf}
               backendInfo={telemetry.backendInfo}
               simPaused={config.simPaused}
+              config={config}
+              onUpdateConfig={onUpdateConfig}
+              onStepOnce={onStepOnce}
             />
 
             {/* Render Quality, PBR, Ray Tracing, Volumetrics & Shadow Strategy */}
@@ -511,18 +516,18 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
                 <div>空间范围: ±{formatMetric(voxelStats.worldHalf, 2)} m</div>
                 <div>实心占空比: {solidPct}%</div>
               </div>
-              <div className="pt-1.5 border-t border-slate-800/80 space-y-1 font-mono-tabular text-[11px]">
-                <div className="flex justify-between">
-                  <span className="text-sky-300">density: Float32Array</span>
-                  <span>{formatKb(voxelStats.densityBytes)} (d&gt;0 实心)</span>
+              <div className="pt-1.5 border-t border-slate-800/80 grid grid-cols-3 gap-1.5 font-mono-tabular text-[10.5px]">
+                <div className="rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1">
+                  <div className="text-[9.5px] text-sky-300 truncate">density · F32</div>
+                  <div className="text-slate-200 font-semibold">{formatKb(voxelStats.densityBytes)}</div>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-amber-300">material: Uint8Array</span>
-                  <span>{formatKb(voxelStats.materialBytes)} (0..6 材质)</span>
+                <div className="rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1">
+                  <div className="text-[9.5px] text-amber-300 truncate">material · U8</div>
+                  <div className="text-slate-200 font-semibold">{formatKb(voxelStats.materialBytes)}</div>
                 </div>
-                <div className="flex justify-between text-slate-400">
-                  <span>total voxel memory</span>
-                  <span>{formatKb(voxelStats.totalBytes)}</span>
+                <div className="rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1">
+                  <div className="text-[9.5px] text-slate-400 truncate">total voxel</div>
+                  <div className="text-white font-semibold">{formatKb(voxelStats.totalBytes)}</div>
                 </div>
               </div>
             </div>

@@ -12,11 +12,16 @@ import {
   BackendDiagnosticInfo,
   PerformanceMetricsSnapshot,
 } from '../engine/perfMonitor';
+import type { SandboxConfig } from '../engine/webgpuScene';
+import { SimulationSubsystemsPanel } from './SimulationSubsystemsPanel';
 
 interface PerformanceMonitorSectionProps {
   perf: PerformanceMetricsSnapshot;
   backendInfo: BackendDiagnosticInfo;
   simPaused: boolean;
+  config?: SandboxConfig;
+  onUpdateConfig?: (partial: Partial<SandboxConfig>) => void;
+  onStepOnce?: () => void;
 }
 
 function formatBytesMb(bytes: number): string {
@@ -30,6 +35,9 @@ export const PerformanceMonitorSection: React.FC<PerformanceMonitorSectionProps>
   perf,
   backendInfo,
   simPaused,
+  config,
+  onUpdateConfig,
+  onStepOnce,
 }) => {
   const isWebGPU = backendInfo.backend === 'WebGPU';
   const hasWarning = backendInfo.isDowngraded || backendInfo.downgradeSeverity !== 'none';
@@ -346,21 +354,21 @@ export const PerformanceMonitorSection: React.FC<PerformanceMonitorSectionProps>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono-tabular text-slate-400">
-          <span className="flex items-center gap-1">
-            <span className="w-2 h-2 bg-emerald-400 inline-block" />
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-[10px] font-mono-tabular text-slate-400">
+          <span className="flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 bg-emerald-400 inline-block shrink-0" />
             物理 {perf.simStepMs.toFixed(1)}ms
           </span>
-          <span className="flex items-center gap-1">
-            <span className="w-2 h-2 bg-amber-400 inline-block" />
+          <span className="flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 bg-amber-400 inline-block shrink-0" />
             构网 {perf.meshBuildMs.toFixed(1)}ms
           </span>
-          <span className="flex items-center gap-1">
-            <span className="w-2 h-2 bg-sky-400 inline-block" />
+          <span className="flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 bg-sky-400 inline-block shrink-0" />
             提交 {perf.renderSubmitMs.toFixed(1)}ms
           </span>
-          <span className="flex items-center gap-1">
-            <span className="w-2 h-2 bg-cyan-400 inline-block" />
+          <span className="flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 bg-cyan-400 inline-block shrink-0" />
             GPU {perf.gpuTimeMs !== null ? `${perf.gpuTimeMs.toFixed(1)}ms` : 'N/A'}
           </span>
         </div>
@@ -435,6 +443,18 @@ export const PerformanceMonitorSection: React.FC<PerformanceMonitorSectionProps>
           </div>
         </div>
       </div>
+
+      {/* 4. Independent Simulation Subsystem Toggles & Per-Subsystem Cost Matrix */}
+      {config && onUpdateConfig && (
+        <SimulationSubsystemsPanel
+          perf={perf}
+          config={config}
+          onUpdateConfig={onUpdateConfig}
+          onStepOnce={onStepOnce}
+          compact
+          showGlobalFreezeToggle
+        />
+      )}
     </div>
   );
 };

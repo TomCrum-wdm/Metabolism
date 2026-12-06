@@ -46,6 +46,7 @@ import {
 } from './engine/persistence';
 import { DEFAULT_ATMOS_CONFIG } from './engine/atmosphere';
 import { DEFAULT_THERMAL_CONFIG } from './engine/thermal';
+import { resolveSimSubsystems } from './engine/perfMonitor';
 import { TitleOverlay } from './components/TitleOverlay';
 import {
   BottomParameterBench,
@@ -63,6 +64,7 @@ import { PauseModal } from './components/PauseModal';
 import { DebugMenu } from './components/DebugMenu';
 import { WorldSeedModal } from './components/WorldSeedModal';
 import { TouchControlsOverlay } from './components/TouchControlsOverlay';
+import { GyroscopeAttitudeIndicator } from './components/GyroscopeAttitudeIndicator';
 import { MapsModal } from './components/MapsModal';
 import { AtmosphereThermalPanel } from './components/AtmosphereThermalPanel';
 import { GenerationProgressOverlay } from './components/GenerationProgressOverlay';
@@ -122,6 +124,7 @@ import {
   MobileCompactBottomDock,
   MobileCompactTopBar,
   MobileControlWidgetRack,
+  MobileLandscapeLeftDeck,
   MobileSheetKind,
   MobileWorkspaceSheets,
 } from './components/MobileWorkspaceShell';
@@ -194,6 +197,8 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     playerScale: clampPlayerScale(prefs.playerScale ?? DEFAULT_PLAYER_SCALE),
     muted: prefs.muted ?? false,
     simPaused: false,
+    simSubsystems: resolveSimSubsystems(prefs.simSubsystems),
+    pauseModalLivePreview: false,
     lodMode: prefs.lodMode ?? 'auto',
     lod0Dist: Number(((prefs.lod0Dist ?? 38.0) * rScale).toPrecision(4)),
     lod1Dist: Number(((prefs.lod1Dist ?? 56.0) * rScale).toPrecision(4)),
@@ -225,6 +230,9 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     cameraDamping: prefs.cameraDamping ?? 1.0,
     fpsSpeedMult: prefs.fpsSpeedMult ?? 1.0,
     horizonStreamBudget: prefs.horizonStreamBudget ?? 1.0,
+    orbitCameraUnlocked: prefs.orbitCameraUnlocked ?? false,
+    smartCameraEnabled: prefs.smartCameraEnabled ?? true,
+    showGyroscopeHud: prefs.showGyroscopeHud ?? true,
   };
 }
 
@@ -306,6 +314,15 @@ const INITIAL_TELEMETRY: SandboxTelemetry = {
   jetpackActive: false,
   cameraZoomNorm: 0.45,
   cameraZoomDistM: 12.0,
+  gyroPitchDeg: 0,
+  gyroRollDeg: 0,
+  gyroHeadingDeg: 0,
+  gyroInverted: false,
+  gyroPitchState: 'level',
+  gyroPitchLabel: '平视地平',
+  orbitCameraUnlocked: false,
+  smartCameraEnabled: true,
+  pointerLocked: false,
 };
 
 export default function App() {
@@ -441,23 +458,6 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const stageEl = stageBoxRef.current;
-    if (!stageEl) return;
-    const syncStage = () => {
-      const w = stageEl.clientWidth;
-      const h = stageEl.clientHeight;
-      setStageBoxSize((prev) =>
-        prev.width === w && prev.height === h ? prev : { width: w, height: h },
-      );
-    };
-    syncStage();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncStage);
-    ro.observe(stageEl);
-    return () => ro.disconnect();
-  }, [uiLayoutMode, phase, directorOpen, leftDockOpen, paletteExpanded, dockOpen, rightTab]);
-
   const layoutPlan = useMemo(
     () =>
       computeResponsiveWorkspaceLayout({
@@ -481,6 +481,7 @@ export default function App() {
   );
 
   const isMobileUi = layoutPlan.isMobileMode;
+  const isMobileLandscape = layoutPlan.isMobileLandscape;
   const isMobileUiRef = useRef<boolean>(isMobileUi);
   isMobileUiRef.current = isMobileUi;
   const effectiveIconOnlyMode = resolveEffectiveIconOnlyMode(
@@ -488,6 +489,33 @@ export default function App() {
     iconOnlyMode,
     mobileIconOnlyOverride,
   );
+
+  useEffect(() => {
+    const stageEl = stageBoxRef.current;
+    if (!stageEl) return;
+    const syncStage = () => {
+      const w = stageEl.clientWidth;
+      const h = stageEl.clientHeight;
+      setStageBoxSize((prev) =>
+        prev.width === w && prev.height === h ? prev : { width: w, height: h },
+      );
+    };
+    syncStage();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncStage);
+    ro.observe(stageEl);
+    return () => ro.disconnect();
+  }, [
+    uiLayoutMode,
+    phase,
+    directorOpen,
+    leftDockOpen,
+    paletteExpanded,
+    dockOpen,
+    rightTab,
+    isMobileLandscape,
+    layoutPlan.mobileLeftPaneWidthPx,
+  ]);
 
   useEffect(() => {
     setMobileUiActive(isMobileUi);
@@ -733,6 +761,10 @@ export default function App() {
       uiLayoutMode,
       locomotionMode: config.locomotionMode,
       iconOnlyMode,
+      orbitCameraUnlocked: config.orbitCameraUnlocked ?? false,
+      smartCameraEnabled: config.smartCameraEnabled ?? true,
+      showGyroscopeHud: config.showGyroscopeHud ?? true,
+      simSubsystems: resolveSimSubsystems(config.simSubsystems),
     });
   }, [
     autoSaveEnabled,
@@ -760,6 +792,10 @@ export default function App() {
     config.showGravityVectors,
     config.muted,
     config.locomotionMode,
+    config.orbitCameraUnlocked,
+    config.smartCameraEnabled,
+    config.showGyroscopeHud,
+    config.simSubsystems,
   ]);
 
   // Sync 3D surveying pins/transect/borehole/clinometer overlays to engine
@@ -1619,6 +1655,27 @@ export default function App() {
       } else if (e.code === 'F8') {
         e.preventDefault();
         handleToggleIconOnlyMode();
+      } else if (e.code === 'KeyO' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const next = !configRef.current.orbitCameraUnlocked;
+        handleUpdateConfig({ orbitCameraUnlocked: next });
+        setShotToast(
+          next
+            ? '已解锁环绕极点限制：可 360° 无限环绕星球 [O]'
+            : '已恢复常规极点俯仰限位 [O]',
+        );
+        window.setTimeout(() => setShotToast(null), 2100);
+      } else if (e.code === 'Backslash' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        engineRef.current?.levelCameraHorizon();
+        setShotToast('已一键平视归正地平线 [\\]');
+        window.setTimeout(() => setShotToast(null), 1700);
+      } else if (e.code === 'F7') {
+        e.preventDefault();
+        const next = !(configRef.current.showGyroscopeHud ?? true);
+        handleUpdateConfig({ showGyroscopeHud: next });
+        setShotToast(next ? '已显示三维陀螺仪姿态仪 [F7]' : '已隐藏三维陀螺仪姿态仪 [F7]');
+        window.setTimeout(() => setShotToast(null), 1700);
       }
     };
 
@@ -1740,6 +1797,8 @@ export default function App() {
           onToggleBottomDock={() => setDockOpen((v) => !v)}
           onChangeDensity={setWorkspaceDensity}
           onResetAllDefaults={handleResetAllDefaults}
+          onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+          onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
           onOpenCompanion={() => selectRightTab('companion')}
           onClose={() => setRightTab(null)}
         />
@@ -1753,6 +1812,7 @@ export default function App() {
           config={config}
           voxelStats={voxelStats}
           onUpdateConfig={handleUpdateConfig}
+          onStepOnce={() => engineRef.current?.stepSimulationOnce()}
           onClose={handleToggleDebug}
         />
       );
@@ -2077,7 +2137,7 @@ export default function App() {
         />
       )}
 
-      {showMobileWorkstationChrome && (
+      {showMobileWorkstationChrome && !isMobileLandscape && (
         <MobileCompactTopBar
           telemetry={telemetry}
           config={config}
@@ -2102,26 +2162,31 @@ export default function App() {
         />
       )}
 
-      {phase === 'playing' && isMobileUi && !mapsOpen && !directorOpen && (
-        <MobileControlWidgetRack
-          telemetry={telemetry}
-          config={config}
-          iconOnlyMode={effectiveIconOnlyMode}
-          widgetRackOpen={mobileWidgetRackOpen}
-          onToggleWidgetRack={() => setMobileWidgetRackOpen((v) => !v)}
-          onUpdateConfig={handleUpdateConfig}
-          onChangeLocomotionMode={handleChangeLocomotionMode}
-          onClearWater={handleClearWater}
-          onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
-          onResetPlanet={handleResetPlanet}
-          onChangeCameraZoomNorm={(norm) =>
-            engineRef.current?.setCameraZoomNorm(norm)
-          }
-          onNudgeCameraZoom={(delta) =>
-            engineRef.current?.nudgeCameraZoom(delta)
-          }
-        />
-      )}
+      {phase === 'playing' &&
+        isMobileUi &&
+        !isMobileLandscape &&
+        !mapsOpen &&
+        !directorOpen && (
+          <MobileControlWidgetRack
+            telemetry={telemetry}
+            config={config}
+            iconOnlyMode={effectiveIconOnlyMode}
+            widgetRackOpen={mobileWidgetRackOpen}
+            onToggleWidgetRack={() => setMobileWidgetRackOpen((v) => !v)}
+            onUpdateConfig={handleUpdateConfig}
+            onChangeLocomotionMode={handleChangeLocomotionMode}
+            onClearWater={handleClearWater}
+            onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
+            onResetPlanet={handleResetPlanet}
+            onChangeCameraZoomNorm={(norm) =>
+              engineRef.current?.setCameraZoomNorm(norm)
+            }
+            onNudgeCameraZoom={(delta) =>
+              engineRef.current?.nudgeCameraZoom(delta)
+            }
+            onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+          />
+        )}
 
       {/* Main Docked Middle Workstation Area (Canvas stays continuously mounted) */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">
@@ -2141,10 +2206,74 @@ export default function App() {
           />
         )}
 
+        {showMobileWorkstationChrome && isMobileLandscape && (
+          <MobileLandscapeLeftDeck
+            paneWidthPx={layoutPlan.mobileLeftPaneWidthPx}
+            telemetry={telemetry}
+            config={config}
+            tools={allTools}
+            activeTool={activeTool}
+            benchmarks={benchmarks}
+            rightTab={rightTab}
+            touchEnabled={touchEnabled}
+            uiLayoutMode={uiLayoutMode}
+            iconOnlyMode={effectiveIconOnlyMode}
+            studioOpen={studioOpen}
+            mapsOpen={mapsOpen}
+            directorOpen={directorOpen}
+            directorPreviewing={directorPreviewing}
+            kidSafeGuard={companionProgress.kidSafeGuard}
+            newTabUrl={newTabUrl}
+            onSelectRightTab={setRightTab}
+            onSelectTool={handleSelectTool}
+            onUpdateConfig={handleUpdateConfig}
+            onChangeLocomotionMode={handleChangeLocomotionMode}
+            onVirtualOrthoChange={(x, y, z) =>
+              engineRef.current?.setVirtualOrtho(x, y, z)
+            }
+            onChangeUiLayoutMode={handleChangeUiLayoutMode}
+            onToggleIconOnlyMode={handleToggleIconOnlyMode}
+            onToggleDirector={() => setDirectorOpen((v) => !v)}
+            onQuickScreenshot={() => void handleQuickScreenshot()}
+            onPrepareNewTab={handlePrepareNewTab}
+            onOpenSeedModal={() => setSeedModalOpen(true)}
+            onToggleMaps={() => setMapsOpen((v) => !v)}
+            onToggleTouch={handleToggleTouch}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onClearWater={handleClearWater}
+            onResetPlanet={handleResetPlanet}
+            onPause={() => setPhase('paused')}
+            onReselectLanding={() => engineRef.current?.reselectLandingSite()}
+            onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
+            onStopDirectorPreview={handleStopDirectorPreview}
+            onChangeCameraZoomNorm={(norm) =>
+              engineRef.current?.setCameraZoomNorm(norm)
+            }
+            onNudgeCameraZoom={(delta) =>
+              engineRef.current?.nudgeCameraZoom(delta)
+            }
+            onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+            onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
+            legendNode={legendElement}
+            inspectorContent={renderActiveInspectorContent()}
+          />
+        )}
+
+        {showSporeHud &&
+          isMobileLandscape &&
+          layoutPlan.mobileLeftPaneWidthPx > 0 && (
+            <div
+              className="shrink-0 h-full"
+              style={{ width: `${layoutPlan.mobileLeftPaneWidthPx}px` }}
+              aria-hidden="true"
+            />
+          )}
+
         {/* Center Pane: Docked Telemetry Header + 1:1 Square 3D Viewport Stage */}
         <div
           className={`flex-1 min-w-0 min-h-0 flex flex-col relative bg-[#04070e] ${
-            showSporeHud && isMobileUi ? 'pt-9 pb-11' : ''
+            showSporeHud && isMobileUi && !isMobileLandscape ? 'pt-9 pb-11' : ''
           }`}
         >
           {showDesktopWorkstationChrome && (
@@ -2163,15 +2292,19 @@ export default function App() {
               onToggleDebug={handleToggleDebug}
               onReselectLanding={() => engineRef.current?.reselectLandingSite()}
               onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
+              onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+              onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
               onStopDirectorPreview={handleStopDirectorPreview}
             />
           )}
 
-          {/* Unobstructed Centered 1:1 Square 3D Canvas Stage */}
+          {/* Unobstructed Centered / Landscape Right-Docked 1:1 Square 3D Canvas Stage */}
           <div
             ref={stageBoxRef}
             data-testid="planet-stage-wrapper"
-            className="flex-1 min-w-0 min-h-0 flex items-center justify-center relative overflow-hidden bg-[#04070e]"
+            className={`flex-1 min-w-0 min-h-0 flex items-center ${
+              isMobileLandscape ? 'justify-end' : 'justify-center'
+            } relative overflow-hidden bg-[#04070e]`}
           >
             {isDirectorProgramPinned && directorProgramRect ? (
               <div
@@ -2214,6 +2347,57 @@ export default function App() {
                     <div className="w-1.5 h-1.5 rounded-full border border-white/70 bg-sky-400/50" />
                   </div>
                 )}
+
+                {phase === 'playing' &&
+                  showHud &&
+                  !directorPreviewing &&
+                  (config.showGyroscopeHud ?? true) && (
+                    <div
+                      className={`absolute z-[15] pointer-events-none ${
+                        isMobileUi
+                          ? isMobileLandscape || showSporeHud
+                            ? 'top-2 right-2'
+                            : mobileWidgetRackOpen
+                              ? 'top-12 left-2'
+                              : 'top-2 left-2'
+                          : showSporeHud
+                            ? rightTab
+                              ? 'top-3 right-[405px]'
+                              : 'top-14 right-2.5'
+                            : 'top-2.5 right-2.5'
+                      }`}
+                    >
+                      <GyroscopeAttitudeIndicator
+                        pitchDeg={telemetry.gyroPitchDeg}
+                        rollDeg={telemetry.gyroRollDeg}
+                        headingDeg={telemetry.gyroHeadingDeg}
+                        isInverted={telemetry.gyroInverted}
+                        pitchState={telemetry.gyroPitchState}
+                        pitchLabel={telemetry.gyroPitchLabel}
+                        orbitCameraUnlocked={Boolean(config.orbitCameraUnlocked)}
+                        smartCameraEnabled={config.smartCameraEnabled ?? true}
+                        pointerLocked={telemetry.pointerLocked}
+                        compact={isMobileUi}
+                        iconOnlyMode={effectiveIconOnlyMode}
+                        onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+                        onToggleOrbitUnlock={() =>
+                          handleUpdateConfig({
+                            orbitCameraUnlocked: !configRef.current.orbitCameraUnlocked,
+                          })
+                        }
+                        onToggleSmartCamera={() =>
+                          handleUpdateConfig({
+                            smartCameraEnabled: !(configRef.current.smartCameraEnabled ?? true),
+                          })
+                        }
+                        onTogglePointerLock={
+                          isMobileUi
+                            ? undefined
+                            : () => engineRef.current?.togglePointerLock()
+                        }
+                      />
+                    </div>
+                  )}
               </div>
             )}
           </div>
@@ -2251,7 +2435,7 @@ export default function App() {
         />
       )}
 
-      {showMobileWorkstationChrome && (
+      {showMobileWorkstationChrome && !isMobileLandscape && (
         <>
           <MobileCompactBottomDock
             config={config}
@@ -2327,6 +2511,8 @@ export default function App() {
           rightTab={rightTab}
           touchEnabled={touchEnabled}
           isMobileMode={isMobileUi}
+          isLandscape={isMobileLandscape}
+          leftPaneWidthPx={layoutPlan.mobileLeftPaneWidthPx}
           iconOnlyMode={effectiveIconOnlyMode}
           widgetRackOpen={mobileWidgetRackOpen}
           onToggleWidgetRack={() => setMobileWidgetRackOpen((v) => !v)}
@@ -2350,6 +2536,8 @@ export default function App() {
           onVirtualOrthoChange={(x, y, z) =>
             engineRef.current?.setVirtualOrtho(x, y, z)
           }
+          onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+          onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
           newTabUrl={newTabUrl}
           kidSafeGuard={companionProgress.kidSafeGuard}
           legendNode={legendElement}
@@ -2405,19 +2593,28 @@ export default function App() {
           locomotionMode={config.locomotionMode}
           uiLayoutMode={uiLayoutMode}
           isCompactMobile={isMobileUi}
+          leftInsetPx={isMobileLandscape ? layoutPlan.mobileLeftPaneWidthPx : 0}
           iconOnlyMode={effectiveIconOnlyMode}
           touchActionMode={touchActionMode}
           dockOpen={dockOpen}
+          orbitCameraUnlocked={Boolean(config.orbitCameraUnlocked)}
           onChangeTouchActionMode={setTouchActionMode}
           onJoystickMove={(x, y) =>
             engineRef.current?.setVirtualJoystick(x, y)
           }
+          onLookDelta={(dx, dy) => engineRef.current?.nudgeCameraLook(dx, dy)}
           onVerticalChange={(up, down) =>
             engineRef.current?.setVirtualVertical(up, down)
           }
           onOrthoMove={(x, y, z) => engineRef.current?.setVirtualOrtho(x, y, z)}
           onJump={() => engineRef.current?.triggerVirtualJump()}
           onZoomDelta={(delta) => engineRef.current?.nudgeCameraZoom(delta)}
+          onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+          onToggleOrbitUnlock={() =>
+            handleUpdateConfig({
+              orbitCameraUnlocked: !configRef.current.orbitCameraUnlocked,
+            })
+          }
           onCycleLocomotion={() =>
             handleChangeLocomotionMode(
               NEXT_LOCOMOTION_MODE[configRef.current.locomotionMode],
@@ -2468,7 +2665,10 @@ export default function App() {
         <PauseModal
           telemetry={telemetry}
           gravityScale={config.gravityScale}
+          config={config}
           newTabUrl={newTabUrl}
+          onUpdateConfig={handleUpdateConfig}
+          onStepOnce={() => engineRef.current?.stepSimulationOnce()}
           onPrepareNewTab={handlePrepareNewTab}
           onResume={() => setPhase('playing')}
           onQuickSave={handleQuickSave}

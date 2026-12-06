@@ -14,7 +14,12 @@ export type DirectorActionType =
   | 'keyframe_path'
   | 'static_hold';
 
-export type DirectorExportFormat = 'webm-vp9' | 'webm-vp8' | 'png-tar';
+export type DirectorExportFormat =
+  | 'webm-auto'
+  | 'webm-av1'
+  | 'webm-vp9'
+  | 'webm-vp8'
+  | 'png-tar';
 
 export type ScreenshotFormat = 'png' | 'webp' | 'jpeg';
 
@@ -501,6 +506,12 @@ export interface DirectorRenderProgress {
   elapsedSec: number;
   etaSec: number;
   frameRenderMs?: number;
+  exportFps?: number;
+  simMs?: number;
+  gpuRenderMs?: number;
+  encodeMs?: number;
+  zeroReadbackActive?: boolean;
+  gpuTierLabel?: string;
   actualWidth: number;
   actualHeight: number;
   encoderLabel: string;

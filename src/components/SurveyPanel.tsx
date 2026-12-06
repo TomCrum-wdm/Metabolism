@@ -372,7 +372,7 @@ export const SurveyPanel: React.FC<SurveyPanelProps> = ({
                 暂无测量控制点。使用左侧“测量控制点”工具点击星球地表，或点击上方“原地落标”建立测站网络；标记 ≥3 个点将自动闭合计算球面面积与方量。
               </div>
             ) : (
-              <div className="space-y-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {benchmarks.map((b) => {
                   const crd = worldToCoord(b.worldPos, config.coordSystem, datum);
                   return (
@@ -1150,7 +1150,7 @@ export const SurveyPanel: React.FC<SurveyPanelProps> = ({
                   以此点为 ENU 站心原点
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 {COORD_SYSTEM_SPECS.map((spec) => {
                   const readout = activeConverterCoords[spec.id];
                   const isSelected = spec.id === config.coordSystem;

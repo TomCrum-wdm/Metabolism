@@ -81,27 +81,34 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
       {/* Scrollable CAD Inspector Body */}
       <div className="p-2.5 overflow-y-auto flex flex-col gap-2.5 text-[11px]">
         {/* Live Local Weather & Thermal Telemetry */}
-        <div className="rounded-xs border border-slate-800 bg-[#050810] p-2 font-mono-tabular grid grid-cols-2 gap-x-2 gap-y-1">
-          <span className="text-slate-400">当前位置气温</span>
-          <span className="text-right text-amber-300 font-medium">
-            {telemetry.localTempC.toFixed(1)}°C ({telemetry.localTempK.toFixed(0)}K)
-          </span>
+        <div className="grid grid-cols-2 gap-1.5 font-mono-tabular">
+          <div className="rounded-xs border border-slate-800 bg-[#050810] px-2 py-1">
+            <div className="text-[9.5px] text-slate-400">当前位置气温</div>
+            <div className="text-amber-300 font-medium">
+              {telemetry.localTempC.toFixed(1)}°C ({telemetry.localTempK.toFixed(0)}K)
+            </div>
+          </div>
 
-          <span className="text-slate-400">气候带 / 分层</span>
-          <span className="text-right text-slate-100">
-            {telemetry.thermalRegime} · {telemetry.atmoLayer}
-          </span>
+          <div className="rounded-xs border border-slate-800 bg-[#050810] px-2 py-1">
+            <div className="text-[9.5px] text-slate-400">气候带 / 分层</div>
+            <div className="text-slate-100 truncate">
+              {telemetry.thermalRegime} · {telemetry.atmoLayer}
+            </div>
+          </div>
 
-          <span className="text-slate-400">大气压 / 湿度</span>
-          <span className="text-right text-cyan-300">
-            {telemetry.localPressureAtm.toFixed(3)} atm ·{' '}
-            {Math.round(telemetry.localHumidity * 100)}%
-          </span>
+          <div className="rounded-xs border border-slate-800 bg-[#050810] px-2 py-1">
+            <div className="text-[9.5px] text-slate-400">大气压 / 湿度</div>
+            <div className="text-cyan-300">
+              {telemetry.localPressureAtm.toFixed(3)} atm · {Math.round(telemetry.localHumidity * 100)}%
+            </div>
+          </div>
 
-          <span className="text-slate-400">科里奥利风速</span>
-          <span className="text-right text-emerald-300">
-            {telemetry.windSpeedMs.toFixed(1)} m/s
-          </span>
+          <div className="rounded-xs border border-slate-800 bg-[#050810] px-2 py-1">
+            <div className="text-[9.5px] text-slate-400">科里奥利风速</div>
+            <div className="text-emerald-300">
+              {telemetry.windSpeedMs.toFixed(1)} m/s
+            </div>
+          </div>
         </div>
 
         {/* Voxel Mesh Style & 3D Visualization Overlay */}
@@ -109,11 +116,11 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
           <div className="text-[10px] font-semibold text-slate-300">
             体素几何形态与三维场可视化
           </div>
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             {(
               [
                 { id: 'smooth', label: '平滑等值面' },
-                { id: 'blocky', label: '方块化 (MC体素)' },
+                { id: 'blocky', label: '方块化 (MC)' },
               ] as ReadonlyArray<{ id: TerrainRenderMode; label: string }>
             ).map((m) => (
               <button
@@ -121,7 +128,7 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
                 type="button"
                 data-testid={`panel-render-${m.id}`}
                 onClick={() => onUpdateConfig({ terrainRenderMode: m.id })}
-                className={`h-7 rounded-xs border text-[11px] cursor-pointer ${
+                className={`h-7 rounded-xs border text-[10.5px] cursor-pointer whitespace-nowrap ${
                   config.terrainRenderMode === m.id
                     ? 'border-sky-400 bg-sky-950/70 text-white'
                     : 'border-slate-800 bg-[#0d1322] text-slate-300'
@@ -130,19 +137,19 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
                 {m.label}
               </button>
             ))}
+
+            <label className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] px-1.5 flex items-center justify-between gap-1 cursor-pointer">
+              <span className="text-[10px] text-slate-300 truncate">方块边线</span>
+              <input
+                type="checkbox"
+                checked={config.voxelEdges}
+                onChange={(e) => onUpdateConfig({ voxelEdges: e.target.checked })}
+                className="accent-sky-400 shrink-0"
+              />
+            </label>
           </div>
 
-          <label className="flex items-center justify-between pt-0.5 cursor-pointer">
-            <span className="text-slate-400">显示体素方块边线网格</span>
-            <input
-              type="checkbox"
-              checked={config.voxelEdges}
-              onChange={(e) => onUpdateConfig({ voxelEdges: e.target.checked })}
-              className="accent-sky-400"
-            />
-          </label>
-
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 pt-1 border-t border-slate-800/80">
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1 pt-1 border-t border-slate-800/80">
             {(
               [
                 { id: 'material', label: '岩性材质' },
@@ -157,7 +164,7 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
                 type="button"
                 data-testid={`panel-overlay-${ov.id}`}
                 onClick={() => onUpdateConfig({ terrainOverlay: ov.id })}
-                className={`h-6 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap truncate ${
+                className={`h-6 px-1 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap truncate ${
                   config.terrainOverlay === ov.id
                     ? 'border-amber-400 bg-amber-950/60 text-amber-200'
                     : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'

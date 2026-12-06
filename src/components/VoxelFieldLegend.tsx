@@ -230,21 +230,21 @@ export const VoxelFieldLegend: React.FC<VoxelFieldLegendProps> = ({
                       {telemetry.activeCellCount} 单元
                     </span>
                   </div>
-                  <div className="space-y-0.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
                     {PHASE_SWATCHES.map((item) => (
                       <div
                         key={item.phase}
-                        className="flex items-center justify-between text-[9px] px-1 py-0.5 rounded-xs bg-[#060911]"
+                        title={`${item.short} (${item.rule})`}
+                        className="flex items-center justify-between gap-1 text-[9px] px-1.5 py-0.5 rounded-xs border border-slate-800/80 bg-[#060911] min-w-0"
                       >
-                        <span className="flex items-center gap-1.5 text-slate-200">
+                        <span className="flex items-center gap-1 text-slate-200 min-w-0">
                           <span
-                            className="w-2.5 h-2.5 rounded-[1px] shrink-0"
+                            className="w-2 h-2 rounded-[1px] shrink-0"
                             style={{ backgroundColor: item.color }}
                           />
-                          <span>{item.short}</span>
-                          <span className="text-slate-500">{item.rule}</span>
+                          <span className="truncate">{item.short}</span>
                         </span>
-                        <span className="font-mono-tabular text-slate-300">
+                        <span className="font-mono-tabular text-slate-300 shrink-0">
                           {telemetry.phaseCounts[item.phase] ?? 0}
                         </span>
                       </div>

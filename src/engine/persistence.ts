@@ -1,6 +1,7 @@
 import { CoordSystemId } from './coordinates';
 import { FluidSnapshot } from './fluidSim';
 import { PlayerLocomotionMode, UiLayoutMode } from './locomotion';
+import { SimulationSubsystemsConfig } from './perfMonitor';
 import { encodeSeedCode, PlanetSeedConfig, VoxelPlanetSnapshot } from './voxelPlanet';
 
 const DB_NAME = 'TerraSphereDB';
@@ -100,6 +101,10 @@ export interface StoredUserPrefs {
   uiLayoutMode?: UiLayoutMode;
   locomotionMode?: PlayerLocomotionMode;
   iconOnlyMode?: boolean;
+  orbitCameraUnlocked?: boolean;
+  smartCameraEnabled?: boolean;
+  showGyroscopeHud?: boolean;
+  simSubsystems?: Partial<SimulationSubsystemsConfig>;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -267,6 +272,10 @@ export function loadStoredPrefs(): StoredUserPrefs {
       uiLayoutMode: parsed.uiLayoutMode,
       locomotionMode: parsed.locomotionMode,
       iconOnlyMode: parsed.iconOnlyMode,
+      orbitCameraUnlocked: parsed.orbitCameraUnlocked,
+      smartCameraEnabled: parsed.smartCameraEnabled,
+      showGyroscopeHud: parsed.showGyroscopeHud,
+      simSubsystems: parsed.simSubsystems,
     };
   } catch {
     return { autoSaveEnabled: true };

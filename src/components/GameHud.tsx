@@ -22,6 +22,7 @@ import {
   Grid,
   Hand,
   LayoutGrid,
+  Lock,
   Magnet,
   Map as MapIcon,
   Maximize2,
@@ -37,6 +38,7 @@ import {
   Terminal,
   Thermometer,
   Undo2,
+  Unlock,
   Volume2,
   VolumeX,
   Wind,
@@ -58,6 +60,7 @@ import {
   MAX_PLAYER_SCALE,
   MIN_PLAYER_SCALE,
 } from '../engine/cameraMath';
+import { countEnabledSubsystems } from '../engine/perfMonitor';
 import {
   CameraMode,
   SandboxConfig,
@@ -400,10 +403,19 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           </div>
         )}
 
-        {config.simPaused && (
+        {config.simPaused ? (
           <span className="px-1.5 py-0.5 rounded-xs border border-amber-500/60 bg-amber-950/60 text-[10px] font-semibold text-amber-300 whitespace-nowrap">
             模拟冻结
           </span>
+        ) : (
+          (() => {
+            const { enabled, total } = countEnabledSubsystems(config.simSubsystems);
+            return enabled < total ? (
+              <span className="px-1.5 py-0.5 rounded-xs border border-cyan-500/60 bg-cyan-950/60 text-[10px] font-mono-tabular font-semibold text-cyan-200 whitespace-nowrap">
+                独立模拟 {enabled}/{total}
+              </span>
+            ) : null;
+          })()
         )}
       </div>
 
@@ -606,36 +618,46 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          tabIndex={-1}
-          data-testid="sim-pause-btn"
-          aria-label={config.simPaused ? '恢复物理模拟' : '冻结物理模拟'}
-          title="冻结或恢复流体与物理模拟 (K)"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onUpdateConfig({ simPaused: !config.simPaused });
-          }}
-          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
-          } ${
-            config.simPaused
-              ? 'border-amber-400 bg-amber-950/60 text-amber-200'
-              : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
-          }`}
-        >
-          {config.simPaused ? (
-            <>
-              <Play className="w-3 h-3 shrink-0" />
-              {!iconOnlyMode && <span>恢复 [K]</span>}
-            </>
-          ) : (
-            <>
-              <Pause className="w-3 h-3 shrink-0" />
-              {!iconOnlyMode && <span>冻结 [K]</span>}
-            </>
-          )}
-        </button>
+        {(() => {
+          const { enabled, total } = countEnabledSubsystems(config.simSubsystems);
+          const partialPaused = !config.simPaused && enabled < total;
+          return (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="sim-pause-btn"
+              aria-label={config.simPaused ? '恢复物理模拟' : '冻结物理模拟'}
+              title={`冻结或恢复物理模拟 [K] · 当前独立子系统 ${enabled}/${total} 运行中 (按 P 打开子系统独立开关)`}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUpdateConfig({ simPaused: !config.simPaused });
+              }}
+              className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+                iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              } ${
+                config.simPaused
+                  ? 'border-amber-400 bg-amber-950/60 text-amber-200'
+                  : partialPaused
+                    ? 'border-cyan-400/80 bg-cyan-950/55 text-cyan-100'
+                    : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
+              }`}
+            >
+              {config.simPaused ? (
+                <>
+                  <Play className="w-3 h-3 shrink-0" />
+                  {!iconOnlyMode && <span>恢复 [K]</span>}
+                </>
+              ) : (
+                <>
+                  <Pause className="w-3 h-3 shrink-0" />
+                  {!iconOnlyMode && (
+                    <span>{partialPaused ? `局部 ${enabled}/${total}` : '冻结 [K]'}</span>
+                  )}
+                </>
+              )}
+            </button>
+          );
+        })()}
 
         <button
           type="button"
@@ -1035,6 +1057,8 @@ export interface ViewportContextStripProps {
   onToggleDebug: () => void;
   onReselectLanding: () => void;
   onFocusCamera: () => void;
+  onLevelHorizon?: () => void;
+  onTogglePointerLock?: () => void;
   onStopDirectorPreview: () => void;
 }
 
@@ -1051,6 +1075,8 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
   onToggleDebug,
   onReselectLanding,
   onFocusCamera,
+  onLevelHorizon,
+  onTogglePointerLock,
   onStopDirectorPreview,
 }) => {
   const [downgradeBannerDismissed, setDowngradeBannerDismissed] = useState(false);
@@ -1146,6 +1172,105 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
               <Grid className="w-2.5 h-2.5 shrink-0" />
               {!iconOnlyMode && <span>三维经纬网</span>}
             </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-orbit-unlock-btn"
+              aria-pressed={Boolean(config.orbitCameraUnlocked)}
+              aria-label="环绕相机极点解锁"
+              title={
+                config.orbitCameraUnlocked
+                  ? '环绕相机极点已解锁：可 360° 越过南北极无限环绕 [O]'
+                  : '点击解锁环绕相机极点，允许完整 360° 环绕星球 [O]'
+              }
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUpdateConfig({ orbitCameraUnlocked: !config.orbitCameraUnlocked });
+              }}
+              className={`h-5 rounded-xs border text-[10px] cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+                iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+              } ${
+                config.orbitCameraUnlocked
+                  ? 'border-cyan-400 bg-cyan-950/80 text-cyan-100'
+                  : 'border-slate-700/80 bg-slate-900/80 text-slate-300 hover:text-white'
+              }`}
+            >
+              {config.orbitCameraUnlocked ? (
+                <Unlock className="w-2.5 h-2.5 text-cyan-300 shrink-0" />
+              ) : (
+                <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+              )}
+              {!iconOnlyMode && (
+                <span>{config.orbitCameraUnlocked ? '极点已解锁' : '环绕解锁'}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-smart-cam-btn"
+              aria-pressed={config.smartCameraEnabled ?? true}
+              aria-label="智能相机"
+              title="智能相机防遮挡弹簧臂与自动辅助"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUpdateConfig({ smartCameraEnabled: !(config.smartCameraEnabled ?? true) });
+              }}
+              className={`h-5 rounded-xs border text-[10px] cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+                iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+              } ${
+                (config.smartCameraEnabled ?? true)
+                  ? 'border-sky-400/80 bg-sky-950/70 text-sky-100'
+                  : 'border-slate-700/80 bg-slate-900/80 text-slate-400 hover:text-white'
+              }`}
+            >
+              <Globe2 className="w-2.5 h-2.5 shrink-0" />
+              {!iconOnlyMode && <span>智能相机</span>}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-gyro-hud-btn"
+              aria-pressed={config.showGyroscopeHud ?? true}
+              aria-label="陀螺仪姿态仪"
+              title="显示/隐藏三维陀螺仪人工地平线指示器 [F7]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUpdateConfig({ showGyroscopeHud: !(config.showGyroscopeHud ?? true) });
+              }}
+              className={`h-5 rounded-xs border text-[10px] cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+                iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+              } ${
+                (config.showGyroscopeHud ?? true)
+                  ? 'border-emerald-400/80 bg-emerald-950/65 text-emerald-100'
+                  : 'border-slate-700/80 bg-slate-900/80 text-slate-400 hover:text-white'
+              }`}
+            >
+              <Compass className="w-2.5 h-2.5 shrink-0" />
+              {!iconOnlyMode && <span>陀螺仪</span>}
+            </button>
+
+            {onLevelHorizon && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-level-horizon-btn"
+                aria-label="平视归正"
+                title="一键平视归正地平线 [\]"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onLevelHorizon();
+                }}
+                className={`h-5 rounded-xs border border-slate-700/80 bg-slate-900/80 hover:border-emerald-400 text-[10px] text-emerald-200 cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+                  iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                }`}
+              >
+                <RotateCcw className="w-2.5 h-2.5 shrink-0" />
+                {!iconOnlyMode && <span>平视</span>}
+              </button>
+            )}
 
             {/* Locomotion Mode Selector (Walk+Jetpack / Vector Flight / XYZ Ortho) */}
             <div
@@ -1265,6 +1390,24 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 >
                   切回第三人称
                 </button>
+                {onTogglePointerLock && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="fp-pointer-lock-btn"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onTogglePointerLock();
+                    }}
+                    className={`h-5 px-2 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap ${
+                      telemetry.pointerLocked
+                        ? 'border-amber-400 bg-amber-950/75 text-amber-100'
+                        : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-400'
+                    }`}
+                  >
+                    {telemetry.pointerLocked ? '已锁视角 (Esc)' : '锁准星视角'}
+                  </button>
+                )}
               </>
             )}
 

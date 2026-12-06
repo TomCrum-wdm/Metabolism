@@ -476,7 +476,13 @@ export async function assembleDirectorJobBlob(
     width: job.width,
     height: job.height,
     fps: job.fps,
-    codec: job.webmCodec ?? (job.format === 'webm-vp8' ? 'V_VP8' : 'V_VP9'),
+    codec:
+      job.webmCodec ??
+      (job.format === 'webm-vp8'
+        ? 'V_VP8'
+        : job.format === 'webm-av1'
+          ? 'V_AV1'
+          : 'V_VP9'),
   });
   const baseTs = usable[0].timestampUs;
   for (const c of usable) {

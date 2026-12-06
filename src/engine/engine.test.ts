@@ -27,10 +27,12 @@ import {
 import { FluidSim, MAX_FLUID_PARTICLES } from './fluidSim';
 import {
   clampPlayerScale,
+  computeCameraGyroscopeAttitude,
   computeCharacterScaleMetrics,
   computeDetailCameraOptics,
   computeFirstPersonEyePose,
   computeSafeClipPlanes,
+  computeSmartCameraSpringDistance,
   DEFAULT_PLAYER_SCALE,
   evaluateLandingDescentPose,
   formatPlayerScaleLabel,
@@ -39,6 +41,8 @@ import {
   resolveScaledSurfaceContact,
   resolveSphericalCoreUp,
   stabilizeRadialAnchor,
+  stepFreeFlightBasis,
+  stepSphericalTrackballBasis,
   transportCameraForwardOnSphere,
 } from './cameraMath';
 import {
@@ -81,16 +85,22 @@ import {
 import { buildTarArchive, WebmMuxer } from './webmMuxer';
 import {
   analyzeRgbaFrameLuma,
+  buildWebCodecsCandidateConfigs,
   computeCheckpointResumeStartFrame,
   computeOfflineSubsteps,
   computeRgbHistogram,
   normalizeReadbackRgbaToTopDown,
   shouldEmitOfflineScopePreview,
+  shouldEmitThrottledScopeAndCheckpoint,
   shouldYieldOfflineFrame,
 } from './directorCapture';
 import {
+  classifyAdapterGpuTier,
   classifyBackendDiagnostic,
+  countEnabledSubsystems,
+  DEFAULT_SIM_SUBSYSTEMS,
   RollingPerfTracker,
+  SIM_SUBSYSTEM_IDS,
 } from './perfMonitor';
 import {
   accumulateRgbaSample,
@@ -104,6 +114,7 @@ import {
   resolveAdaptiveDprCap,
   resolveDefaultLiveQualityConfig,
   resolveDirectorOfflineQuality,
+  resolveOfflinePostScaleCap,
   resolveShadowMapSize,
 } from './renderQuality';
 import {
@@ -174,6 +185,7 @@ import {
   evaluateArrheniusMagmaViscosity,
   evaluateMagmaBlackbodyColor,
   FluidPhase,
+  GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS,
   GpuMultiphaseFluidSolver,
 } from './gpuMultiphaseFluid';
 import {
@@ -4295,7 +4307,7 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
   assert.equal(narrowSplit.mobileReason, 'narrow-width');
   assert.ok(narrowSplit.estimatedSquareStagePx >= 800);
 
-  // 5. Short landscape window (1100x520): automatically enters mobile mode to recover square vertical room
+  // 5. Short landscape window (1100x520): enters mobile landscape with unified left control deck and full-height 520px right square viewport
   const shortLandscape = computeResponsiveWorkspaceLayout({
     viewportWidth: 1100,
     viewportHeight: 520,
@@ -4306,10 +4318,41 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
     wantBottomDock: true,
   });
   assert.equal(shortLandscape.isMobileMode, true);
+  assert.equal(shortLandscape.isMobileLandscape, true);
   assert.equal(shortLandscape.mobileReason, 'short-height');
-  assert.equal(shortLandscape.estimatedSquareStagePx, 440);
+  assert.equal(shortLandscape.estimatedSquareStagePx, 520);
+  assert.ok(shortLandscape.mobileLeftPaneWidthPx >= 480 && shortLandscape.mobileLeftPaneWidthPx <= 560);
 
-  // 6. Phone portrait (390x844): auto mobile mode yields crisp 390x390 square stage
+  // 5b. Phone landscape (844x390 & 667x375): prioritizes full-height right 3D viewport and left controls
+  const phoneLandscape = computeResponsiveWorkspaceLayout({
+    viewportWidth: 844,
+    viewportHeight: 390,
+    uiLayoutMode: 'workstation',
+    wantLeftDock: true,
+    leftExpanded: true,
+    rightTabOpen: true,
+    wantBottomDock: true,
+  });
+  assert.equal(phoneLandscape.isMobileMode, true);
+  assert.equal(phoneLandscape.isMobileLandscape, true);
+  assert.equal(phoneLandscape.estimatedSquareStagePx, 390);
+  assert.equal(phoneLandscape.mobileLeftPaneWidthPx, 844 - 390);
+
+  const smallPhoneLandscape = computeResponsiveWorkspaceLayout({
+    viewportWidth: 667,
+    viewportHeight: 375,
+    uiLayoutMode: 'spore',
+    wantLeftDock: true,
+    leftExpanded: true,
+    rightTabOpen: false,
+    wantBottomDock: true,
+  });
+  assert.equal(smallPhoneLandscape.isMobileMode, true);
+  assert.equal(smallPhoneLandscape.isMobileLandscape, true);
+  assert.equal(smallPhoneLandscape.estimatedSquareStagePx, 375);
+  assert.equal(smallPhoneLandscape.mobileLeftPaneWidthPx, 667 - 375);
+
+  // 6. Phone portrait (390x844): auto mobile mode yields crisp 390x390 square stage without landscape left pane
   const phonePortrait = computeResponsiveWorkspaceLayout({
     viewportWidth: 390,
     viewportHeight: 844,
@@ -4320,6 +4363,8 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
     wantBottomDock: true,
   });
   assert.equal(phonePortrait.isMobileMode, true);
+  assert.equal(phonePortrait.isMobileLandscape, false);
+  assert.equal(phonePortrait.mobileLeftPaneWidthPx, 0);
   assert.equal(phonePortrait.estimatedSquareStagePx, 390);
 
   // 7. Spore HUD below comfortable corner-pod span (1000x720) folds corner pods into secondary drawers
@@ -4333,6 +4378,8 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
     wantBottomDock: true,
   });
   assert.equal(sporeTight.isMobileMode, true);
+  assert.equal(sporeTight.isMobileLandscape, true);
+  assert.ok(sporeTight.estimatedSquareStagePx >= 550);
 });
 
 test('Windows Metro desktop tile grid bounds widths in landscape and supports drag reorder & resize', () => {
@@ -4769,5 +4816,610 @@ test('TSL sub-voxel normal and water wave bundles construct precision-safe nodes
   assert.ok(waveNormalNode);
 });
 
+test('stepSphericalTrackballBasis and stepFreeFlightBasis complete continuous 360deg polar loops without gimbal lock', () => {
+  let radial: [number, number, number] = [0, 0, 1];
+  let up: [number, number, number] = [0, 1, 0];
+  const stepAngle = (Math.PI * 2) / 72; // 5 deg per step
 
+  let sawNorthPole = false;
+  let sawInvertedEquatorialSide = false;
+  let sawSouthPole = false;
+
+  for (let i = 0; i < 72; i++) {
+    const next = stepSphericalTrackballBasis(radial, up, 0, stepAngle);
+    radial = next.radial;
+    up = next.up;
+
+    const rLen = Math.hypot(radial[0], radial[1], radial[2]);
+    const uLen = Math.hypot(up[0], up[1], up[2]);
+    const dot = radial[0] * up[0] + radial[1] * up[1] + radial[2] * up[2];
+    assert.ok(Math.abs(rLen - 1) < 1e-6, `radial length drifted at step ${i}: ${rLen}`);
+    assert.ok(Math.abs(uLen - 1) < 1e-6, `up length drifted at step ${i}: ${uLen}`);
+    assert.ok(Math.abs(dot) < 1e-6, `orthonormality broken at step ${i}: dot=${dot}`);
+
+    if (radial[1] > 0.99) sawNorthPole = true;
+    if (radial[2] < -0.99 && up[1] < -0.99) sawInvertedEquatorialSide = true;
+    if (radial[1] < -0.99) sawSouthPole = true;
+  }
+
+  assert.equal(sawNorthPole, true, 'Trackball did not pass directly over North Pole (+Y)');
+  assert.equal(sawInvertedEquatorialSide, true, 'Trackball did not loop inverted onto far side (-Z)');
+  assert.equal(sawSouthPole, true, 'Trackball did not pass directly over South Pole (-Y)');
+  // Full 360deg return to [0, 0, 1]
+  assert.ok(radial[2] > 0.999 && Math.abs(radial[1]) < 1e-3);
+  assert.ok(up[1] > 0.999 && Math.abs(up[2]) < 1e-3);
+
+  // Free-flight 6DoF full vertical loop
+  let fwd: [number, number, number] = [0, 0, -1];
+  let fUp: [number, number, number] = [0, 1, 0];
+  for (let i = 0; i < 72; i++) {
+    const next = stepFreeFlightBasis(fwd, fUp, 0, stepAngle);
+    fwd = next.forward;
+    fUp = next.up;
+    const dot = fwd[0] * fUp[0] + fwd[1] * fUp[1] + fwd[2] * fUp[2];
+    assert.ok(Math.abs(dot) < 1e-6, `free-flight basis dot drifted: ${dot}`);
+  }
+  assert.ok(fwd[2] < -0.999 && fUp[1] > 0.999);
+});
+
+test('computeCameraGyroscopeAttitude classifies pitch up, level, pitch down, roll, heading, and inversion', () => {
+  const pos: [number, number, number] = [0, 12, 0]; // North pole: local up = +Y, local North = +Z? ENU East=(0,0,0)->fallback (1,0,0), North=(0,1,0)x(1,0,0)=(0,0,-1)
+
+  const level = computeCameraGyroscopeAttitude(pos, [0, 0, -1], [0, 1, 0]);
+  assert.equal(level.pitchState, 'level');
+  assert.equal(level.pitchLabel, '平视地平');
+  assert.ok(Math.abs(level.pitchDeg) < 0.5);
+  assert.equal(level.isInverted, false);
+
+  const sq2 = Math.SQRT1_2;
+  const lookUp = computeCameraGyroscopeAttitude(pos, [0, sq2, -sq2], [0, sq2, sq2]);
+  assert.equal(lookUp.pitchState, 'pitch_up');
+  assert.equal(lookUp.pitchLabel, '抬头仰视');
+  assert.ok(lookUp.pitchDeg > 40 && lookUp.pitchDeg < 50);
+  assert.equal(lookUp.isInverted, false);
+
+  const lookZenith = computeCameraGyroscopeAttitude(pos, [0, 0.98, -0.19], [0, 0.19, 0.98]);
+  assert.equal(lookZenith.pitchState, 'zenith');
+  assert.equal(lookZenith.pitchLabel, '仰视天顶');
+
+  const lookDown = computeCameraGyroscopeAttitude(pos, [0, -sq2, -sq2], [0, sq2, -sq2]);
+  assert.equal(lookDown.pitchState, 'pitch_down');
+  assert.equal(lookDown.pitchLabel, '低头俯视');
+  assert.ok(lookDown.pitchDeg < -40 && lookDown.pitchDeg > -50);
+
+  const inverted = computeCameraGyroscopeAttitude(pos, [0, 0, 1], [0, -1, 0]);
+  assert.equal(inverted.isInverted, true);
+  assert.ok(Math.abs(Math.abs(inverted.rollDeg) - 180) < 1.0);
+});
+
+test('computeSmartCameraSpringDistance pulls in aggressively on terrain occlusion and extends back smoothly', () => {
+  const desired = 6.0;
+  const minSafe = 0.5;
+  // Immediate obstruction at 2.1m: pull-in responsiveness over 1 frame (16.6ms) must be much faster than extend-back
+  const pulled = computeSmartCameraSpringDistance(6.0, desired, 2.1, minSafe, 0.0167);
+  const pullDelta = 6.0 - pulled;
+  assert.ok(pullDelta > 1.0, `Expected rapid occlusion pull-in (>1.0m in 16ms), got ${pullDelta}`);
+
+  // Once obstacle clears, extending back from 2.1m toward 6.0m should be smooth and gentle
+  const extended = computeSmartCameraSpringDistance(2.1, desired, null, minSafe, 0.0167);
+  const extendDelta = extended - 2.1;
+  assert.ok(
+    extendDelta > 0.1 && extendDelta < pullDelta * 0.5,
+    `Expected gentle extend-back (< half pullDelta), got ${extendDelta}`,
+  );
+});
+
+test('VoxelPlanet.raycastTerrain rejects sky rays in O(1) zero steps and updates bounds on brush build', () => {
+  const planet = new VoxelPlanet(DEFAULT_SEED_CONFIG);
+  planet.generatePlanet();
+
+  // Sky ray completely missing the bounding sphere must skip marching in 0 steps
+  const skyHit = planet.raycastTerrain(0, 32, 0, 1, 0, 0, 100);
+  assert.equal(skyHit.hit, false);
+  assert.equal(planet.lastRaycastSteps, 0, 'Sky ray should exit in O(1) without stepping grid');
+
+  // Nadir ray straight toward center must hit terrain cleanly
+  const surfaceHit = planet.raycastTerrain(0, 32, 0, 0, -1, 0, 45);
+  assert.equal(surfaceHit.hit, true, 'Expected ray toward planet center to hit surface');
+  assert.ok(planet.lastRaycastSteps > 0);
+  assert.ok(Math.hypot(surfaceHit.x, surfaceHit.y, surfaceHit.z) > 5);
+
+  // Building a spire outward expands bounding sphere so ray at new spire height finds it
+  const spireBase = surfaceHit.y;
+  planet.applyBrush(0, spireBase + 2.0, 0, 'build', 2.2, 1.0, MaterialId.Stone);
+  const spireHit = planet.raycastTerrain(0, spireBase + 6.0, 0, 0, -1, 0, 15);
+  assert.equal(spireHit.hit, true, 'Expected raycast to hit newly sculpted outward terrain');
+  assert.ok(spireHit.y >= spireBase, 'Spire hit height should be >= original surface height');
+});
+
+test('FluidSim per-phase pause masks isolate water, magma, and steam independently', () => {
+  const R = DEFAULT_PLANET_RADIUS;
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: R, voxelRadius: 16 });
+  const gParams = { referenceRadius: R, surfaceGravity: EARTH_SURFACE_GRAVITY };
+  const fluid = new FluidSim();
+
+  // Spawn 3 separated phase particles high above terrain (Y = R + 4)
+  fluid.spawnMultiphaseParticle(-3, R + 4, 0, 0, 0, 0, FluidPhase.Water, 290);
+  fluid.spawnMultiphaseParticle(0, R + 4, 0, 0, 0, 0, FluidPhase.Magma, 1450);
+  fluid.spawnMultiphaseParticle(3, R + 4, 0, 0, 0, 0, FluidPhase.Steam, 420);
+  assert.equal(fluid.activeCount, 3);
+
+  const wPos0 = [fluid.px[0], fluid.py[0], fluid.pz[0]];
+  const mPos0 = [fluid.px[1], fluid.py[1], fluid.pz[1]];
+  const sPos0 = [fluid.px[2], fluid.py[2], fluid.pz[2]];
+
+  // 1. Only Magma enabled -> Water & Steam stay strictly frozen; Magma falls under gravity
+  for (let i = 0; i < 6; i++) {
+    fluid.step(0.02, planet, gParams, 2, null, {
+      runWater: false,
+      runMagma: true,
+      runSteam: false,
+    });
+  }
+  assert.equal(fluid.px[0], wPos0[0]);
+  assert.equal(fluid.py[0], wPos0[1]);
+  assert.equal(fluid.pz[0], wPos0[2]);
+  assert.equal(fluid.vx[0], 0);
+  assert.equal(fluid.py[2], sPos0[1]);
+  assert.equal(fluid.vy[2], 0);
+  assert.ok(fluid.py[1] < mPos0[1] - 0.01, 'Enabled magma should fall under gravity');
+  assert.ok(fluid.vy[1] < -0.1, 'Enabled magma should accelerate downward');
+
+  const mPosFrozen = [fluid.px[1], fluid.py[1], fluid.pz[1]];
+  const mVyFrozen = fluid.vy[1];
+
+  // 2. Only Steam enabled -> Water & Magma stay frozen; Steam rises via thermal buoyancy
+  for (let i = 0; i < 6; i++) {
+    fluid.step(0.02, planet, gParams, 2, null, {
+      runWater: false,
+      runMagma: false,
+      runSteam: true,
+    });
+  }
+  assert.equal(fluid.py[0], wPos0[1]);
+  assert.equal(fluid.py[1], mPosFrozen[1]);
+  assert.equal(fluid.vy[1], mVyFrozen);
+  assert.ok(fluid.py[2] > sPos0[1] + 0.01, 'Enabled steam should rise via buoyancy');
+  assert.ok(fluid.vy[2] > 0.1, 'Enabled steam should accelerate upward');
+
+  const sPosFrozen = [fluid.px[2], fluid.py[2], fluid.pz[2]];
+
+  // 3. All phases disabled -> early out keeps all positions frozen
+  fluid.step(0.02, planet, gParams, 2, null, {
+    runWater: false,
+    runMagma: false,
+    runSteam: false,
+  });
+  assert.equal(fluid.py[0], wPos0[1]);
+  assert.equal(fluid.py[1], mPosFrozen[1]);
+  assert.equal(fluid.py[2], sPosFrozen[1]);
+});
+
+test('EulerianFvmGrid isolates fvmFlux vs metabolismReaction while preserving mass conservation', () => {
+  const hypergraph = createClosedEquilibriumHypergraph();
+  const setupGrid = () => {
+    const g = new EulerianFvmGrid({
+      chunksPerAxis: 1, // 8^3 control volumes
+      worldHalf: 8,
+      baseRadius: 6,
+      hypergraph,
+      boundaryMode: 'closed',
+      ambientTempK: 340,
+    });
+    g.activeMask.fill(1);
+    g.porosity.fill(1.0);
+    g.speciesConc.fill(0);
+    g.temperatureK.fill(340);
+    const cp0 = 1800;
+    for (let i = 0; i < g.totalCells; i++) {
+      g.internalEnergy[i] = cp0 * 340;
+    }
+    const center = g.cellIndex(4, 4, 4);
+    g.speciesConc[center * hypergraph.numSpecies + 0] = 4.0;
+    g.speciesConc[center * hypergraph.numSpecies + 1] = 0.0;
+    g.rebuildActiveCellList();
+    return g;
+  };
+
+  // Case A: runFlux=false, runReaction=true -> local reaction produces B in center, ZERO transport to neighbor (5,4,4)
+  const gReactOnly = setupGrid();
+  const cIdxA = gReactOnly.cellIndex(4, 4, 4);
+  const nIdxA = gReactOnly.cellIndex(5, 4, 4);
+  const telA = gReactOnly.step(0.05, { runFlux: false, runReaction: true });
+  assert.equal(telA.conservation.conserved, true, 'Reaction-only step must conserve mass');
+  assert.equal(gReactOnly.lastStepBreakdownMs.fluxMs, 0);
+  assert.ok(
+    gReactOnly.speciesConc[cIdxA * hypergraph.numSpecies + 1] > 0.05,
+    'Reaction should convert A -> B locally when runReaction=true',
+  );
+  assert.equal(
+    gReactOnly.speciesConc[nIdxA * hypergraph.numSpecies + 0],
+    0,
+    'Neighbor cell must receive zero A when runFlux=false',
+  );
+  assert.equal(gReactOnly.fluxX[cIdxA], 0, 'Face fluxX must remain zero when runFlux=false');
+
+  // Case B: runFlux=true, runReaction=false -> Fickian flux spreads A to neighbor (5,4,4), ZERO conversion to B
+  const gFluxOnly = setupGrid();
+  const cIdxB = gFluxOnly.cellIndex(4, 4, 4);
+  const nIdxB = gFluxOnly.cellIndex(5, 4, 4);
+  const telB = gFluxOnly.step(0.05, { runFlux: true, runReaction: false });
+  assert.equal(telB.conservation.conserved, true, 'Flux-only step must conserve mass');
+  assert.equal(gFluxOnly.lastStepBreakdownMs.reactionMs, 0);
+  assert.ok(
+    gFluxOnly.speciesConc[nIdxB * hypergraph.numSpecies + 0] > 0.001,
+    'Neighbor cell must receive diffused species A when runFlux=true',
+  );
+  assert.equal(
+    gFluxOnly.speciesConc[cIdxB * hypergraph.numSpecies + 1],
+    0,
+    'Center cell must produce zero reaction product B when runReaction=false',
+  );
+  assert.equal(
+    gFluxOnly.speciesConc[nIdxB * hypergraph.numSpecies + 1],
+    0,
+    'Neighbor cell must have zero reaction product B when runReaction=false',
+  );
+});
+
+test('RollingPerfTracker tracks all 10 independent simulation costs and accumulated savings when paused', () => {
+  assert.equal(SIM_SUBSYSTEM_IDS.length, 10);
+  assert.deepEqual(countEnabledSubsystems(DEFAULT_SIM_SUBSYSTEMS), { enabled: 10, total: 10 });
+
+  const tracker = new RollingPerfTracker(30);
+  const allActive = Object.fromEntries(SIM_SUBSYSTEM_IDS.map((id) => [id, true])) as Record<
+    (typeof SIM_SUBSYSTEM_IDS)[number],
+    boolean
+  >;
+
+  for (let f = 0; f < 25; f++) {
+    tracker.recordSubsystemFrame({
+      enabled: DEFAULT_SIM_SUBSYSTEMS,
+      active: allActive,
+      timingsMs: {
+        waterFluid: 2.4,
+        magmaFluid: 1.6,
+        steamFluid: 0.6,
+        fvmFlux: 1.5,
+        metabolismReaction: 1.9,
+        gpuVoxel: 0.8,
+        terrainStreaming: 1.1,
+        playerPhysics: 0.2,
+        debrisEntities: 0.3,
+        atmosphereClouds: 0.25,
+      },
+    });
+  }
+
+  const nextCfg = {
+    ...DEFAULT_SIM_SUBSYSTEMS,
+    waterFluid: false,
+    fvmFlux: false,
+  };
+  assert.deepEqual(countEnabledSubsystems(nextCfg), { enabled: 8, total: 10 });
+
+  const nextActive = {
+    ...allActive,
+    waterFluid: false,
+    fvmFlux: false,
+  };
+  for (let f = 0; f < 40; f++) {
+    tracker.recordSubsystemFrame({
+      enabled: nextCfg,
+      active: nextActive,
+      timingsMs: {
+        magmaFluid: 1.6,
+        steamFluid: 0.6,
+        metabolismReaction: 1.9,
+        gpuVoxel: 0.8,
+        terrainStreaming: 1.1,
+        playerPhysics: 0.2,
+        debrisEntities: 0.3,
+        atmosphereClouds: 0.25,
+      },
+    });
+  }
+
+  const snap = tracker.buildSnapshot({
+    backendInfo: classifyBackendDiagnostic({
+      isWebGPUBackend: true,
+      navigatorGpuAvailable: true,
+      adapterLabel: 'Test GPU',
+    }),
+    drawCalls: 12,
+    renderPasses: 2,
+    triangles: 4000,
+    points: 0,
+    lines: 0,
+    geometriesCount: 8,
+    texturesCount: 2,
+    renderTargetsCount: 1,
+    gpuMemoryBytes: 0,
+    jsHeapUsedMb: null,
+    jsHeapLimitMb: null,
+    pixelRatio: 1,
+    canvasWidth: 1280,
+    canvasHeight: 720,
+  });
+
+  const waterEntry = snap.subsystems.find((s) => s.id === 'waterFluid');
+  const magmaEntry = snap.subsystems.find((s) => s.id === 'magmaFluid');
+  const fluxEntry = snap.subsystems.find((s) => s.id === 'fvmFlux');
+  assert.ok(waterEntry && magmaEntry && fluxEntry);
+  assert.equal(waterEntry.enabled, false);
+  assert.equal(waterEntry.currentMs, 0);
+  assert.ok(waterEntry.avgActiveMs > 2.0, 'Disabled waterFluid must retain baseline avgActiveMs for savings display');
+  assert.equal(fluxEntry.enabled, false);
+  assert.equal(fluxEntry.currentMs, 0);
+  assert.ok(fluxEntry.avgActiveMs > 1.2);
+  assert.equal(magmaEntry.enabled, true);
+  assert.equal(magmaEntry.active, true);
+  assert.ok(magmaEntry.currentMs > 1.2);
+  assert.ok(snap.estimatedSavedMs >= 3.2, `Expected >= 3.2 ms saved, got ${snap.estimatedSavedMs}`);
+});
+
+test('classifyAdapterGpuTier & classifyBackendDiagnostic detect discrete vs integrated vs software GPUs', () => {
+  assert.equal(classifyAdapterGpuTier('NVIDIA GeForce RTX 4080', 'nvidia', false), 'discrete');
+  assert.equal(classifyAdapterGpuTier('AMD Radeon RX 7900 XTX', 'amd', false), 'discrete');
+  assert.equal(classifyAdapterGpuTier('Intel Arc A770 Graphics', 'intel', false), 'discrete');
+  assert.equal(classifyAdapterGpuTier('Apple M3 Max GPU', 'apple', false), 'discrete');
+  assert.equal(classifyAdapterGpuTier('Intel UHD Graphics 770', 'intel', false), 'integrated');
+  assert.equal(classifyAdapterGpuTier('Google SwiftShader', 'google', false), 'software');
+
+  const dgpuDiag = classifyBackendDiagnostic({
+    isWebGPUBackend: true,
+    navigatorGpuAvailable: true,
+    adapterLabel: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4090 Direct3D11 vs_5_0 ps_5_0)',
+    adapterVendor: 'nvidia',
+  });
+  assert.equal(dgpuDiag.gpuTier, 'discrete');
+  assert.equal(dgpuDiag.backend, 'WebGPU');
+
+  const igpuDiag = classifyBackendDiagnostic({
+    isWebGPUBackend: true,
+    navigatorGpuAvailable: true,
+    adapterLabel: 'Intel Iris Xe Graphics',
+    adapterVendor: 'intel',
+  });
+  assert.equal(igpuDiag.gpuTier, 'integrated');
+});
+
+test('discrete_gpu_fast offline quality preset caps SSAA <= 2 and scales SSR/AO to 0.5x', () => {
+  const dgpuDefault = createDefaultDirectorQuality('discrete');
+  assert.equal(dgpuDefault.overrideMode, 'discrete_gpu_fast');
+  assert.equal(dgpuDefault.accumSamples, 1);
+  assert.equal(dgpuDefault.gpuZeroReadbackDirect, true);
+  assert.equal(dgpuDefault.encoderLatencyMode, 'realtime');
+
+  const resolved = resolveDirectorOfflineQuality(buildRenderQualityConfig('high'), {
+    ...dgpuDefault,
+    accumSamples: 8,
+  });
+  assert.equal(resolved.offlineAccumSamples, 2);
+  assert.equal(resolved.rayTracingMode, 'ssr');
+  assert.equal(resolved.aoEnabled, true);
+  assert.equal(resolved.shadowQuality, 'high');
+
+  assert.equal(resolveOfflinePostScaleCap('discrete_gpu_fast', 1920), 0.5);
+  assert.equal(resolveOfflinePostScaleCap('cinematic', 1920), 1.0);
+  assert.equal(resolveOfflinePostScaleCap('cinematic', 5760), 0.5);
+});
+
+test('WebmMuxer encodes V_AV1 CodecID cleanly into EBML header', () => {
+  const muxer = new WebmMuxer({
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    codec: 'V_AV1',
+  });
+  muxer.addVideoChunk(new Uint8Array([0x12, 0x00, 0x0a, 0x07]), 0, true);
+  muxer.addVideoChunk(new Uint8Array([0x32, 0x10]), 16_667, false);
+  const bytes = muxer.finalize();
+  const ascii = Array.from(bytes)
+    .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.'))
+    .join('');
+  assert.ok(ascii.includes('V_AV1'), 'Expected finalized WebM EBML header to contain CodecID V_AV1');
+});
+
+test('buildWebCodecsCandidateConfigs prioritizes hardware AV1 -> VP9 -> VP8 and throttler enforces 2s cadence', () => {
+  const autoCands = buildWebCodecsCandidateConfigs({
+    format: 'webm-auto',
+    targetW: 3840,
+    targetH: 2160,
+    fps: 60,
+    preferHardware: true,
+    latencyMode: 'realtime',
+  });
+  assert.ok(autoCands.length >= 6);
+  assert.equal(autoCands[0].webmCodec, 'V_AV1');
+  assert.equal(autoCands[0].hardwareAcceleration, 'prefer-hardware');
+  assert.equal(autoCands[0].latencyMode, 'realtime');
+
+  const firstVp9Idx = autoCands.findIndex((c) => c.webmCodec === 'V_VP9');
+  const firstVp8Idx = autoCands.findIndex((c) => c.webmCodec === 'V_VP8');
+  assert.ok(firstVp9Idx > 0 && firstVp8Idx > firstVp9Idx);
+
+  // Throttler emits on start, end, pause, and >= 2000ms cadence; skips intermediate fast frames
+  assert.deepEqual(
+    shouldEmitThrottledScopeAndCheckpoint({
+      elapsedSinceLastMs: 120,
+      intervalMs: 2000,
+      frameIdx: 0,
+      startFrame: 0,
+      endFrame: 299,
+    }),
+    { emitScope: true, saveCheckpoint: true },
+  );
+  assert.deepEqual(
+    shouldEmitThrottledScopeAndCheckpoint({
+      elapsedSinceLastMs: 400,
+      intervalMs: 2000,
+      frameIdx: 15,
+      startFrame: 0,
+      endFrame: 299,
+    }),
+    { emitScope: false, saveCheckpoint: false },
+  );
+  assert.deepEqual(
+    shouldEmitThrottledScopeAndCheckpoint({
+      elapsedSinceLastMs: 2050,
+      intervalMs: 2000,
+      frameIdx: 95,
+      startFrame: 0,
+      endFrame: 299,
+    }),
+    { emitScope: true, saveCheckpoint: true },
+  );
+  assert.deepEqual(
+    shouldEmitThrottledScopeAndCheckpoint({
+      elapsedSinceLastMs: 25,
+      intervalMs: 2000,
+      frameIdx: 44,
+      startFrame: 0,
+      endFrame: 299,
+      isForcedPause: true,
+    }),
+    { emitScope: true, saveCheckpoint: true },
+  );
+});
+
+test('GpuMultiphaseFluid compute passes stay within WebGPU 8-storage-buffer baseline and support snapshot/clear/fault fallback', () => {
+  for (const [passName, count] of Object.entries(GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS)) {
+    assert.ok(
+      count <= 8,
+      `Compute pass ${passName} binds ${count} storage buffers, exceeding WebGPU default limit of 8`,
+    );
+  }
+
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: 13, voxelRadius: 18, waterFill: 0.8 });
+  const voxel = new GpuVoxelPipeline(planet);
+  const fluid = new GpuMultiphaseFluidSolver(planet, voxel);
+  try {
+    const counts = fluid.getComputePassStorageBufferCounts();
+    assert.deepEqual(counts, GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS);
+    for (const [passName, count] of Object.entries(counts)) {
+      assert.ok(count <= 8, `Instance pass ${passName} exceeds 8 storage bindings (${count})`);
+    }
+
+    fluid.seedLakesFromPlanet(planet);
+    const seededCount = fluid.getActiveSlotCeiling();
+    assert.ok(seededCount > 0, 'seedLakesFromPlanet should populate water particles');
+
+    const snap = fluid.exportCpuSnapshot();
+    assert.equal(snap.activeCount, seededCount);
+    assert.equal(snap.phases?.[0], FluidPhase.Water);
+
+    // Emit extra magma particle, then import snapshot should zero tail slots cleanly
+    fluid.emitBurst(0, planet.baseRadius + 0.4, 0, 0, 1, 0, FluidPhase.Magma, 12, 0.3, 1.0, 1450);
+    assert.ok(fluid.getActiveSlotCeiling() > seededCount);
+
+    const restoredCount = fluid.importFromCpuSnapshot(snap);
+    assert.equal(restoredCount, seededCount);
+    assert.equal(fluid.getActiveSlotCeiling(), seededCount);
+
+    // Dispatch failure must mark gpuHealthy=false and prevent further dispatches
+    let computeCalls = 0;
+    const throwingRenderer = {
+      compute() {
+        computeCalls++;
+        throw new Error('Simulated WebGPU validation failure');
+      },
+      async getArrayBufferAsync(attr: { array: ArrayBufferView }) {
+        return attr.array.buffer;
+      },
+    } as unknown as Parameters<GpuMultiphaseFluidSolver['dispatchStep']>[0];
+
+    fluid.particleMesh.visible = true;
+    fluid.syncUniforms({
+      planetRadius: planet.baseRadius,
+      surfaceAtm: 1.0,
+      gravityScale: 1.0,
+      pressureScale: 1.0,
+      ambientTempK: 290,
+      fluidGeoCoupling: false,
+      cutawayActive: false,
+    });
+    fluid.dispatchStep(throwingRenderer, 0.016, true);
+    assert.equal(fluid.gpuHealthy, false, 'Failed compute dispatch must set gpuHealthy = false');
+    assert.equal(fluid.getTelemetry(true).active, false, 'Telemetry should report inactive once faulted');
+
+    // Subsequent dispatches & preSettle must safely no-op without invoking compute again
+    fluid.dispatchStep(throwingRenderer, 0.016, true);
+    fluid.preSettle(throwingRenderer, 4);
+    assert.equal(computeCalls, 1);
+    assert.equal(fluid.particleMesh.visible, false);
+  } finally {
+    fluid.dispose();
+    voxel.dispose();
+  }
+});
+
+test('Liquid water simulation regression: GPU clear->emit zeroes workgroup tail slots, paused drain flushes, and CPU small streams remain visible within full planet worldHalf', () => {
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: 13, voxelRadius: 18, waterFill: 1.0 });
+  const voxel = new GpuVoxelPipeline(planet);
+  const gpuFluid = new GpuMultiphaseFluidSolver(planet, voxel);
+  const cpuFluid = new FluidSim();
+  try {
+    // 1. Depression-only lake seeding avoids seeding lakes atop high mountain peaks
+    gpuFluid.seedLakesFromPlanet(planet);
+    const seededGpu = gpuFluid.getActiveSlotCeiling();
+    assert.ok(seededGpu >= 1200, `Expected rich crater lake particles, got ${seededGpu}`);
+    const gpuPos = gpuFluid.posPhaseAttr.array as Float32Array;
+    for (let i = 0; i < seededGpu; i++) {
+      const r = Math.hypot(gpuPos[i * 4], gpuPos[i * 4 + 1], gpuPos[i * 4 + 2]);
+      assert.ok(
+        r <= planet.baseRadius + 0.55,
+        `Seeded GPU lake particle #${i} should lie inside crater/lowland basin, got r=${r.toFixed(2)}`,
+      );
+    }
+
+    // 2. clear() followed by small emitBurst() must queue zeroing across old workgroup tail slots
+    gpuFluid.clear();
+    assert.equal(gpuFluid.getActiveSlotCeiling(), 0);
+    assert.equal(gpuFluid.liveWaterCount, 0);
+
+    const emitted = gpuFluid.emitBurst(0, planet.baseRadius + 0.3, 0, 0, 1, 0, FluidPhase.Water, 16, 0.4, 1.5, 289);
+    assert.equal(emitted, 16);
+    assert.equal(gpuFluid.liveWaterCount, 16);
+    assert.equal(gpuFluid.particleMesh.count, 16);
+    const ranges = gpuFluid.posPhaseAttr.updateRanges;
+    const totalUploadVerts = ranges.reduce((acc, seg) => acc + seg.count, 0);
+    assert.ok(
+      totalUploadVerts >= seededGpu * 4,
+      `Expected updateRanges after clear()->emitBurst() to zero prior ${seededGpu} slots (${seededGpu * 4} floats), got ${totalUploadVerts}`,
+    );
+
+    // 3. Paused drain mutation flushes via flushPendingToolMutations even without stepping physics
+    let computeDispatches = 0;
+    const mockRenderer = {
+      compute() {
+        computeDispatches++;
+      },
+      async getArrayBufferAsync(attr: { array: ArrayBufferView }) {
+        return attr.array.buffer;
+      },
+    } as unknown as Parameters<GpuMultiphaseFluidSolver['dispatchStep']>[0];
+    gpuFluid.drainWithinRadius(0, planet.baseRadius + 0.3, 0, 2.0);
+    gpuFluid.flushPendingToolMutations(mockRenderer);
+    assert.equal(computeDispatches, 1, 'Paused drain must dispatch one-shot GPU drain pass');
+
+    // 4. CPU FluidSim small poured stream near outer highland (>18m or sparse puddle) produces visible water triangles
+    cpuFluid.clear();
+    const [sx, sy, sz] = planet.spawnPosition;
+    const sLen = Math.hypot(sx, sy, sz) || 1;
+    const surfR = planet.findSurfaceRadiusAlongRay(sx / sLen, sy / sLen, sz / sLen);
+    const nx = sx / sLen;
+    const ny = sy / sLen;
+    const nz = sz / sLen;
+    cpuFluid.emitStream(nx * surfR, ny * surfR, nz * surfR, nx, ny, nz, 8, 0.35, 1.0);
+    const smallStreamMesh = cpuFluid.extractWaterSurface(planet, false);
+    assert.ok(
+      smallStreamMesh.vertexCount > 0,
+      `Small poured water stream (8 particles) must generate visible Marching Cubes surface triangles, got ${smallStreamMesh.vertexCount}`,
+    );
+  } finally {
+    gpuFluid.dispose();
+    voxel.dispose();
+  }
+});
 

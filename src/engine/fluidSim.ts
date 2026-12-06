@@ -64,6 +64,12 @@ export interface ActiveFluidTractorField {
   stretchStrength?: number;
 }
 
+export interface FluidPhaseRunMask {
+  runWater?: boolean;
+  runMagma?: boolean;
+  runSteam?: boolean;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -518,13 +524,22 @@ export class FluidSim {
     };
 
     const radScale = planet.baseRadius / 13.0;
+    const qualifying = basins.filter(([bx, by, bz]) => {
+      const bLen = Math.hypot(bx, by, bz) || 1;
+      const rCenter = planet.findSurfaceRadiusAlongRay(bx / bLen, by / bLen, bz / bLen);
+      return rCenter <= planet.baseRadius + 0.15 * radScale;
+    });
+    const activeBasins = qualifying.length > 0 ? qualifying : basins.slice(0, 3);
+    const totalTarget = Math.min(MAX_FLUID_PARTICLES - 200, Math.round(690 * fill));
+    const perBasin = Math.max(90, Math.round(totalTarget / Math.max(1, activeBasins.length)));
 
-    for (let b = 0; b < basins.length; b++) {
-      const [bx, by, bz] = basins[b];
+    for (let b = 0; b < activeBasins.length; b++) {
+      const [bx, by, bz] = activeBasins[b];
       const bLen = Math.hypot(bx, by, bz) || 1;
       const nx = bx / bLen;
       const ny = by / bLen;
       const nz = bz / bLen;
+      const centerSurfR = planet.findSurfaceRadiusAlongRay(nx, ny, nz);
 
       // Tangent vectors around basin normal
       const ax = Math.abs(ny) < 0.9 ? 0 : 1;
@@ -538,8 +553,11 @@ export class FluidSim {
       const uy = nz * tx - nx * tz;
       const uz = nx * ty - ny * tx;
 
-      const count = Math.round((targets[b] ?? 150) * fill);
-      for (let k = 0; k < count; k++) {
+      let placed = 0;
+      let attempts = 0;
+      const maxAttempts = perBasin * 3;
+      while (placed < perBasin && attempts < maxAttempts) {
+        attempts++;
         const ang = rand() * Math.PI * 2;
         const rad = Math.sqrt(rand()) * 2.1 * radScale;
         const dx = nx + (tx * Math.cos(ang) + ux * Math.sin(ang)) * (rad / planet.baseRadius);
@@ -551,7 +569,10 @@ export class FluidSim {
           dy / dLen,
           dz / dLen,
         );
-        const spawnR = rSurf + (0.12 + rand() * 0.18) * radScale;
+        if (rSurf > centerSurfR + 0.85 * radScale && attempts < perBasin * 2) {
+          continue;
+        }
+        const spawnR = rSurf + (0.12 + rand() * 0.22) * radScale;
         this.spawnParticle(
           (dx / dLen) * spawnR,
           (dy / dLen) * spawnR,
@@ -560,6 +581,7 @@ export class FluidSim {
           0,
           0,
         );
+        placed++;
       }
     }
 
@@ -609,13 +631,22 @@ export class FluidSim {
     };
 
     const radScale = planet.baseRadius / 13.0;
+    const qualifying = basins.filter(([bx, by, bz]) => {
+      const bLen = Math.hypot(bx, by, bz) || 1;
+      const rCenter = planet.findSurfaceRadiusAlongRay(bx / bLen, by / bLen, bz / bLen);
+      return rCenter <= planet.baseRadius + 0.15 * radScale;
+    });
+    const activeBasins = qualifying.length > 0 ? qualifying : basins.slice(0, 3);
+    const totalTarget = Math.min(MAX_FLUID_PARTICLES - 200, Math.round(690 * fill));
+    const perBasin = Math.max(90, Math.round(totalTarget / Math.max(1, activeBasins.length)));
 
-    for (let b = 0; b < basins.length; b++) {
-      const [bx, by, bz] = basins[b];
+    for (let b = 0; b < activeBasins.length; b++) {
+      const [bx, by, bz] = activeBasins[b];
       const bLen = Math.hypot(bx, by, bz) || 1;
       const nx = bx / bLen;
       const ny = by / bLen;
       const nz = bz / bLen;
+      const centerSurfR = planet.findSurfaceRadiusAlongRay(nx, ny, nz);
 
       const ax = Math.abs(ny) < 0.9 ? 0 : 1;
       const ay = Math.abs(ny) < 0.9 ? 1 : 0;
@@ -628,8 +659,11 @@ export class FluidSim {
       const uy = nz * tx - nx * tz;
       const uz = nx * ty - ny * tx;
 
-      const count = Math.round((targets[b] ?? 150) * fill);
-      for (let k = 0; k < count; k++) {
+      let placed = 0;
+      let attempts = 0;
+      const maxAttempts = perBasin * 3;
+      while (placed < perBasin && attempts < maxAttempts) {
+        attempts++;
         const ang = rand() * Math.PI * 2;
         const rad = Math.sqrt(rand()) * 2.1 * radScale;
         const dx = nx + (tx * Math.cos(ang) + ux * Math.sin(ang)) * (rad / planet.baseRadius);
@@ -641,7 +675,10 @@ export class FluidSim {
           dy / dLen,
           dz / dLen,
         );
-        const spawnR = rSurf + (0.12 + rand() * 0.18) * radScale;
+        if (rSurf > centerSurfR + 0.85 * radScale && attempts < perBasin * 2) {
+          continue;
+        }
+        const spawnR = rSurf + (0.12 + rand() * 0.22) * radScale;
         this.spawnParticle(
           (dx / dLen) * spawnR,
           (dy / dLen) * spawnR,
@@ -650,6 +687,7 @@ export class FluidSim {
           0,
           0,
         );
+        placed++;
       }
     }
 
@@ -924,6 +962,7 @@ export class FluidSim {
     gravityParams: PlanetaryGravityParams,
     substeps = 2,
     tractorField?: ActiveFluidTractorField | null,
+    phaseMask?: FluidPhaseRunMask,
   ): void {
     const n = this.activeCount;
     if (n === 0) {
@@ -934,6 +973,15 @@ export class FluidSim {
       this.tractorPeakSpeedMs = 0;
       return;
     }
+
+    const runWater = phaseMask?.runWater ?? true;
+    const runMagma = phaseMask?.runMagma ?? true;
+    const runSteam = phaseMask?.runSteam ?? true;
+    if (!runWater && !runMagma && !runSteam) {
+      return;
+    }
+    const isPhaseActive = (ph: number): boolean =>
+      ph === FluidPhase.Water ? runWater : ph === FluidPhase.Magma ? runMagma : runSteam;
 
     const clampedDt = Math.min(dt, 0.04);
     const hStep = clampedDt / substeps;
@@ -1036,6 +1084,7 @@ export class FluidSim {
 
       // 3. Compute pressure gradient, viscosity, thermal conduction & Newtonian radial gravity
       for (let i = 0; i < n; i++) {
+        if (!isPhaseActive(this.phase[i])) continue;
         const xi = this.px[i];
         const yi = this.py[i];
         const zi = this.pz[i];
@@ -1169,6 +1218,7 @@ export class FluidSim {
       const particleMargin = 0.24 * scale;
       for (let i = 0; i < n; i++) {
         const ph = this.phase[i];
+        if (!isPhaseActive(ph)) continue;
         let nvx = this.vx[i] + this.fx[i] * hStep;
         let nvy = this.vy[i] + this.fy[i] * hStep;
         let nvz = this.vz[i] + this.fz[i] * hStep;
@@ -1263,40 +1313,43 @@ export class FluidSim {
     let maxT = 289.0;
 
     for (let i = 0; i < n; i++) {
-      this.ageSec[i] += clampedDt;
       let ph = this.phase[i] as FluidPhase;
       let tK = this.temperatureK[i] || 289;
       const pAtm = Math.max(0.2, this.pressureAtm[i] || 1.0);
-      const tBoil = computeBoilingPointK(pAtm);
 
-      // Ambient thermal relaxation
-      const coolKPerSec = ph === FluidPhase.Magma ? 65.0 : ph === FluidPhase.Steam ? 14.0 : 4.5;
-      tK = clamp(tK + (290 - tK) * clamp((coolKPerSec * clampedDt) / 900, 0, 0.25), 180, 2600);
+      if (isPhaseActive(ph)) {
+        this.ageSec[i] += clampedDt;
+        const tBoil = computeBoilingPointK(pAtm);
 
-      if (ph === FluidPhase.Water && tK >= tBoil) {
-        ph = FluidPhase.Steam;
-        const pr = Math.hypot(this.px[i], this.py[i], this.pz[i]) || 1;
-        this.vx[i] += (this.px[i] / pr) * 2.8 * sqrtScale;
-        this.vy[i] += (this.py[i] / pr) * 2.8 * sqrtScale;
-        this.vz[i] += (this.pz[i] / pr) * 2.8 * sqrtScale;
-      } else if (ph === FluidPhase.Steam && (tK < tBoil - 10 || this.ageSec[i] > 10.5)) {
-        ph = FluidPhase.Water;
-        this.ageSec[i] = 0;
-      }
+        // Ambient thermal relaxation
+        const coolKPerSec = ph === FluidPhase.Magma ? 65.0 : ph === FluidPhase.Steam ? 14.0 : 4.5;
+        tK = clamp(tK + (290 - tK) * clamp((coolKPerSec * clampedDt) / 900, 0, 0.25), 180, 2600);
 
-      if (
-        ph === FluidPhase.Magma &&
-        tK < 910 &&
-        this.ageSec[i] > 1.2 &&
-        this.solidifiedSites.length < 24
-      ) {
-        this.solidifiedSites.push({
-          x: this.px[i],
-          y: this.py[i],
-          z: this.pz[i],
-          tempK: tK,
-        });
-        continue; // solidified into basalt crust
+        if (ph === FluidPhase.Water && runSteam && tK >= tBoil) {
+          ph = FluidPhase.Steam;
+          const pr = Math.hypot(this.px[i], this.py[i], this.pz[i]) || 1;
+          this.vx[i] += (this.px[i] / pr) * 2.8 * sqrtScale;
+          this.vy[i] += (this.py[i] / pr) * 2.8 * sqrtScale;
+          this.vz[i] += (this.pz[i] / pr) * 2.8 * sqrtScale;
+        } else if (ph === FluidPhase.Steam && runWater && (tK < tBoil - 10 || this.ageSec[i] > 10.5)) {
+          ph = FluidPhase.Water;
+          this.ageSec[i] = 0;
+        }
+
+        if (
+          ph === FluidPhase.Magma &&
+          tK < 910 &&
+          this.ageSec[i] > 1.2 &&
+          this.solidifiedSites.length < 24
+        ) {
+          this.solidifiedSites.push({
+            x: this.px[i],
+            y: this.py[i],
+            z: this.pz[i],
+            tempK: tK,
+          });
+          continue; // solidified into basalt crust
+        }
       }
 
       this.phase[i] = ph;
@@ -1456,13 +1509,13 @@ export class FluidSim {
     }
 
     const scale = Math.max(planet.baseRadius / 13.0, 0.005);
-    const waterHalf = BASE_WATER_HALF * scale;
+    const waterHalf = Math.max(BASE_WATER_HALF * scale, planet.worldHalf);
     const waterVoxel = (waterHalf * 2) / WATER_CELLS;
     this.currentWaterHalf = waterHalf;
     this.currentWaterVoxel = waterVoxel;
 
-    this.waterField.fill(-0.34);
-    const splatR = 1.02 * scale;
+    this.waterField.fill(-0.24);
+    const splatR = 1.05 * scale;
     const splatR2 = splatR * splatR;
     const invVoxel = 1 / waterVoxel;
     const sY = WATER_N;
@@ -1495,9 +1548,9 @@ export class FluidSim {
             if (d2 < splatR2) {
               const t = 1 - d2 / splatR2;
               const idx = ix + iy * sY + iz * sZ;
-              // Saturate field softly at +0.34 so lakes stay smooth without ballooning
-              const nextVal = this.waterField[idx] + t * t * 0.32;
-              this.waterField[idx] = nextVal < 0.34 ? nextVal : 0.34;
+              // Allow even small poured streams to rise above the 0 isosurface while clamping deep lakes at +0.38
+              const nextVal = this.waterField[idx] + t * t * 0.42;
+              this.waterField[idx] = nextVal < 0.38 ? nextVal : 0.38;
             }
           }
         }
@@ -1513,7 +1566,7 @@ export class FluidSim {
         const wy = -waterHalf + iy * waterVoxel;
         for (let ix = 0; ix < WATER_N; ix++) {
           const idx = ix + iy * sY + iz * sZ;
-          if (this.waterField[idx] > -0.22) {
+          if (this.waterField[idx] > -0.18) {
             const wx = -waterHalf + ix * waterVoxel;
             const td = planet.sampleDensity(wx, wy, wz, true);
             if (td > clipThresh) {

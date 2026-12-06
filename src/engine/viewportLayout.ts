@@ -18,6 +18,11 @@ export type ResponsiveLayoutReason =
 
 export interface WorkspaceLayoutPlan {
   isMobileMode: boolean;
+  isLandscape: boolean;
+  /** True when in Mobile Mode and landscape (vw > vh): right pane holds full-height 3D stage, left pane unifies all controls */
+  isMobileLandscape: boolean;
+  /** Width of the unified left control pane in mobile landscape mode (0 otherwise) */
+  mobileLeftPaneWidthPx: number;
   mobileReason: ResponsiveLayoutReason;
   /** Float right inspector over right edge in desktop mode when docking it would shrink the 1:1 square stage */
   overlayInspector: boolean;
@@ -37,11 +42,11 @@ const LEFT_EXPANDED_W = 206;
 const LEFT_RAIL_W = 54;
 const RIGHT_RAIL_W = 44;
 const RIGHT_PANEL_W = 396;
-const MOBILE_CHROME_H = 80; // 36px compact top bar + 44px compact bottom dock
+const MOBILE_CHROME_H = 80; // 36px compact top bar + 44px compact bottom dock (portrait mobile only)
 
 /**
  * Computes exact 1:1 square pixel side length fitting inside an available stage box.
- * Always prioritizes a true square (width === height) centered in the stage container.
+ * Always prioritizes a true square (width === height) centered or docked in the stage container.
  */
 export function computeSquareStageSize(
   availWidth: number,
@@ -57,9 +62,45 @@ export function computeSquareStageSize(
 }
 
 /**
+ * In mobile landscape (`vw > vh`), places all controls in a unified left pane and keeps
+ * the 3D viewport on the far right spanning full height (`vh`), eliminating top/bottom bars.
+ */
+function computeMobileStageMetrics(vw: number, vh: number): {
+  isLandscape: boolean;
+  isMobileLandscape: boolean;
+  mobileLeftPaneWidthPx: number;
+  estimatedSquareStagePx: number;
+} {
+  const isLandscape = vw > vh;
+  if (!isLandscape) {
+    return {
+      isLandscape: false,
+      isMobileLandscape: false,
+      mobileLeftPaneWidthPx: 0,
+      estimatedSquareStagePx: computeSquareStageSize(vw, Math.max(120, vh - MOBILE_CHROME_H)),
+    };
+  }
+
+  const spareLeftW = vw - vh;
+  const mobileLeftPaneWidthPx =
+    spareLeftW >= 240
+      ? Math.min(560, Math.round(vw * 0.56), spareLeftW)
+      : Math.max(220, Math.min(440, Math.round(vw * 0.42)));
+
+  const rightStageW = Math.max(120, vw - mobileLeftPaneWidthPx);
+  return {
+    isLandscape: true,
+    isMobileLandscape: true,
+    mobileLeftPaneWidthPx,
+    estimatedSquareStagePx: computeSquareStageSize(rightStageW, vh),
+  };
+}
+
+/**
  * Pure responsive layout solver:
  * - Prioritizes keeping a large, unobstructed 1:1 square planet viewport over keeping desktop panels expanded.
  * - Automatically transitions into Mobile Mode (with full-feature secondary menus/sheets) when space is tight.
+ * - In Mobile Landscape (`vw > vh`), unifies all controls on the left and keeps the 3D viewport full-height on the far right.
  * - On medium desktop widths, prefers compacting left palette or floating inspector panels before crushing the square viewport.
  */
 export function computeResponsiveWorkspaceLayout(
@@ -71,6 +112,9 @@ export function computeResponsiveWorkspaceLayout(
   if (vw === 0 || vh === 0) {
     return {
       isMobileMode: false,
+      isLandscape: false,
+      isMobileLandscape: false,
+      mobileLeftPaneWidthPx: 0,
       mobileReason: 'desktop-ok',
       overlayInspector: false,
       collapseLeftDockToCompact: false,
@@ -79,39 +123,43 @@ export function computeResponsiveWorkspaceLayout(
     };
   }
 
+  const isLandscape = vw > vh;
   const minHealthySquarePx = Math.min(440, Math.round(Math.min(vw, vh) * 0.54));
 
   // Hard thresholds for phones, tablets, split panes, and short landscape windows
   if (vw < 960) {
+    const mobile = computeMobileStageMetrics(vw, vh);
     return {
       isMobileMode: true,
+      ...mobile,
       mobileReason: 'narrow-width',
       overlayInspector: true,
       collapseLeftDockToCompact: true,
-      estimatedSquareStagePx: computeSquareStageSize(vw, Math.max(120, vh - MOBILE_CHROME_H)),
       minHealthySquarePx,
     };
   }
 
   if (vh < 580) {
+    const mobile = computeMobileStageMetrics(vw, vh);
     return {
       isMobileMode: true,
+      ...mobile,
       mobileReason: 'short-height',
       overlayInspector: true,
       collapseLeftDockToCompact: true,
-      estimatedSquareStagePx: computeSquareStageSize(vw, Math.max(120, vh - MOBILE_CHROME_H)),
       minHealthySquarePx,
     };
   }
 
   // Evaluate Spore HUD space: Spore corner pods need generous horizontal + vertical span (~1100x680)
   if (input.uiLayoutMode === 'spore' && (vw < 1100 || vh < 680)) {
+    const mobile = computeMobileStageMetrics(vw, vh);
     return {
       isMobileMode: true,
+      ...mobile,
       mobileReason: vw < 1100 ? 'narrow-width' : 'short-height',
       overlayInspector: true,
       collapseLeftDockToCompact: true,
-      estimatedSquareStagePx: computeSquareStageSize(vw, Math.max(120, vh - MOBILE_CHROME_H)),
       minHealthySquarePx,
     };
   }
@@ -128,19 +176,19 @@ export function computeResponsiveWorkspaceLayout(
   // Best-case desktop stage with compact rail + overlaid inspector
   const maxDesktopStageW = Math.max(120, vw - leftCompactW - rightClosedW);
   const maxDesktopSquare = computeSquareStageSize(maxDesktopStageW, stageH);
-  const mobileSquare = computeSquareStageSize(vw, Math.max(120, vh - MOBILE_CHROME_H));
+  const mobile = computeMobileStageMetrics(vw, vh);
 
   // If even compact desktop chrome leaves the square viewport notably smaller than mobile mode or cramped:
   if (
     maxDesktopSquare < minHealthySquarePx &&
-    mobileSquare > maxDesktopSquare + 28
+    mobile.estimatedSquareStagePx > maxDesktopSquare + 28
   ) {
     return {
       isMobileMode: true,
+      ...mobile,
       mobileReason: 'cramped-stage',
       overlayInspector: true,
       collapseLeftDockToCompact: true,
-      estimatedSquareStagePx: mobileSquare,
       minHealthySquarePx,
     };
   }
@@ -173,6 +221,9 @@ export function computeResponsiveWorkspaceLayout(
 
   return {
     isMobileMode: false,
+    isLandscape,
+    isMobileLandscape: false,
+    mobileLeftPaneWidthPx: 0,
     mobileReason: 'desktop-ok',
     overlayInspector,
     collapseLeftDockToCompact,

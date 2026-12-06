@@ -8,7 +8,11 @@ export type RenderQualityPreset =
 export type RayTracingMode = 'off' | 'ssr' | 'ssgi_ssr';
 export type ShadowQualityLevel = 'standard' | 'high' | 'ultra';
 export type OfflineAccumSamples = 1 | 2 | 4 | 8;
-export type OfflineQualityOverride = 'inherit' | 'cinematic' | 'offline_raytraced';
+export type OfflineQualityOverride =
+  | 'inherit'
+  | 'discrete_gpu_fast'
+  | 'cinematic'
+  | 'offline_raytraced';
 
 export interface RenderQualityConfig {
   preset: RenderQualityPreset;
@@ -247,9 +251,25 @@ export interface DirectorQualitySettings {
   volumetrics: boolean;
   shadowQuality: ShadowQualityLevel;
   pbrEnhanced: boolean;
+  /** Zero-readback direct GPU Canvas -> VideoFrame -> Hardware VideoEncoder fast-path */
+  gpuZeroReadbackDirect?: boolean;
+  /** WebCodecs VideoEncoder latency preference ('realtime' avoids lookahead stalls on discrete GPUs) */
+  encoderLatencyMode?: 'realtime' | 'quality';
 }
 
-export function createDefaultDirectorQuality(): DirectorQualitySettings {
+export function createDefaultDirectorQuality(gpuTier?: 'discrete' | 'integrated' | 'software' | 'unknown'): DirectorQualitySettings {
+  if (gpuTier === 'discrete') {
+    return {
+      overrideMode: 'discrete_gpu_fast',
+      accumSamples: 1,
+      rayTracing: true,
+      volumetrics: true,
+      shadowQuality: 'high',
+      pbrEnhanced: true,
+      gpuZeroReadbackDirect: true,
+      encoderLatencyMode: 'realtime',
+    };
+  }
   return {
     overrideMode: 'cinematic',
     accumSamples: 2,
@@ -258,6 +278,19 @@ export function createDefaultDirectorQuality(): DirectorQualitySettings {
     shadowQuality: 'ultra',
     pbrEnhanced: true,
   };
+}
+
+/**
+ * Resolves post-processing raytrace/AO resolution scale for offline passes.
+ * Discrete GPU Fast mode runs SSR/AO at 0.5x screen scale for multi-fold throughput gain.
+ */
+export function resolveOfflinePostScaleCap(
+  overrideMode: OfflineQualityOverride | undefined,
+  renderW: number,
+): number {
+  if (renderW > 3840) return 0.5;
+  if (overrideMode === 'discrete_gpu_fast') return 0.5;
+  return 1.0;
 }
 
 /**
@@ -273,6 +306,28 @@ export function resolveDirectorOfflineQuality(
       ...liveQuality,
       offlineAccumSamples:
         overrideSettings?.accumSamples ?? liveQuality.offlineAccumSamples ?? 1,
+    };
+  }
+
+  if (overrideSettings.overrideMode === 'discrete_gpu_fast') {
+    const base = buildRenderQualityConfig('high', false);
+    const rtEnabled = overrideSettings.rayTracing ?? true;
+    const volEnabled = overrideSettings.volumetrics ?? true;
+    const shadowQual = overrideSettings.shadowQuality ?? 'high';
+    return {
+      ...base,
+      pbrEnhanced: overrideSettings.pbrEnhanced ?? true,
+      pbrReliefDepth: Math.max(base.pbrReliefDepth, liveQuality.pbrReliefDepth ?? base.pbrReliefDepth),
+      rayTracingMode: rtEnabled ? 'ssr' : 'off',
+      raySteps: 0.6,
+      aoEnabled: rtEnabled,
+      volumetricFog: volEnabled,
+      volumetricSteps: 14,
+      atmoScattering: volEnabled,
+      shadowQuality: shadowQual,
+      contactShadows: shadowQual === 'ultra',
+      bloomEnabled: true,
+      offlineAccumSamples: Math.min(2, overrideSettings.accumSamples ?? 1) as OfflineAccumSamples,
     };
   }
 

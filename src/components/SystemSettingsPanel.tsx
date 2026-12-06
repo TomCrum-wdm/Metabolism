@@ -4,14 +4,17 @@ import {
   BookOpen,
   Compass,
   Cpu,
+  Crosshair,
   Eye,
   EyeOff,
   LayoutPanelLeft,
+  Lock,
   Monitor,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Unlock,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -78,6 +81,8 @@ interface SystemSettingsPanelProps {
   onToggleBottomDock: () => void;
   onChangeDensity: (density: 'compact' | 'standard') => void;
   onResetAllDefaults: () => void;
+  onLevelHorizon?: () => void;
+  onTogglePointerLock?: () => void;
   onClose: () => void;
 }
 
@@ -122,6 +127,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   onToggleBottomDock,
   onChangeDensity,
   onResetAllDefaults,
+  onLevelHorizon,
+  onTogglePointerLock,
   onClose,
 }) => {
   const [sliderPrefs, setSliderPrefs] = React.useState(getGlobalSliderPrefs);
@@ -401,6 +408,122 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
               />
             </label>
           </div>
+
+          <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="text-slate-400">智能视角与极点环绕控制</span>
+              <span className="font-mono-tabular text-sky-300">
+                {telemetry.orbitCameraUnlocked ? '360° 极点已解锁' : '常规极点限制'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="sys-orbit-unlock-btn"
+                aria-pressed={Boolean(config.orbitCameraUnlocked)}
+                title="解锁环绕相机南北极点俯仰限制，可 360° 连续环绕 [O]"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onUpdateConfig({ orbitCameraUnlocked: !config.orbitCameraUnlocked });
+                }}
+                className={`h-6 px-1.5 rounded-xs border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                  config.orbitCameraUnlocked
+                    ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100 font-semibold'
+                    : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                {config.orbitCameraUnlocked ? (
+                  <Unlock className="w-3 h-3 text-cyan-300 shrink-0" />
+                ) : (
+                  <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                )}
+                <span>{config.orbitCameraUnlocked ? '极点已解锁' : '环绕解锁 [O]'}</span>
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="sys-smart-cam-btn"
+                aria-pressed={config.smartCameraEnabled ?? true}
+                title="智能相机防遮挡弹簧臂与温和转弯辅助"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onUpdateConfig({ smartCameraEnabled: !(config.smartCameraEnabled ?? true) });
+                }}
+                className={`h-6 px-1.5 rounded-xs border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                  (config.smartCameraEnabled ?? true)
+                    ? 'border-sky-400 bg-sky-950/75 text-sky-100 font-semibold'
+                    : 'border-slate-800 bg-[#080c15] text-slate-400 hover:border-slate-600'
+                }`}
+              >
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span>智能相机</span>
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="sys-gyro-hud-btn"
+                aria-pressed={config.showGyroscopeHud ?? true}
+                title="在视口角落显示三维陀螺仪人工地平线 [F7]"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onUpdateConfig({ showGyroscopeHud: !(config.showGyroscopeHud ?? true) });
+                }}
+                className={`h-6 px-1.5 rounded-xs border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                  (config.showGyroscopeHud ?? true)
+                    ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100 font-semibold'
+                    : 'border-slate-800 bg-[#080c15] text-slate-400 hover:border-slate-600'
+                }`}
+              >
+                <Compass className="w-3 h-3 shrink-0" />
+                <span>陀螺仪 [F7]</span>
+              </button>
+            </div>
+
+            {(onLevelHorizon || onTogglePointerLock) && (
+              <div className="grid grid-cols-2 gap-1">
+                {onLevelHorizon && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="sys-level-horizon-btn"
+                    title="一键平视归正地平线 [\]"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onLevelHorizon();
+                    }}
+                    className="h-6 px-2 rounded-xs border border-slate-700 bg-[#080c15] hover:border-emerald-400 text-[9.5px] text-emerald-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3 h-3 shrink-0" />
+                    <span>平视归正 [\]</span>
+                  </button>
+                )}
+                {onTogglePointerLock && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="sys-pointer-lock-btn"
+                    aria-pressed={telemetry.pointerLocked}
+                    title="锁定鼠标指针实现 FPS 无边界转视角 (Esc 退出)"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onTogglePointerLock();
+                    }}
+                    className={`h-6 px-2 rounded-xs border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                      telemetry.pointerLocked
+                        ? 'border-amber-400 bg-amber-950/75 text-amber-100 font-semibold'
+                        : 'border-slate-700 bg-[#080c15] text-slate-200 hover:border-amber-400'
+                    }`}
+                  >
+                    <Crosshair className="w-3 h-3 shrink-0" />
+                    <span>{telemetry.pointerLocked ? '已锁准星 (Esc解锁)' : '锁准星视角'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Section 2: Graphics, Ray Tracing & Voxel Surface */}
@@ -651,37 +774,43 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10.5px]">
-            <label className="flex items-center justify-between gap-1.5 cursor-pointer">
-              <span className="text-slate-300 truncate">全 GPU 体素剔除/温压管线</span>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[10px]">
+            <label className="flex items-center justify-between gap-1.5 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1.5 cursor-pointer">
+              <span className="text-slate-300 truncate" title="全 GPU 体素剔除/温压管线">
+                GPU 体素剔除/温压
+              </span>
               <input
                 type="checkbox"
                 data-testid="sys-gpu-voxel-toggle"
                 checked={config.gpuVoxelPipelineEnabled ?? true}
                 onChange={(e) => onUpdateConfig({ gpuVoxelPipelineEnabled: e.target.checked })}
-                className="accent-orange-400 cursor-pointer"
+                className="accent-orange-400 cursor-pointer shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">启用 GPU 多相 PIC 流体 (水 / 熔岩 / 蒸汽)</span>
+            <label className="flex items-center justify-between gap-1.5 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1.5 cursor-pointer">
+              <span className="text-slate-300 truncate" title="启用 GPU 多相 PIC 流体 (水 / 熔岩 / 蒸汽)">
+                GPU 多相 PIC 流体
+              </span>
               <input
                 type="checkbox"
                 data-testid="sys-gpu-fluid-toggle"
                 checked={config.gpuMultiphaseFluidEnabled ?? true}
                 onChange={(e) => onUpdateConfig({ gpuMultiphaseFluidEnabled: e.target.checked })}
-                className="accent-cyan-400 cursor-pointer"
+                className="accent-cyan-400 cursor-pointer shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">流体-岩石耦合 (高压侵蚀 / 岩浆冷却固结玄武岩)</span>
+            <label className="flex items-center justify-between gap-1.5 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1.5 cursor-pointer col-span-2 sm:col-span-1">
+              <span className="text-slate-300 truncate" title="流体-岩石耦合 (高压侵蚀 / 岩浆冷却固结玄武岩)">
+                流体-岩石耦合
+              </span>
               <input
                 type="checkbox"
                 data-testid="sys-fluid-coupling-toggle"
                 checked={config.fluidGeoCouplingEnabled ?? true}
                 onChange={(e) => onUpdateConfig({ fluidGeoCouplingEnabled: e.target.checked })}
-                className="accent-amber-400 cursor-pointer"
+                className="accent-amber-400 cursor-pointer shrink-0"
               />
             </label>
           </div>
@@ -771,160 +900,162 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             </select>
           </label>
 
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <span className="flex items-center gap-1 text-slate-300">
-              <LayoutPanelLeft className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span>界面布局形态 [F4]</span>
-            </span>
-            <div className="grid grid-cols-2 gap-1 w-40">
-              {([
-                { id: 'workstation', label: '工程工作台' },
-                { id: 'spore', label: 'Spore 探索HUD' },
-              ] as const).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  tabIndex={-1}
-                  data-testid={`sys-ui-layout-${item.id}`}
-                  onClick={() => onChangeUiLayoutMode(item.id)}
-                  className={`h-6 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
-                    uiLayoutMode === item.id
-                      ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200 font-semibold'
-                      : 'border-slate-800 bg-[#080c15] text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-0.5">
+            <div className="rounded-xs border border-slate-800/80 bg-[#070b14] p-1.5 space-y-1">
+              <span className="flex items-center gap-1 text-[9.5px] text-slate-400">
+                <LayoutPanelLeft className="w-3 h-3 text-cyan-400 shrink-0" />
+                <span className="truncate">界面布局 [F4]</span>
+              </span>
+              <div className="grid grid-cols-2 gap-1">
+                {([
+                  { id: 'workstation', label: '工作台' },
+                  { id: 'spore', label: 'Spore' },
+                ] as const).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    tabIndex={-1}
+                    data-testid={`sys-ui-layout-${item.id}`}
+                    onClick={() => onChangeUiLayoutMode(item.id)}
+                    className={`h-6 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
+                      uiLayoutMode === item.id
+                        ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200 font-semibold'
+                        : 'border-slate-800 bg-[#080c15] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-xs border border-slate-800/80 bg-[#070b14] p-1.5 space-y-1">
+              <span className="flex items-center gap-1 text-[9.5px] text-slate-400">
+                <LayoutPanelLeft className="w-3 h-3 text-slate-400 shrink-0" />
+                <span className="truncate">面板排布密度</span>
+              </span>
+              <div className="grid grid-cols-2 gap-1">
+                {(['standard', 'compact'] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => onChangeDensity(d)}
+                    className={`h-6 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
+                      workspaceDensity === d
+                        ? 'border-sky-400 bg-sky-950/70 text-sky-200'
+                        : 'border-slate-800 bg-[#080c15] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {d === 'standard' ? '标准' : '紧凑'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-xs border border-slate-800/80 bg-[#070b14] p-1.5 space-y-1 col-span-2 sm:col-span-1">
+              <span className="flex items-center gap-1 text-[9.5px] text-slate-400">
+                {iconOnlyMode ? (
+                  <Eye className="w-3 h-3 text-cyan-400 shrink-0" />
+                ) : (
+                  <EyeOff className="w-3 h-3 text-slate-400 shrink-0" />
+                )}
+                <span className="truncate">仅图标模式 [F8]</span>
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="sys-icon-only-toggle"
+                onClick={() => onToggleIconOnlyMode?.()}
+                className={`w-full h-6 px-2 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap transition-colors ${
+                  iconOnlyMode
+                    ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200 font-semibold'
+                    : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                {iconOnlyMode ? '已开启 · 仅图标' : '图标 + 文字'}
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <span className="flex items-center gap-1 text-slate-300">
-              <LayoutPanelLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span>面板排布密度</span>
-            </span>
-            <div className="grid grid-cols-2 gap-1 w-36">
-              {(['standard', 'compact'] as const).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  tabIndex={-1}
-                  onClick={() => onChangeDensity(d)}
-                  className={`h-6 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap ${
-                    workspaceDensity === d
-                      ? 'border-sky-400 bg-sky-950/70 text-sky-200'
-                      : 'border-slate-800 bg-[#080c15] text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {d === 'standard' ? '标准舒展' : '紧凑工程'}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <span className="flex items-center gap-1 text-slate-300">
-              {iconOnlyMode ? (
-                <Eye className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              ) : (
-                <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              )}
-              <span>无字仅图标模式 [F8]</span>
-            </span>
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="sys-icon-only-toggle"
-              onClick={() => onToggleIconOnlyMode?.()}
-              className={`h-6 px-2.5 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap transition-colors ${
-                iconOnlyMode
-                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200 font-semibold'
-                  : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
-              }`}
-            >
-              {iconOnlyMode ? '已开启 · 仅图标' : '图标 + 文字'}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1 border-t border-slate-800/80 text-[10.5px]">
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">显示三维经纬网</span>
+          <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/80 text-[10px]">
+            <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 cursor-pointer">
+              <span className="text-slate-300 truncate">三维经纬网</span>
               <input
                 type="checkbox"
                 checked={config.showCoordGrid}
                 onChange={(e) => onUpdateConfig({ showCoordGrid: e.target.checked })}
-                className="accent-cyan-400 cursor-pointer"
+                className="accent-cyan-400 cursor-pointer shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">显示引力矢量场</span>
+            <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 cursor-pointer">
+              <span className="text-slate-300 truncate">引力矢量场</span>
               <input
                 type="checkbox"
                 checked={config.showGravityVectors}
                 onChange={(e) => onUpdateConfig({ showGravityVectors: e.target.checked })}
-                className="accent-sky-400 cursor-pointer"
+                className="accent-sky-400 cursor-pointer shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">显示左侧工具箱</span>
+            <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 cursor-pointer">
+              <span className="text-slate-300 truncate">左侧工具箱</span>
               <input
                 type="checkbox"
                 checked={leftDockOpen}
                 onChange={onToggleLeftDock}
-                className="accent-sky-400 cursor-pointer"
+                className="accent-sky-400 cursor-pointer shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">显示底部参数台</span>
+            <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 cursor-pointer">
+              <span className="text-slate-300 truncate">底部参数台</span>
               <input
                 type="checkbox"
                 checked={bottomDockOpen}
                 onChange={onToggleBottomDock}
-                className="accent-sky-400 cursor-pointer"
+                className="accent-sky-400 cursor-pointer shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">定时自动保存世界</span>
+            <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 cursor-pointer">
+              <span className="text-slate-300 truncate">自动保存世界</span>
               <input
                 type="checkbox"
                 checked={autoSaveEnabled}
                 onChange={(e) => onToggleAutoSave(e.target.checked)}
-                className="accent-emerald-400 cursor-pointer"
+                className="accent-emerald-400 cursor-pointer shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">触屏虚拟摇杆</span>
+            <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 cursor-pointer">
+              <span className="text-slate-300 truncate">触屏虚拟摇杆</span>
               <input
                 type="checkbox"
                 checked={touchEnabled}
                 onChange={onToggleTouch}
-                className="accent-cyan-400 cursor-pointer"
+                className="accent-cyan-400 cursor-pointer shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">全局音效静音 [M]</span>
+            <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 cursor-pointer">
+              <span className="text-slate-300 truncate">全局静音 [M]</span>
               <input
                 type="checkbox"
                 checked={config.muted}
                 onChange={(e) => onUpdateConfig({ muted: e.target.checked })}
-                className="accent-amber-400 cursor-pointer"
+                className="accent-amber-400 cursor-pointer shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-300">显示分块边界线</span>
+            <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1 cursor-pointer">
+              <span className="text-slate-300 truncate">分块边界线</span>
               <input
                 type="checkbox"
                 checked={config.showChunkBounds}
                 onChange={(e) => onUpdateConfig({ showChunkBounds: e.target.checked })}
-                className="accent-sky-400 cursor-pointer"
+                className="accent-sky-400 cursor-pointer shrink-0"
               />
             </label>
           </div>

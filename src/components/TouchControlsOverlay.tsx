@@ -4,10 +4,14 @@ import {
   ArrowUp,
   Axis3d,
   Compass,
+  Eye,
   Footprints,
   Hammer,
   Hand,
+  Lock,
   Rocket,
+  RotateCcw,
+  Unlock,
   Wind,
   ZoomIn,
   ZoomOut,
@@ -20,11 +24,17 @@ interface TouchControlsOverlayProps {
   locomotionMode: PlayerLocomotionMode;
   uiLayoutMode?: UiLayoutMode;
   isCompactMobile?: boolean;
+  /** Offset from left edge in mobile landscape so touch controls stay inside the right 3D viewport */
+  leftInsetPx?: number;
   iconOnlyMode?: boolean;
   touchActionMode: 'sculpt' | 'look';
   dockOpen: boolean;
+  orbitCameraUnlocked?: boolean;
   onChangeTouchActionMode: (mode: 'sculpt' | 'look') => void;
   onJoystickMove: (x: number, y: number) => void;
+  onLookDelta?: (dxPx: number, dyPx: number) => void;
+  onLevelHorizon?: () => void;
+  onToggleOrbitUnlock?: () => void;
   onVerticalChange: (up: boolean, down: boolean) => void;
   onOrthoMove?: (x: number, y: number, z: number) => void;
   onJump: () => void;
@@ -39,11 +49,16 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   locomotionMode,
   uiLayoutMode = 'workstation',
   isCompactMobile = false,
+  leftInsetPx = 0,
   iconOnlyMode = false,
   touchActionMode,
   dockOpen,
+  orbitCameraUnlocked = false,
   onChangeTouchActionMode,
   onJoystickMove,
+  onLookDelta,
+  onLevelHorizon,
+  onToggleOrbitUnlock,
   onVerticalChange,
   onOrthoMove,
   onJump,
@@ -52,6 +67,13 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const activePointerId = useRef<number | null>(null);
+  const lookPointerId = useRef<number | null>(null);
+  const lookLastPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [lookNub, setLookNub] = useState<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({
     x: 0,
     y: 0,
@@ -88,13 +110,21 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     onJoystickMove(0, 0);
   }, [onJoystickMove]);
 
-  const bottomOffset = isCompactMobile
-    ? 'bottom-13'
-    : uiLayoutMode === 'spore'
-      ? 'bottom-56 sm:bottom-52'
-      : dockOpen
-        ? 'bottom-36 sm:bottom-28'
-        : 'bottom-10';
+  const releaseLookPad = useCallback(() => {
+    lookPointerId.current = null;
+    setLookNub({ x: 0, y: 0, active: false });
+  }, []);
+
+  const isLandscapeInset = leftInsetPx > 0;
+  const bottomOffset = isLandscapeInset
+    ? 'bottom-3'
+    : isCompactMobile
+      ? 'bottom-13'
+      : uiLayoutMode === 'spore'
+        ? 'bottom-56 sm:bottom-52'
+        : dockOpen
+          ? 'bottom-36 sm:bottom-28'
+          : 'bottom-10';
 
   const isFreeFlight =
     cameraMode === 'fps' ||
@@ -115,7 +145,8 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   return (
     <div
       data-testid="touch-controls-overlay"
-      className="fixed inset-0 z-[15] pointer-events-none select-none"
+      style={isLandscapeInset ? { left: `${leftInsetPx}px` } : undefined}
+      className="fixed top-0 right-0 bottom-0 left-0 z-[15] pointer-events-none select-none"
     >
       {/* Bottom-Left: Virtual Analog Joystick */}
       <div
@@ -146,7 +177,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
           touchAction: 'none',
           backgroundColor: 'rgba(9, 13, 24, 0.72)',
         }}
-        className={`pointer-events-auto fixed ${stickSizeClass} ${bottomOffset} rounded-full border border-sky-400/50 flex items-center justify-center transition-all`}
+        className={`pointer-events-auto absolute ${stickSizeClass} ${bottomOffset} rounded-full border border-sky-400/50 flex items-center justify-center transition-all`}
         aria-label="虚拟摇杆移动"
       >
         {/* Crosshair guides */}
@@ -164,11 +195,117 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
 
       {/* Bottom-Right: Compact High-Density Touch Cluster */}
       <div
-        className={`pointer-events-auto fixed ${isCompactMobile ? 'right-3' : 'right-4'} ${bottomOffset} flex flex-col items-end gap-1.5 transition-all`}
+        className={`pointer-events-auto absolute ${isCompactMobile ? 'right-3' : 'right-4'} ${bottomOffset} flex flex-col items-end gap-1.5 transition-all`}
         style={{ touchAction: 'none' }}
       >
-        {/* Top Micro Row: Quick Planet Zoom Out/In + Locomotion Cycle + Action Mode */}
+        {/* Dedicated Right-Thumb Look Trackpad (always active regardless of sculpt/look toggle) */}
+        {onLookDelta && (
+          <div
+            data-testid="touch-look-pad"
+            aria-label="右拇指视角转向触控盘"
+            title="拖动此区域自由上下抬头/低头并左右转向"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (lookPointerId.current !== null) return;
+              lookPointerId.current = e.pointerId;
+              lookLastPos.current = { x: e.clientX, y: e.clientY };
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setLookNub({ x: 0, y: 0, active: true });
+            }}
+            onPointerMove={(e) => {
+              if (lookPointerId.current !== e.pointerId) return;
+              e.stopPropagation();
+              const dx = e.clientX - lookLastPos.current.x;
+              const dy = e.clientY - lookLastPos.current.y;
+              lookLastPos.current = { x: e.clientX, y: e.clientY };
+              onLookDelta(dx * 1.45, dy * 1.45);
+              setLookNub((prev) => ({
+                active: true,
+                x: Math.max(-18, Math.min(18, prev.x + dx * 0.4)),
+                y: Math.max(-14, Math.min(14, prev.y + dy * 0.4)),
+              }));
+            }}
+            onPointerUp={(e) => {
+              if (lookPointerId.current !== e.pointerId) return;
+              e.stopPropagation();
+              releaseLookPad();
+            }}
+            onPointerCancel={(e) => {
+              if (lookPointerId.current !== e.pointerId) return;
+              releaseLookPad();
+            }}
+            style={{ touchAction: 'none' }}
+            className={`relative w-24 h-16 rounded-sm border flex flex-col items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
+              lookNub.active
+                ? 'border-cyan-400 bg-cyan-950/75'
+                : 'border-slate-700/80 bg-[#090d18]/78'
+            }`}
+          >
+            <div className="w-px h-full bg-slate-700/35 absolute pointer-events-none" />
+            <div className="h-px w-full bg-slate-700/35 absolute pointer-events-none" />
+            <div
+              className="flex items-center gap-1 text-[10px] text-cyan-200/90 pointer-events-none"
+              style={{
+                transform: `translate(${lookNub.x}px, ${lookNub.y}px)`,
+              }}
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              {!iconOnlyMode && <span>转视角</span>}
+            </div>
+          </div>
+        )}
+
+        {/* Top Micro Row: Quick Orbit Unlock + Horizon Level + Planet Zoom + Locomotion + Action Mode */}
         <div className="flex items-center gap-1">
+          {onLevelHorizon && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="touch-level-horizon-btn"
+              title="一键平视归正"
+              aria-label="平视归正"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onLevelHorizon();
+              }}
+              className="w-10 h-10 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-emerald-400 text-emerald-300 flex items-center justify-center cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+          )}
+
+          {onToggleOrbitUnlock && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="touch-orbit-unlock-btn"
+              aria-pressed={orbitCameraUnlocked}
+              title={
+                orbitCameraUnlocked
+                  ? '极点环绕已解锁 (点击恢复锁定)'
+                  : '解锁环绕极点限制 (允许360°无限越极环绕)'
+              }
+              aria-label="环绕极点解锁"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleOrbitUnlock();
+              }}
+              className={`w-10 h-10 rounded-sm border flex items-center justify-center cursor-pointer ${
+                orbitCameraUnlocked
+                  ? 'border-cyan-400 bg-cyan-950/85 text-cyan-200'
+                  : 'border-slate-700/80 bg-[#090d18]/85 text-slate-300'
+              }`}
+            >
+              {orbitCameraUnlocked ? (
+                <Unlock className="w-4 h-4" />
+              ) : (
+                <Lock className="w-4 h-4" />
+              )}
+            </button>
+          )}
+
           {onZoomDelta && (
             <>
               <button
@@ -182,7 +319,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                   e.currentTarget.blur();
                   onZoomDelta(2.2);
                 }}
-                className="w-9 h-9 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-cyan-400 text-slate-200 flex items-center justify-center cursor-pointer"
+                className="w-10 h-10 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-cyan-400 text-slate-200 flex items-center justify-center cursor-pointer"
               >
                 <ZoomOut className="w-4 h-4" />
               </button>
@@ -197,7 +334,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                   e.currentTarget.blur();
                   onZoomDelta(-2.2);
                 }}
-                className="w-9 h-9 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-cyan-400 text-cyan-300 flex items-center justify-center cursor-pointer"
+                className="w-10 h-10 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-cyan-400 text-cyan-300 flex items-center justify-center cursor-pointer"
               >
                 <ZoomIn className="w-4 h-4" />
               </button>
@@ -216,7 +353,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 e.currentTarget.blur();
                 onCycleLocomotion();
               }}
-              className="w-9 h-9 rounded-sm border border-emerald-500/50 bg-[#090d18]/85 hover:border-emerald-400 text-emerald-300 flex items-center justify-center cursor-pointer"
+              className="w-10 h-10 rounded-sm border border-emerald-500/50 bg-[#090d18]/85 hover:border-emerald-400 text-emerald-300 flex items-center justify-center cursor-pointer"
             >
               {locomotionMode === 'walk_jetpack' ? (
                 <Footprints className="w-4 h-4" />
@@ -242,7 +379,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
               );
             }}
             className={`rounded-sm border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              iconOnlyMode ? 'w-10 h-9 px-0' : 'min-h-10 px-2.5'
+              iconOnlyMode ? 'w-10 h-10 px-0' : 'min-h-10 px-2.5'
             } ${
               touchActionMode === 'sculpt'
                 ? 'border-orange-400 bg-orange-950/75 text-orange-100'

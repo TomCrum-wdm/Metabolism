@@ -854,6 +854,7 @@ export interface PostGradingCompositeParams {
   vignetteNode: THREE.UniformNode<'float'>;
   filmGrainNode: THREE.UniformNode<'float'>;
   simTimeNode: THREE.UniformNode<'float'>;
+  aspectBarFracNode?: THREE.UniformNode<'vec2'>;
 }
 
 /**
@@ -874,6 +875,7 @@ export function buildPostGradingCompositeNode(
     vignetteNode,
     filmGrainNode,
     simTimeNode,
+    aspectBarFracNode,
   } = params;
 
   return Fn(() => {
@@ -914,7 +916,20 @@ export function buildPostGradingCompositeNode(
       rgb.addAssign(n.mul(grainAmp));
     });
 
-    return vec4(rgb.saturate(), src.a);
+    rgb.assign(rgb.saturate());
+
+    // GPU-side Cinema Aspect Matte (avoids Canvas2D pixel round-trip in Zero-Readback Direct mode)
+    if (aspectBarFracNode) {
+      const inBarX = screenUV.x
+        .lessThan(aspectBarFracNode.x)
+        .or(screenUV.x.greaterThan(float(1.0).sub(aspectBarFracNode.x)));
+      const inBarY = screenUV.y
+        .lessThan(aspectBarFracNode.y)
+        .or(screenUV.y.greaterThan(float(1.0).sub(aspectBarFracNode.y)));
+      rgb.assign(inBarX.or(inBarY).select(vec3(0.0, 0.0, 0.0), rgb));
+    }
+
+    return vec4(rgb, src.a);
   })();
 }
 

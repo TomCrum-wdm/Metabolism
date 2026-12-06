@@ -642,6 +642,8 @@ export class VoxelPlanet {
   private brushOps: BrushOpRecord[] = [];
   private svRootBuilt = false;
   private streamFrame = 0;
+  private raycastBoundRadius = WORLD_HALF * 1.45;
+  public lastRaycastSteps = 0;
   private genCtx!: AnalyticalContext;
 
   // Pre-allocated scratch buffers for chunk extraction (zero GC)
@@ -1599,6 +1601,10 @@ export class VoxelPlanet {
     const gridN = this.gridN;
     const cpa = this.chunksPerAxis;
     const { minEvalR, maxSurfR, rScale } = this.getRadialEvalBounds();
+    this.raycastBoundRadius = Math.min(
+      this.worldHalf * 1.74,
+      Math.max(maxSurfR + this.voxelSize * 4, this.baseRadius + this.voxelSize * 8),
+    );
     const edgeClip = this.worldHalf * 0.94;
     const includeMicro = !this.isHighResStreaming || this.gridN <= 64;
     const evalMask = this.computeChunkEvalMask();
@@ -1702,6 +1708,10 @@ export class VoxelPlanet {
     const gridN = this.gridN;
     const cpa = this.chunksPerAxis;
     const { minEvalR, maxSurfR, rScale } = this.getRadialEvalBounds();
+    this.raycastBoundRadius = Math.min(
+      this.worldHalf * 1.74,
+      Math.max(maxSurfR + this.voxelSize * 4, this.baseRadius + this.voxelSize * 8),
+    );
     const edgeClip = this.worldHalf * 0.94;
     const includeMicro = !this.isHighResStreaming || this.gridN <= 64;
     const evalMask = this.computeChunkEvalMask();
@@ -1827,6 +1837,7 @@ export class VoxelPlanet {
     this.preCutawayDensity = null;
     this.preCutawayMaterial = null;
     this.genCtx = this.buildAnalyticalContext(this.seedConfig);
+    this.raycastBoundRadius = this.worldHalf * 1.74;
     this.sparseChunks.clear();
     this.hasSparseEdits = Boolean(snapshot.editedChunks && snapshot.editedChunks.length > 0);
     this.brushOps = [];
@@ -2484,7 +2495,8 @@ export class VoxelPlanet {
   }
 
   /**
-   * Sphere-marched raycast against the live voxel density field with bisection refinement.
+   * Sphere-marched raycast against the live voxel density field with O(1) outer-sphere early-out
+   * and bisection refinement.
    */
   public raycastTerrain(
     ox: number,
@@ -2495,6 +2507,28 @@ export class VoxelPlanet {
     dz: number,
     maxDist = this.worldHalf * 4.5,
   ): RaycastHit {
+    const dirLen = Math.hypot(dx, dy, dz) || 1;
+    const ndx = dx / dirLen;
+    const ndy = dy / dirLen;
+    const ndz = dz / dirLen;
+    const boundR = Math.max(this.raycastBoundRadius, this.baseRadius + this.voxelSize * 8);
+    const b = ox * ndx + oy * ndy + oz * ndz;
+    const c = ox * ox + oy * oy + oz * oz - boundR * boundR;
+    const disc = b * b - c;
+    if (disc < 0) {
+      this.lastRaycastSteps = 0;
+      return { hit: false, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, distance: maxDist };
+    }
+    const sqrtDisc = Math.sqrt(disc);
+    const tStartDist = Math.max(0, -b - sqrtDisc);
+    const tEndDist = Math.min(maxDist * dirLen, -b + sqrtDisc);
+    if (tEndDist <= tStartDist) {
+      this.lastRaycastSteps = 0;
+      return { hit: false, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, distance: maxDist };
+    }
+
+    const tStart = tStartDist / dirLen;
+    const tEnd = tEndDist / dirLen;
     const camR = Math.hypot(ox, oy, oz);
     const estSurfDist = Math.abs(camR - this.baseRadius);
     const nearSurface = estSurfDist < this.voxelSize * 3.0;
@@ -2506,11 +2540,13 @@ export class VoxelPlanet {
           )
         : this.voxelSize * 0.35;
     const maxStep = this.voxelSize * 0.42;
-    let prevT = 0;
-    let prevD = this.sampleDensity(ox, oy, oz);
-    let t = minStep;
+    let prevT = tStart;
+    let prevD = this.sampleDensity(ox + dx * tStart, oy + dy * tStart, oz + dz * tStart);
+    let t = Math.min(tEnd, tStart + minStep);
+    let steps = 1;
 
-    for (let iter = 0; iter < 2048 && t <= maxDist; iter++) {
+    for (let iter = 0; iter < 2048 && t <= tEnd; iter++) {
+      steps++;
       const px = ox + dx * t;
       const py = oy + dy * t;
       const pz = oz + dz * t;
@@ -2521,7 +2557,7 @@ export class VoxelPlanet {
         let lo = prevT;
         let hi = t;
         const refineSteps = this.isHighResStreaming ? 28 : 10;
-        for (let b = 0; b < refineSteps; b++) {
+        for (let bIdx = 0; bIdx < refineSteps; bIdx++) {
           const mid = 0.5 * (lo + hi);
           const md = this.sampleDensity(ox + dx * mid, oy + dy * mid, oz + dz * mid);
           if (md >= 0) hi = mid;
@@ -2532,6 +2568,7 @@ export class VoxelPlanet {
         const hy = oy + dy * hitT;
         const hz = oz + dz * hitT;
         this.sampleDensityAndNormal(hx, hy, hz, this.tempGrad);
+        this.lastRaycastSteps = steps;
         return {
           hit: true,
           x: hx,
@@ -2546,11 +2583,13 @@ export class VoxelPlanet {
 
       prevT = t;
       prevD = d;
+      if (t >= tEnd) break;
       const adaptiveStep =
         d < 0 ? clamp(-d * 0.32, minStep, maxStep) : minStep;
-      t += adaptiveStep;
+      t = Math.min(tEnd, t + adaptiveStep);
     }
 
+    this.lastRaycastSteps = steps;
     return { hit: false, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, distance: maxDist };
   }
 
@@ -2748,6 +2787,11 @@ export class VoxelPlanet {
     const ey = isCylinder && options?.ey !== undefined ? options.ey : cy;
     const ez = isCylinder && options?.ez !== undefined ? options.ez : cz;
     const shape: 'sphere' | 'cylinder' = isCylinder ? 'cylinder' : 'sphere';
+    const furthestEditDist = Math.max(Math.hypot(cx, cy, cz), Math.hypot(ex, ey, ez));
+    this.raycastBoundRadius = Math.max(
+      this.raycastBoundRadius,
+      Math.min(this.worldHalf * 1.74, furthestEditDist + safeRad + this.voxelSize * 3),
+    );
 
     let implicitRecorder: VoxelTransactionRecorder | null = null;
     let recorder = this.activeRecorder;

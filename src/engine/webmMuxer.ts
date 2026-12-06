@@ -1,8 +1,8 @@
-// Pure-TypeScript WebM (EBML + VP8/VP9) Container Muxer & TAR Frame Archive Builder.
+// Pure-TypeScript WebM (EBML + AV1/VP8/VP9) Container Muxer & TAR Frame Archive Builder.
 // Uses TimecodeScale = 100_000 ns (0.1 ms ticks) so high-FPS streams (e.g. 165 FPS = 6.06 ms,
 // 240 FPS = 4.17 ms) retain sub-millisecond timing accuracy with zero timestamp collisions.
 
-export type WebmVideoCodec = 'V_VP9' | 'V_VP8';
+export type WebmVideoCodec = 'V_AV1' | 'V_VP9' | 'V_VP8';
 
 export interface WebmMuxerOptions {
   width: number;

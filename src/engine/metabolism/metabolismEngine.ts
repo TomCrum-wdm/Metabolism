@@ -14,6 +14,7 @@ import {
   computeCellularBioTelemetry,
   EulerianFvmGrid,
   FvmRenderFieldView,
+  FvmStepOptions,
   FvmStepTelemetry,
   MATTER_PHASE_LABELS,
   MatterPhase,
@@ -254,6 +255,10 @@ export class MetabolismSimRunner {
   private cachedSummaryValue: MetabolismSummarySnapshot | null = null;
 
   private simAccumulatorSec = 0;
+  public lastStepBreakdownMs: { fluxMs: number; reactionMs: number } = {
+    fluxMs: 0,
+    reactionMs: 0,
+  };
   private readonly maxHistory = 140;
   private boundPlanet: VoxelPlanet | null = null;
   private boundSunDir: readonly [number, number, number] = [0.7, 0.5, 0.5];
@@ -947,22 +952,36 @@ export class MetabolismSimRunner {
     };
   }
 
-  public advanceAsync(renderDtSec: number, maxStepsPerTick = 3): boolean {
-    if (!this.running) return false;
+  public advanceAsync(
+    renderDtSec: number,
+    maxStepsPerTick = 3,
+    opts?: FvmStepOptions,
+  ): boolean {
+    const runFlux = opts?.runFlux ?? true;
+    const runReaction = opts?.runReaction ?? true;
+    if (!this.running || (!runFlux && !runReaction)) {
+      this.lastStepBreakdownMs = { fluxMs: 0, reactionMs: 0 };
+      return false;
+    }
     this.simAccumulatorSec += clamp(renderDtSec, 0, 0.1) * clamp(this.timeScale, 0.1, 8.0);
     let stepped = false;
     let steps = 0;
+    let accFluxMs = 0;
+    let accReactMs = 0;
     while (this.simAccumulatorSec >= this.fixedDtSec && steps < maxStepsPerTick) {
-      this.stepOnce(this.fixedDtSec);
+      this.stepOnce(this.fixedDtSec, opts);
+      accFluxMs += this.lastStepBreakdownMs.fluxMs;
+      accReactMs += this.lastStepBreakdownMs.reactionMs;
       this.simAccumulatorSec -= this.fixedDtSec;
       steps++;
       stepped = true;
     }
+    this.lastStepBreakdownMs = { fluxMs: accFluxMs, reactionMs: accReactMs };
     if (this.simAccumulatorSec > this.fixedDtSec * 4) {
       this.simAccumulatorSec = this.fixedDtSec;
     }
 
-    if (this.autoCalibrateEnabled) {
+    if (this.autoCalibrateEnabled && runReaction) {
       this.autoCalibrateTimerSec += renderDtSec;
       if (this.autoCalibrateTimerSec >= 4.0) {
         this.autoCalibrateTimerSec = 0;
@@ -976,13 +995,21 @@ export class MetabolismSimRunner {
     return stepped;
   }
 
-  private stepCpuOnce(dtSec: number): FvmStepTelemetry {
-    const tel = this.grid.step(dtSec);
+  private stepCpuOnce(dtSec: number, opts?: FvmStepOptions): FvmStepTelemetry {
+    const tel = this.grid.step(dtSec, opts);
+    this.lastStepBreakdownMs = { ...this.grid.lastStepBreakdownMs };
     this.recordHistory(tel);
     return tel;
   }
 
-  public stepOnce(dtSec = this.fixedDtSec): FvmStepTelemetry {
+  public stepOnce(dtSec = this.fixedDtSec, opts?: FvmStepOptions): FvmStepTelemetry {
+    const runFlux = opts?.runFlux ?? true;
+    const runReaction = opts?.runReaction ?? true;
+    if (!runFlux && !runReaction) {
+      this.lastStepBreakdownMs = { fluxMs: 0, reactionMs: 0 };
+      return this.gpuLastTelemetry ?? this.grid.lastTelemetry;
+    }
+
     if (this.computeBackend === 'webgpu' && this.gpuSolver && this.gpuRendererRef) {
       this.gpuSolver.dispatchStep(this.gpuRendererRef, {
         dtSec,
@@ -991,7 +1018,10 @@ export class MetabolismSimRunner {
         exhaustRatePerSec: this.grid.exhaustRatePerSec,
         feedConcentrationMolM3: this.grid.feedConcentrationMolM3,
         ambientTempK: this.grid.ambientTempK,
+        runFlux,
+        runReaction,
       });
+      this.lastStepBreakdownMs = { ...this.gpuSolver.lastPassTimingsMs };
       this.gpuStepCounter++;
       this.gpuSimTimeSec += dtSec;
       this.gpuShaderRevision++;
@@ -1018,7 +1048,7 @@ export class MetabolismSimRunner {
       return tel;
     }
 
-    return this.stepCpuOnce(dtSec);
+    return this.stepCpuOnce(dtSec, opts);
   }
 
   private recordHistory(tel: FvmStepTelemetry): void {

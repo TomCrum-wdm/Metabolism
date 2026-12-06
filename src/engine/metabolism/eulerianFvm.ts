@@ -142,6 +142,11 @@ export function classifyMatterPhase(
   return MatterPhase.Liquid;
 }
 
+export interface FvmStepOptions {
+  runFlux?: boolean;
+  runReaction?: boolean;
+}
+
 export class EulerianFvmGrid {
   public readonly chunkCells = CHUNK_CELLS;
   public readonly chunksPerAxis: number;
@@ -202,6 +207,10 @@ export class EulerianFvmGrid {
   public simTimeSec = 0;
   public revision = 0;
   public lastTelemetry: FvmStepTelemetry;
+  public lastStepBreakdownMs: { fluxMs: number; reactionMs: number } = {
+    fluxMs: 0,
+    reactionMs: 0,
+  };
 
   // Double-buffered read-only snapshot for decoupled renderer
   private readonly renderConcCopy: Float32Array;
@@ -433,26 +442,43 @@ export class EulerianFvmGrid {
    *   2. Local Reaction Operator (in-cell hypergraph conversion)
    *   3. Mass Conservation Audit (every single step)
    */
-  public step(dtSec: number): FvmStepTelemetry {
+  public step(dtSec: number, opts?: FvmStepOptions): FvmStepTelemetry {
+    const runFlux = opts?.runFlux ?? true;
+    const runReaction = opts?.runReaction ?? true;
+    if (!runFlux && !runReaction) {
+      this.lastStepBreakdownMs = { fluxMs: 0, reactionMs: 0 };
+      return this.lastTelemetry;
+    }
+
     const dt = clamp(dtSec, 1e-4, 0.25);
     const massPre = this.computeTotalMassKg();
 
     // 0. Open-system boundary feed / exhaust (strictly 0 when closed)
+    // 1. Flux Operator (spatial transport: Fickian diffusion + upwind advection + heat conduction)
     let feedMassKg = 0;
     let exhaustMassKg = 0;
-    if (this.boundaryMode === 'open') {
-      const bRes = this.applyOpenBoundaryPorts(dt);
-      feedMassKg = bRes.feedMassKg;
-      exhaustMassKg = bRes.exhaustMassKg;
+    let fluxMs = 0;
+    if (runFlux) {
+      const fluxT0 = performance.now();
+      if (this.boundaryMode === 'open') {
+        const bRes = this.applyOpenBoundaryPorts(dt);
+        feedMassKg = bRes.feedMassKg;
+        exhaustMassKg = bRes.exhaustMassKg;
+      }
+      this.applyFluxOperator(dt);
+      fluxMs = performance.now() - fluxT0;
     }
-
-    // 1. Flux Operator (spatial transport: Fickian diffusion + upwind advection + heat conduction)
-    this.applyFluxOperator(dt);
-    const massPostFlux = this.computeTotalMassKg();
+    const massPostFlux = runFlux ? this.computeTotalMassKg() : massPre;
 
     // 2. Local Reaction Operator (purely in-cell species & enthalpy transformation)
-    this.applyReactionOperator(dt);
-    const massPostReact = this.computeTotalMassKg();
+    let reactionMs = 0;
+    if (runReaction) {
+      const reactT0 = performance.now();
+      this.applyReactionOperator(dt);
+      reactionMs = performance.now() - reactT0;
+    }
+    const massPostReact = runReaction ? this.computeTotalMassKg() : massPostFlux;
+    this.lastStepBreakdownMs = { fluxMs, reactionMs };
 
     this.stepIndex++;
     this.simTimeSec += dt;

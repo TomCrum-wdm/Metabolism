@@ -1,4 +1,5 @@
-import { DirectorAspectMask, RgbHistogramBins } from './director';
+import { DirectorAspectMask, DirectorExportFormat, RgbHistogramBins } from './director';
+import { WebmVideoCodec } from './webmMuxer';
 
 /**
  * Pure utilities for deterministic Director Mode offline simulation substepping,
@@ -104,6 +105,104 @@ export function shouldYieldOfflineFrame(
   return nowMs - lastYieldMs >= Math.max(4, sliceBudgetMs);
 }
 
+export interface WebCodecsCandidateSpec {
+  codec: string;
+  webmCodec: WebmVideoCodec;
+  label: string;
+  w: number;
+  h: number;
+  hintFps: number;
+  hardwareAcceleration: 'prefer-hardware' | 'no-preference';
+  latencyMode: 'realtime' | 'quality';
+}
+
+/**
+ * Builds ordered WebCodecs VideoEncoder configurations tailored for discrete GPUs.
+ * In `webm-auto` or `webm-av1`, prioritizes hardware AV1 -> hardware VP9 -> hardware VP8
+ * before falling back to software/default codecs.
+ */
+export function buildWebCodecsCandidateConfigs(options: {
+  format: DirectorExportFormat;
+  targetW: number;
+  targetH: number;
+  fps: number;
+  preferHardware?: boolean;
+  latencyMode?: 'realtime' | 'quality';
+}): WebCodecsCandidateSpec[] {
+  const {
+    format,
+    targetW,
+    targetH,
+    fps,
+    preferHardware = true,
+    latencyMode = 'realtime',
+  } = options;
+  if (format === 'png-tar') return [];
+
+  const av1Entries = [
+    { codec: 'av01.0.12M.08', webmCodec: 'V_AV1' as WebmVideoCodec, label: 'AV1 硬编 L4.0' },
+    { codec: 'av01.0.08M.08', webmCodec: 'V_AV1' as WebmVideoCodec, label: 'AV1 硬编 L3.1' },
+    { codec: 'av01.0.04M.08', webmCodec: 'V_AV1' as WebmVideoCodec, label: 'AV1 硬编 L2.0' },
+  ];
+  const vp9Entries = [
+    { codec: 'vp09.00.62.08', webmCodec: 'V_VP9' as WebmVideoCodec, label: 'VP9 L6.2' },
+    { codec: 'vp09.00.61.08', webmCodec: 'V_VP9' as WebmVideoCodec, label: 'VP9 L6.1' },
+    { codec: 'vp09.00.52.08', webmCodec: 'V_VP9' as WebmVideoCodec, label: 'VP9 L5.2' },
+    { codec: 'vp09.00.51.08', webmCodec: 'V_VP9' as WebmVideoCodec, label: 'VP9 L5.1' },
+    { codec: 'vp09.00.41.08', webmCodec: 'V_VP9' as WebmVideoCodec, label: 'VP9 L4.1' },
+  ];
+  const vp8Entries = [
+    { codec: 'vp8', webmCodec: 'V_VP8' as WebmVideoCodec, label: 'VP8' },
+  ];
+
+  const orderedCodecs =
+    format === 'webm-vp8'
+      ? vp8Entries
+      : format === 'webm-vp9'
+        ? [...vp9Entries, ...vp8Entries]
+        : [...av1Entries, ...vp9Entries, ...vp8Entries];
+
+  const resList: Array<{ w: number; h: number; suffix: string }> = [
+    { w: targetW, h: targetH, suffix: '' },
+  ];
+  if (targetW > 4096) {
+    const capScale = 4096 / targetW;
+    const capW = 4096;
+    const capH = Math.max(64, Math.floor((targetH * capScale) / 2) * 2);
+    resList.push({ w: capW, h: capH, suffix: ' (4K编码适配)' });
+  }
+
+  const hwModes: Array<{ hw: 'prefer-hardware' | 'no-preference'; tag: string }> = preferHardware
+    ? [
+        { hw: 'prefer-hardware', tag: '硬件' },
+        { hw: 'no-preference', tag: '兼容' },
+      ]
+    : [{ hw: 'no-preference', tag: '标准' }];
+
+  const out: WebCodecsCandidateSpec[] = [];
+  for (const mode of hwModes) {
+    for (const res of resList) {
+      for (const entry of orderedCodecs) {
+        // Only try AV1 in hardware pass to avoid slow CPU libaom encoding
+        if (entry.webmCodec === 'V_AV1' && mode.hw !== 'prefer-hardware' && format !== 'webm-av1') {
+          continue;
+        }
+        out.push({
+          codec: entry.codec,
+          webmCodec: entry.webmCodec,
+          label: `WebCodecs ${entry.label} [${mode.tag}]${res.suffix}`,
+          w: res.w,
+          h: res.h,
+          hintFps: Math.min(fps, 60),
+          hardwareAcceleration: mode.hw,
+          latencyMode,
+        });
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Throttles expensive JPEG thumbnail + 32-bin RGB histogram generation during fast GPU export
  * while guaranteeing coverage on first, last, checkpoint/keyframe, and ~4Hz preview intervals.
@@ -120,6 +219,30 @@ export function shouldEmitOfflineScopePreview(
   }
   const stride = Math.max(1, Math.round(Math.max(1, fps) / 4));
   return (frameIdx - startFrame) % stride === 0;
+}
+
+/**
+ * Time-budgeted ~2-second throttler for zero-readback Director offline mode.
+ * Ensures scope thumbnails, RGB histograms, and async IndexedDB checkpoints happen roughly
+ * once every `intervalMs` (default 2000ms) instead of stalling every video frame.
+ */
+export function shouldEmitThrottledScopeAndCheckpoint(params: {
+  elapsedSinceLastMs: number;
+  intervalMs?: number;
+  frameIdx: number;
+  startFrame: number;
+  endFrame: number;
+  isForcedPause?: boolean;
+}): { emitScope: boolean; saveCheckpoint: boolean } {
+  const interval = Math.max(250, params.intervalMs ?? 2000);
+  const boundary =
+    params.frameIdx === params.startFrame ||
+    params.frameIdx === params.endFrame ||
+    Boolean(params.isForcedPause);
+  if (boundary || params.elapsedSinceLastMs >= interval) {
+    return { emitScope: true, saveCheckpoint: true };
+  }
+  return { emitScope: false, saveCheckpoint: false };
 }
 
 export interface RgbaFrameStats {

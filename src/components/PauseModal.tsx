@@ -6,9 +6,13 @@ import {
   Eye,
   Gauge,
   Layers,
+  Maximize2,
+  Minimize2,
   PauseCircle,
   Play,
+  Share2,
 } from 'lucide-react';
+import { FullscreenRuntimeMode } from '../engine/browserAdapt';
 import { SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
 import { countEnabledSubsystems } from '../engine/perfMonitor';
 import { OfflineIndicator } from './OfflineIndicator';
@@ -20,6 +24,9 @@ interface PauseModalProps {
   gravityScale: number;
   config: SandboxConfig;
   newTabUrl: string;
+  fullscreenMode?: FullscreenRuntimeMode;
+  onToggleFullscreen?: () => void;
+  onOpenShare?: () => void;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onStepOnce?: () => void;
   onPrepareNewTab: () => void;
@@ -41,6 +48,9 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   gravityScale,
   config,
   newTabUrl,
+  fullscreenMode = 'off',
+  onToggleFullscreen,
+  onOpenShare,
   onUpdateConfig,
   onStepOnce,
   onPrepareNewTab,
@@ -268,13 +278,53 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               生成新星球并重置
             </button>
 
+            {onOpenShare && (
+              <button
+                type="button"
+                data-testid="pause-share-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenShare();
+                }}
+                className="w-full py-2 px-2 rounded-xs border border-cyan-500/60 bg-cyan-950/40 hover:bg-cyan-900/60 text-cyan-100 text-xs font-medium transition-colors cursor-pointer flex items-center justify-center gap-1.5 truncate"
+              >
+                <Share2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">智能分享 / 复制链接</span>
+              </button>
+            )}
+
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                data-testid="pause-fullscreen-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleFullscreen();
+                }}
+                className={`w-full py-2 px-2 rounded-xs border text-xs font-medium transition-colors cursor-pointer flex items-center justify-center gap-1.5 truncate ${
+                  fullscreenMode !== 'off'
+                    ? 'border-emerald-400 bg-emerald-950/60 text-emerald-100'
+                    : 'border-slate-700 hover:border-emerald-400/70 text-slate-200'
+                }`}
+              >
+                {fullscreenMode !== 'off' ? (
+                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                )}
+                <span className="truncate">
+                  {fullscreenMode !== 'off' ? '退出全屏模式' : '强制全屏视图'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onReturnTitle();
               }}
-              className="col-span-2 sm:col-span-2 w-full py-2 px-2 rounded-xs border border-slate-800 hover:border-slate-600 text-slate-400 hover:text-slate-200 text-xs transition-colors cursor-pointer"
+              className="col-span-2 sm:col-span-3 w-full py-2 px-2 rounded-xs border border-slate-800 hover:border-slate-600 text-slate-400 hover:text-slate-200 text-xs transition-colors cursor-pointer"
             >
               返回主标题界面
             </button>

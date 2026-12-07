@@ -9,17 +9,21 @@ import {
   EyeOff,
   Grid,
   LayoutGrid,
+  Maximize2,
+  Minimize2,
   Move,
   PanelRightClose,
   PanelRightOpen,
   Plus,
   RotateCcw,
   Save,
+  Share2,
   Shuffle,
   SlidersHorizontal,
   Star,
   Trash2,
 } from 'lucide-react';
+import { FullscreenRuntimeMode } from '../engine/browserAdapt';
 import { PlayerLocomotionMode, UiLayoutMode } from '../engine/locomotion';
 import { BackendDiagnosticInfo } from '../engine/perfMonitor';
 import {
@@ -72,6 +76,7 @@ interface TitleOverlayProps {
   playerScale?: number;
   qualityTier?: RenderQualityPreset;
   iconOnlyMode?: boolean;
+  fullscreenMode?: FullscreenRuntimeMode;
   onGenerateAndEnter: (seedConfig: PlanetSeedConfig, openCompanion?: boolean) => void;
   onLoadSaveSlot: (slotId: string) => void;
   onDeleteSaveSlot: (slotId: string) => void;
@@ -81,6 +86,8 @@ interface TitleOverlayProps {
   onChangePlayerScale?: (scale: number) => void;
   onChangeQualityTier?: (tier: RenderQualityPreset) => void;
   onToggleIconOnlyMode?: () => void;
+  onToggleFullscreen?: () => void;
+  onOpenShare?: () => void;
 }
 
 type TileTab = 'all' | 'pinned' | 'widgets' | 'saves';
@@ -98,6 +105,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   playerScale: propPlayerScale,
   qualityTier: propQualityTier,
   iconOnlyMode: propIconOnlyMode,
+  fullscreenMode = 'off',
   onGenerateAndEnter,
   onLoadSaveSlot,
   onDeleteSaveSlot,
@@ -107,6 +115,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onChangePlayerScale,
   onChangeQualityTier,
   onToggleIconOnlyMode,
+  onToggleFullscreen,
+  onOpenShare,
 }) => {
   const [tiles, setTiles] = useState<PlanetTileItem[]>(() => {
     const loaded = loadSeedTiles();
@@ -818,6 +828,46 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <BookOpen className="w-3.5 h-3.5 text-amber-300 shrink-0" />
             {!iconOnlyMode && <span>陪娃模式</span>}
           </button>
+
+          {onOpenShare && (
+            <button
+              type="button"
+              data-testid="title-share-btn"
+              onClick={onOpenShare}
+              title="智能分享链接 / 复制安装链接"
+              aria-label="智能分享链接"
+              className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border border-sky-500/65 bg-sky-950/55 hover:bg-sky-900/65 text-[11px] font-medium text-sky-100 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer`}
+            >
+              <Share2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              {!iconOnlyMode && <span>分享</span>}
+            </button>
+          )}
+
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              data-testid="title-fullscreen-btn"
+              onClick={onToggleFullscreen}
+              title={
+                fullscreenMode !== 'off'
+                  ? `退出全屏 (${fullscreenMode === 'software' ? '软件强制全屏' : '原生全屏'})`
+                  : '强制全屏沉浸视口'
+              }
+              aria-label={fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}
+              className={`h-7 ${iconOnlyMode ? 'w-7 px-0 justify-center' : 'px-2'} rounded-xs border text-[11px] font-medium transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                fullscreenMode !== 'off'
+                  ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100'
+                  : 'border-slate-700/90 bg-[#0d1322] text-slate-200 hover:border-emerald-400/80'
+              }`}
+            >
+              {fullscreenMode !== 'off' ? (
+                <Minimize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              )}
+              {!iconOnlyMode && <span>{fullscreenMode !== 'off' ? '退全屏' : '全屏'}</span>}
+            </button>
+          )}
 
           <a
             href={selectedLaunchUrl}

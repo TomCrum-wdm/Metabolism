@@ -1,4 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Minimize2 } from 'lucide-react';
+import {
+  DEFAULT_BROWSER_ADAPT_CONFIG,
+} from './engine/browserAdapt';
+import { useBrowserPrecisionAdapt } from './hooks/useBrowserPrecisionAdapt';
+import { SmartShareModal } from './components/SmartShareModal';
+import { CustomContextMenu } from './components/CustomContextMenu';
+import { RadialMarkingMenu } from './components/RadialMarkingMenu';
+import { NativeBrowserMenuPanel } from './components/NativeBrowserMenuPanel';
 import {
   decodeSeedCode,
   DEFAULT_SEED_CONFIG,
@@ -233,6 +242,9 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     orbitCameraUnlocked: prefs.orbitCameraUnlocked ?? false,
     smartCameraEnabled: prefs.smartCameraEnabled ?? true,
     showGyroscopeHud: prefs.showGyroscopeHud ?? true,
+    browserAdapt: prefs.browserAdapt
+      ? { ...DEFAULT_BROWSER_ADAPT_CONFIG, ...prefs.browserAdapt }
+      : { ...DEFAULT_BROWSER_ADAPT_CONFIG },
   };
 }
 
@@ -400,6 +412,7 @@ export default function App() {
   );
   const [directorProgramRect, setDirectorProgramRect] = useState<ProgramRect | null>(null);
   const [shotToast, setShotToast] = useState<string | null>(null);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [seedVersion, setSeedVersion] = useState(0);
   const [genProgress, setGenProgress] = useState<GenerationProgress | null>(null);
   const [surveyTab, setSurveyTab] = useState<SurveyPanelTab>('pins');
@@ -411,6 +424,16 @@ export default function App() {
   const [lockedAttitude, setLockedAttitude] = useState<GeologicalAttitude | null>(null);
   const [companionProgress, setCompanionProgress] = useState<CompanionProgress>(
     () => loadCompanionProgress(),
+  );
+
+  const notifyPrecisionToast = useCallback((msg: string) => {
+    setShotToast(msg);
+    window.setTimeout(() => setShotToast(null), 2400);
+  }, []);
+
+  const browserAdapt = useBrowserPrecisionAdapt(
+    config.browserAdapt,
+    notifyPrecisionToast,
   );
 
   // Responsive viewport & strict 1:1 square stage tracking
@@ -515,6 +538,8 @@ export default function App() {
     rightTab,
     isMobileLandscape,
     layoutPlan.mobileLeftPaneWidthPx,
+    browserAdapt.zenViewport,
+    browserAdapt.fullscreenMode,
   ]);
 
   useEffect(() => {
@@ -765,6 +790,7 @@ export default function App() {
       smartCameraEnabled: config.smartCameraEnabled ?? true,
       showGyroscopeHud: config.showGyroscopeHud ?? true,
       simSubsystems: resolveSimSubsystems(config.simSubsystems),
+      browserAdapt: browserAdapt.adaptConfig,
     });
   }, [
     autoSaveEnabled,
@@ -796,6 +822,7 @@ export default function App() {
     config.smartCameraEnabled,
     config.showGyroscopeHud,
     config.simSubsystems,
+    browserAdapt.adaptConfig,
   ]);
 
   // Sync 3D surveying pins/transect/borehole/clinometer overlays to engine
@@ -1676,12 +1703,16 @@ export default function App() {
         handleUpdateConfig({ showGyroscopeHud: next });
         setShotToast(next ? '已显示三维陀螺仪姿态仪 [F7]' : '已隐藏三维陀螺仪姿态仪 [F7]');
         window.setTimeout(() => setShotToast(null), 1700);
+      } else if (e.code === 'F11') {
+        e.preventDefault();
+        void browserAdapt.toggleFullscreen();
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    browserAdapt,
     directorOpen,
     directorPreviewing,
     handleChangeLocomotionMode,
@@ -1787,6 +1818,9 @@ export default function App() {
           uiLayoutMode={uiLayoutMode}
           iconOnlyMode={effectiveIconOnlyMode}
           newTabUrl={newTabUrl}
+          browserCaps={browserAdapt.capabilities}
+          fullscreenMode={browserAdapt.fullscreenMode}
+          zenViewport={browserAdapt.zenViewport}
           onUpdateConfig={handleUpdateConfig}
           onChangeLocomotionMode={handleChangeLocomotionMode}
           onChangeUiLayoutMode={handleChangeUiLayoutMode}
@@ -1799,6 +1833,9 @@ export default function App() {
           onResetAllDefaults={handleResetAllDefaults}
           onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
           onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
+          onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+          onToggleZenViewport={() => void browserAdapt.toggleZenViewport()}
+          onOpenShareModal={() => setShareModalOpen(true)}
           onOpenCompanion={() => selectRightTab('companion')}
           onClose={() => setRightTab(null)}
         />
@@ -2085,7 +2122,7 @@ export default function App() {
       />
     ) : null;
 
-  const showHud = phase === 'playing' && !directorOpen;
+  const showHud = phase === 'playing' && !directorOpen && !browserAdapt.zenViewport;
   const showWorkstationChrome = showHud && uiLayoutMode === 'workstation';
   const showDesktopWorkstationChrome = showWorkstationChrome && !isMobileUi;
   const showMobileWorkstationChrome = showWorkstationChrome && isMobileUi;
@@ -2116,6 +2153,9 @@ export default function App() {
           uiLayoutMode={uiLayoutMode}
           iconOnlyMode={iconOnlyMode}
           newTabUrl={newTabUrl}
+          fullscreenMode={browserAdapt.fullscreenMode}
+          onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+          onOpenShare={() => setShareModalOpen(true)}
           onToggleSystem={() => selectRightTab('system')}
           onToggleDirector={() => setDirectorOpen((v) => !v)}
           onQuickScreenshot={() => void handleQuickScreenshot()}
@@ -2147,6 +2187,9 @@ export default function App() {
           directorPreviewing={directorPreviewing}
           activeSheet={mobileSheet}
           iconOnlyMode={effectiveIconOnlyMode}
+          fullscreenMode={browserAdapt.fullscreenMode}
+          onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+          onOpenShare={() => setShareModalOpen(true)}
           onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onChangeActiveSheet={setMobileSheet}
           onSelectRightTab={setRightTab}
@@ -2162,11 +2205,10 @@ export default function App() {
         />
       )}
 
-      {phase === 'playing' &&
+      {showHud &&
         isMobileUi &&
         !isMobileLandscape &&
-        !mapsOpen &&
-        !directorOpen && (
+        !mapsOpen && (
           <MobileControlWidgetRack
             telemetry={telemetry}
             config={config}
@@ -2255,6 +2297,10 @@ export default function App() {
             }
             onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
             onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
+            fullscreenMode={browserAdapt.fullscreenMode}
+            onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+            onOpenShare={() => setShareModalOpen(true)}
+            onOpenBrowserSettings={() => selectRightTab('system')}
             legendNode={legendElement}
             inspectorContent={renderActiveInspectorContent()}
           />
@@ -2494,6 +2540,10 @@ export default function App() {
             onReselectLanding={() => engineRef.current?.reselectLandingSite()}
             onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
             onStopDirectorPreview={handleStopDirectorPreview}
+            fullscreenMode={browserAdapt.fullscreenMode}
+            onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+            onOpenShare={() => setShareModalOpen(true)}
+            onOpenBrowserSettings={() => selectRightTab('system')}
             legendNode={legendElement}
             inspectorContent={renderActiveInspectorContent()}
           />
@@ -2538,6 +2588,10 @@ export default function App() {
           }
           onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
           onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
+          fullscreenMode={browserAdapt.fullscreenMode}
+          onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+          onOpenShare={() => setShareModalOpen(true)}
+          onOpenBrowserSettings={() => selectRightTab('system')}
           newTabUrl={newTabUrl}
           kidSafeGuard={companionProgress.kidSafeGuard}
           legendNode={legendElement}
@@ -2568,7 +2622,10 @@ export default function App() {
           playerScale={config.playerScale}
           qualityTier={config.renderQuality.preset}
           iconOnlyMode={effectiveIconOnlyMode}
+          fullscreenMode={browserAdapt.fullscreenMode}
           onToggleIconOnlyMode={handleToggleIconOnlyMode}
+          onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+          onOpenShare={() => setShareModalOpen(true)}
           onGenerateAndEnter={(cfg, openComp) => void handleGenerateWithSeed(cfg, openComp)}
           onLoadSaveSlot={(id) => void handleLoadSlot(id)}
           onDeleteSaveSlot={(id) => void handleDeleteSlot(id)}
@@ -2587,7 +2644,7 @@ export default function App() {
         />
       )}
 
-      {phase === 'playing' && touchEnabled && (
+      {phase === 'playing' && touchEnabled && !browserAdapt.zenViewport && (
         <TouchControlsOverlay
           cameraMode={config.cameraMode}
           locomotionMode={config.locomotionMode}
@@ -2639,8 +2696,24 @@ export default function App() {
       )}
 
       {shotToast && (
-        <div className="fixed top-10 right-14 z-30 pointer-events-none px-3 py-1.5 rounded-xs border border-emerald-500/60 bg-[#080c15] text-xs text-emerald-200 font-mono-tabular">
+        <div className="fixed top-10 right-14 z-[60] pointer-events-none px-3 py-1.5 rounded-xs border border-emerald-500/60 bg-[#080c15] text-xs text-emerald-200 font-mono-tabular shadow-xl">
           {shotToast}
+        </div>
+      )}
+
+      {browserAdapt.nativeContextArmed && !browserAdapt.nativeMenuPanel && (
+        <div
+          data-testid="native-context-armed-chip"
+          className="fixed top-10 left-1/2 -translate-x-1/2 z-[60] px-2.5 py-1 rounded-xs border border-amber-400/75 bg-[#0a0f1d]/95 text-[11px] text-amber-100 shadow-xl flex items-center gap-2 select-none"
+        >
+          <span>原生右键/长按已放行</span>
+          <button
+            type="button"
+            onClick={browserAdapt.cancelNativeContextArm}
+            className="px-1.5 py-0.5 rounded-xs border border-amber-500/50 bg-amber-950/60 hover:bg-amber-900/70 text-[10px] text-amber-200 cursor-pointer"
+          >
+            取消
+          </button>
         </div>
       )}
 
@@ -2667,9 +2740,12 @@ export default function App() {
           gravityScale={config.gravityScale}
           config={config}
           newTabUrl={newTabUrl}
+          fullscreenMode={browserAdapt.fullscreenMode}
           onUpdateConfig={handleUpdateConfig}
           onStepOnce={() => engineRef.current?.stepSimulationOnce()}
           onPrepareNewTab={handlePrepareNewTab}
+          onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+          onOpenShare={() => setShareModalOpen(true)}
           onResume={() => setPhase('playing')}
           onQuickSave={handleQuickSave}
           onOpenSeedModal={() => setSeedModalOpen(true)}
@@ -2677,6 +2753,103 @@ export default function App() {
           onReturnTitle={() => setPhase('title')}
         />
       )}
+
+      {phase === 'playing' && browserAdapt.zenViewport && (
+        <button
+          type="button"
+          data-testid="exit-zen-fullscreen-btn"
+          onClick={() => void browserAdapt.toggleZenViewport()}
+          className="fixed bottom-4 right-4 z-40 h-9 px-3 rounded-xs border border-emerald-400/80 bg-[#080c15]/90 backdrop-blur-md text-xs font-medium text-emerald-100 hover:bg-emerald-950/80 shadow-xl flex items-center gap-1.5 cursor-pointer"
+        >
+          <Minimize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+          <span>退出纯享全屏</span>
+        </button>
+      )}
+
+      <SmartShareModal
+        open={shareModalOpen}
+        seedConfig={currentSeedConfig}
+        waterParticles={telemetry.waterParticles}
+        capabilities={browserAdapt.capabilities}
+        onPrepareNewTab={handlePrepareNewTab}
+        onNotify={notifyPrecisionToast}
+        onClose={() => setShareModalOpen(false)}
+      />
+
+      <CustomContextMenu
+        position={browserAdapt.contextMenu}
+        telemetry={telemetry}
+        simPaused={config.simPaused}
+        fullscreenMode={browserAdapt.fullscreenMode}
+        iconOnlyMode={effectiveIconOnlyMode}
+        onFocusHere={() => engineRef.current?.focusCameraAtPointer()}
+        onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+        onNextCameraMode={() =>
+          handleUpdateConfig({ cameraMode: NEXT_CAMERA[configRef.current.cameraMode] })
+        }
+        onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
+        onOpenRadialMenu={(group, x, y) => browserAdapt.openRadialMenu(group, x, y, 'menu')}
+        onToggleUiLayout={() =>
+          handleChangeUiLayoutMode(uiLayoutMode === 'spore' ? 'workstation' : 'spore')
+        }
+        onShowNativeBrowserMenu={(x, y) => browserAdapt.openNativeBrowserMenuPanel(x, y)}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onToggleSimPause={() =>
+          handleUpdateConfig({ simPaused: !configRef.current.simPaused })
+        }
+        onQuickScreenshot={() => void handleQuickScreenshot()}
+        onOpenSmartShare={() => setShareModalOpen(true)}
+        onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+        onToggleIconOnly={handleToggleIconOnlyMode}
+        onOpenBrowserSettings={() => {
+          if (phaseRef.current !== 'playing') {
+            setPhase('playing');
+            document.body.dataset.state = 'playing';
+            engineRef.current?.setPhase('playing');
+          }
+          setRightTab('system');
+        }}
+        onClose={browserAdapt.closeContextMenu}
+      />
+
+      <NativeBrowserMenuPanel
+        position={browserAdapt.nativeMenuPanel}
+        capabilities={browserAdapt.capabilities}
+        onNotify={notifyPrecisionToast}
+        onClose={() => {
+          browserAdapt.closeNativeMenuPanel();
+          browserAdapt.cancelNativeContextArm();
+        }}
+      />
+
+      <RadialMarkingMenu
+        state={browserAdapt.radialMenu}
+        cameraMode={config.cameraMode}
+        locomotionMode={config.locomotionMode}
+        terrainOverlay={config.terrainOverlay}
+        activeToolId={activeTool.id}
+        simPaused={config.simPaused}
+        isFullscreen={browserAdapt.fullscreenMode !== 'off'}
+        iconOnlyMode={effectiveIconOnlyMode}
+        onSelectCameraMode={(mode) => handleUpdateConfig({ cameraMode: mode })}
+        onSelectLocomotionMode={handleChangeLocomotionMode}
+        onSelectTerrainOverlay={(mode) => handleUpdateConfig({ terrainOverlay: mode })}
+        onSelectToolId={handleSelectToolById}
+        onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+        onToggleOrbitUnlock={() =>
+          handleUpdateConfig({ orbitCameraUnlocked: !configRef.current.orbitCameraUnlocked })
+        }
+        onOpenSmartShare={() => setShareModalOpen(true)}
+        onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+        onToggleSimPause={() =>
+          handleUpdateConfig({ simPaused: !configRef.current.simPaused })
+        }
+        onShowNativeBrowserMenu={(x, y) => browserAdapt.openNativeBrowserMenuPanel(x, y)}
+        onSwitchGroup={browserAdapt.switchRadialGroup}
+        onReleaseGesturePin={browserAdapt.releaseRadialGesturePin}
+        onClose={browserAdapt.closeRadialMenu}
+      />
 
       {seedModalOpen && (
         <WorldSeedModal

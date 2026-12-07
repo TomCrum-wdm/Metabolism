@@ -1,0 +1,468 @@
+import { buildNewTabLaunchUrl } from './persistence';
+import { PlanetSeedConfig } from './voxelPlanet';
+
+export interface BrowserAdaptConfig {
+  disableBrowserZoom: boolean;
+  disableTextSelection: boolean;
+  customContextMenu: boolean;
+  disableBrowserGestures: boolean;
+  forceFullscreenFallback: boolean;
+  visualViewportLock: boolean;
+}
+
+export const DEFAULT_BROWSER_ADAPT_CONFIG: BrowserAdaptConfig = {
+  disableBrowserZoom: true,
+  disableTextSelection: true,
+  customContextMenu: true,
+  disableBrowserGestures: true,
+  forceFullscreenFallback: true,
+  visualViewportLock: true,
+};
+
+export type FullscreenRuntimeMode = 'off' | 'native' | 'software';
+
+export interface BrowserCapabilities {
+  isStandalonePwa: boolean;
+  isInIframe: boolean;
+  isMobileEdge: boolean;
+  isIOS: boolean;
+  isAndroid: boolean;
+  nativeFullscreenSupported: boolean;
+  webShareSupported: boolean;
+  clipboardSupported: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
+export interface SmartSharePayload {
+  title: string;
+  text: string;
+  directUrl: string;
+  homeUrl: string;
+  copyBundleText: string;
+}
+
+export interface BrowserCapabilityProbeEnv {
+  userAgent?: string;
+  standalone?: boolean;
+  displayModeStandalone?: boolean;
+  inIframe?: boolean;
+  fullscreenEnabled?: boolean;
+  hasRequestFullscreen?: boolean;
+  hasNavigatorShare?: boolean;
+  hasClipboardWrite?: boolean;
+  viewportWidth?: number;
+  viewportHeight?: number;
+}
+
+export function resolveBrowserAdaptConfig(
+  partial?: Partial<BrowserAdaptConfig> | null,
+): BrowserAdaptConfig {
+  return {
+    disableBrowserZoom:
+      partial?.disableBrowserZoom ?? DEFAULT_BROWSER_ADAPT_CONFIG.disableBrowserZoom,
+    disableTextSelection:
+      partial?.disableTextSelection ?? DEFAULT_BROWSER_ADAPT_CONFIG.disableTextSelection,
+    customContextMenu:
+      partial?.customContextMenu ?? DEFAULT_BROWSER_ADAPT_CONFIG.customContextMenu,
+    disableBrowserGestures:
+      partial?.disableBrowserGestures ??
+      DEFAULT_BROWSER_ADAPT_CONFIG.disableBrowserGestures,
+    forceFullscreenFallback:
+      partial?.forceFullscreenFallback ??
+      DEFAULT_BROWSER_ADAPT_CONFIG.forceFullscreenFallback,
+    visualViewportLock:
+      partial?.visualViewportLock ?? DEFAULT_BROWSER_ADAPT_CONFIG.visualViewportLock,
+  };
+}
+
+export function detectBrowserCapabilities(
+  env?: BrowserCapabilityProbeEnv,
+): BrowserCapabilities {
+  const hasWin = typeof window !== 'undefined';
+  const hasDoc = typeof document !== 'undefined';
+  const hasNav = typeof navigator !== 'undefined';
+
+  const ua = env?.userAgent ?? (hasNav ? navigator.userAgent : '');
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const isAndroid = /Android/i.test(ua);
+  const isMobileEdge =
+    /EdgA|EdgiOS/i.test(ua) || (/Edg\//i.test(ua) && (isAndroid || isIOS || /Mobile/i.test(ua)));
+
+  const displayModeStandalone =
+    env?.displayModeStandalone ??
+    (hasWin && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches
+      : false);
+
+  const navStandalone =
+    env?.standalone ??
+    (hasNav ? Boolean((navigator as { standalone?: boolean }).standalone) : false);
+
+  const isStandalonePwa = Boolean(displayModeStandalone || navStandalone);
+
+  let isInIframe = false;
+  if (env?.inIframe !== undefined) {
+    isInIframe = env.inIframe;
+  } else if (hasWin) {
+    try {
+      isInIframe = window.self !== window.top;
+    } catch {
+      isInIframe = true;
+    }
+  }
+
+  const root = hasDoc
+    ? (document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+        mozRequestFullScreen?: () => Promise<void> | void;
+        msRequestFullscreen?: () => Promise<void> | void;
+      })
+    : null;
+
+  const docFlags = hasDoc
+    ? (document as Document & {
+        webkitFullscreenEnabled?: boolean;
+        mozFullScreenEnabled?: boolean;
+        msFullscreenEnabled?: boolean;
+      })
+    : null;
+
+  const hasReqFs =
+    env?.hasRequestFullscreen ??
+    Boolean(
+      root &&
+        (typeof root.requestFullscreen === 'function' ||
+          typeof root.webkitRequestFullscreen === 'function' ||
+          typeof root.mozRequestFullScreen === 'function' ||
+          typeof root.msRequestFullscreen === 'function'),
+    );
+
+  const fsEnabledFlag =
+    env?.fullscreenEnabled ??
+    Boolean(
+      docFlags &&
+        (docFlags.fullscreenEnabled ??
+          docFlags.webkitFullscreenEnabled ??
+          docFlags.mozFullScreenEnabled ??
+          docFlags.msFullscreenEnabled ??
+          false),
+    );
+
+  // iOS Safari (and iOS Edge WebKit wrapper) never supports element Fullscreen API reliably
+  const nativeFullscreenSupported = Boolean(hasReqFs && fsEnabledFlag && !isIOS);
+
+  const webShareSupported =
+    env?.hasNavigatorShare ?? (hasNav && typeof navigator.share === 'function');
+  const clipboardSupported =
+    env?.hasClipboardWrite ??
+    (hasNav && Boolean(navigator.clipboard && typeof navigator.clipboard.writeText === 'function'));
+
+  const vv = hasWin ? window.visualViewport : null;
+  const viewportWidth =
+    env?.viewportWidth ?? Math.round(vv?.width ?? (hasWin ? window.innerWidth : 1280));
+  const viewportHeight =
+    env?.viewportHeight ?? Math.round(vv?.height ?? (hasWin ? window.innerHeight : 800));
+
+  return {
+    isStandalonePwa,
+    isInIframe,
+    isMobileEdge,
+    isIOS,
+    isAndroid,
+    nativeFullscreenSupported,
+    webShareSupported,
+    clipboardSupported,
+    viewportWidth,
+    viewportHeight,
+  };
+}
+
+export function resolveFullscreenStrategy(
+  caps: Pick<BrowserCapabilities, 'nativeFullscreenSupported' | 'isMobileEdge' | 'isInIframe'>,
+  forceFullscreenFallback: boolean,
+): 'native' | 'software_forced' | 'none' {
+  if (caps.nativeFullscreenSupported) {
+    return 'native';
+  }
+  return forceFullscreenFallback ? 'software_forced' : 'none';
+}
+
+export function buildViewportMetaContent(disableBrowserZoom: boolean): string {
+  if (disableBrowserZoom) {
+    return 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+  }
+  return 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+}
+
+export function shouldBlockEdgeSwipeStart(
+  clientX: number,
+  viewportWidth: number,
+  edgeThresholdPx = 22,
+): boolean {
+  if (viewportWidth <= 0) return false;
+  return clientX <= edgeThresholdPx || clientX >= viewportWidth - edgeThresholdPx;
+}
+
+export function isEditableOrSelectableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as HTMLElement & { nodeType?: number; parentElement?: HTMLElement | null };
+  const element: HTMLElement | null =
+    el.nodeType === 3 ? el.parentElement ?? null : (el as HTMLElement);
+  if (!element || typeof element.tagName !== 'string') return false;
+  const tag = element.tagName.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION') {
+    return true;
+  }
+  if (element.isContentEditable) return true;
+  if (typeof element.closest === 'function') {
+    if (
+      element.closest(
+        'input, textarea, select, [contenteditable="true"], [data-allow-select="true"], [data-native-context="true"]',
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function clampContextMenuPosition(
+  clientX: number,
+  clientY: number,
+  menuWidth: number,
+  menuHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  marginPx = 8,
+): { x: number; y: number } {
+  const maxX = Math.max(marginPx, viewportWidth - menuWidth - marginPx);
+  const maxY = Math.max(marginPx, viewportHeight - menuHeight - marginPx);
+  return {
+    x: Math.round(Math.min(Math.max(marginPx, clientX), maxX)),
+    y: Math.round(Math.min(Math.max(marginPx, clientY), maxY)),
+  };
+}
+
+export function buildHomeAppUrl(baseHref?: string): string {
+  const href =
+    baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'https://terrasphere.app/');
+  try {
+    const url = new URL(href);
+    url.search = '';
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return '/';
+  }
+}
+
+export function buildSmartSharePayload(
+  seedCfg: PlanetSeedConfig,
+  opts?: {
+    slotId?: string;
+    waterParticles?: number;
+    baseHref?: string;
+  },
+): SmartSharePayload {
+  const directUrl =
+    opts?.baseHref !== undefined
+      ? (() => {
+          try {
+            const u = new URL(opts.baseHref);
+            u.searchParams.set('autostart', '1');
+            u.searchParams.set('seed', String(seedCfg.seed));
+            return u.toString();
+          } catch {
+            return buildNewTabLaunchUrl(seedCfg, opts?.slotId);
+          }
+        })()
+      : buildNewTabLaunchUrl(seedCfg, opts?.slotId);
+
+  const homeUrl = buildHomeAppUrl(opts?.baseHref);
+  const waterInfo =
+    opts?.waterParticles !== undefined
+      ? ` · 水体 ${Math.round(opts.waterParticles)}`
+      : ` · 含水 ${Math.round(seedCfg.waterFill * 100)}%`;
+
+  const title = `TerraSphere 星球造物沙盒 · 种子 #${seedCfg.seed}`;
+  const text = `我在 TerraSphere 构建了一颗行星（种子 #${seedCfg.seed} · R=${seedCfg.radius}m${waterInfo}），点击链接即可直接进入三维体素与流体沙盒：`;
+  const copyBundleText = `${title}\n${text}\n${directUrl}`;
+
+  return {
+    title,
+    text,
+    directUrl,
+    homeUrl,
+    copyBundleText,
+  };
+}
+
+export async function copyTextReliable(text: string): Promise<boolean> {
+  if (!text) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback to execCommand below (handles restricted PWA / iframe / HTTP contexts)
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('data-allow-select', 'true');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    ta.style.userSelect = 'text';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function triggerSmartNativeShare(
+  payload: Pick<SmartSharePayload, 'title' | 'text' | 'directUrl'>,
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return 'unsupported';
+  }
+  try {
+    await navigator.share({
+      title: payload.title,
+      text: payload.text,
+      url: payload.directUrl,
+    });
+    return 'shared';
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    return 'unsupported';
+  }
+}
+
+export function getActiveFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null;
+  const doc = document as Document & {
+    webkitFullscreenElement?: Element | null;
+    mozFullScreenElement?: Element | null;
+    msFullscreenElement?: Element | null;
+  };
+  return (
+    doc.fullscreenElement ??
+    doc.webkitFullscreenElement ??
+    doc.mozFullScreenElement ??
+    doc.msFullscreenElement ??
+    null
+  );
+}
+
+export async function attemptNativeFullscreen(): Promise<boolean> {
+  if (typeof document === 'undefined') return false;
+  const el = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: (opts?: { navigationUI?: 'hide' | 'show' | 'auto' }) => Promise<void> | void;
+    mozRequestFullScreen?: () => Promise<void> | void;
+    msRequestFullscreen?: () => Promise<void> | void;
+  };
+  try {
+    if (typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen({ navigationUI: 'hide' });
+      } catch {
+        await el.requestFullscreen();
+      }
+      return Boolean(getActiveFullscreenElement());
+    }
+    if (typeof el.webkitRequestFullscreen === 'function') {
+      await el.webkitRequestFullscreen({ navigationUI: 'hide' });
+      return Boolean(getActiveFullscreenElement());
+    }
+    if (typeof el.mozRequestFullScreen === 'function') {
+      await el.mozRequestFullScreen();
+      return Boolean(getActiveFullscreenElement());
+    }
+    if (typeof el.msRequestFullscreen === 'function') {
+      await el.msRequestFullscreen();
+      return Boolean(getActiveFullscreenElement());
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function attemptExitNativeFullscreen(): Promise<void> {
+  if (typeof document === 'undefined') return;
+  if (!getActiveFullscreenElement()) return;
+  const doc = document as Document & {
+    webkitExitFullscreen?: () => Promise<void> | void;
+    mozCancelFullScreen?: () => Promise<void> | void;
+    msExitFullscreen?: () => Promise<void> | void;
+  };
+  try {
+    if (typeof doc.exitFullscreen === 'function') {
+      await doc.exitFullscreen();
+    } else if (typeof doc.webkitExitFullscreen === 'function') {
+      await doc.webkitExitFullscreen();
+    } else if (typeof doc.mozCancelFullScreen === 'function') {
+      await doc.mozCancelFullScreen();
+    } else if (typeof doc.msExitFullscreen === 'function') {
+      await doc.msExitFullscreen();
+    }
+  } catch {
+    // ignore browser errors while exiting
+  }
+}
+
+export function syncVisualViewportCssVar(lockEnabled: boolean): { width: number; height: number } {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return { width: 1280, height: 800 };
+  }
+  const vv = window.visualViewport;
+  const width = Math.round(vv?.width ?? window.innerWidth);
+  const height = Math.round(vv?.height ?? window.innerHeight);
+  const root = document.documentElement;
+  if (lockEnabled && height > 0) {
+    root.style.setProperty('--ts-vh', `${height}px`);
+    root.style.setProperty('--ts-vw', `${width}px`);
+    root.setAttribute('data-ts-vv-lock', 'true');
+  } else {
+    root.style.removeProperty('--ts-vh');
+    root.style.removeProperty('--ts-vw');
+    root.removeAttribute('data-ts-vv-lock');
+  }
+  return { width, height };
+}
+
+export function applyBrowserAdaptToDocument(
+  cfg: BrowserAdaptConfig,
+  fullscreenMode: FullscreenRuntimeMode,
+): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+
+  const meta = document.querySelector('meta[name="viewport"]');
+  if (meta) {
+    meta.setAttribute('content', buildViewportMetaContent(cfg.disableBrowserZoom));
+  }
+
+  root.setAttribute('data-ts-no-zoom', cfg.disableBrowserZoom ? 'true' : 'false');
+  root.setAttribute('data-ts-no-select', cfg.disableTextSelection ? 'true' : 'false');
+  root.setAttribute('data-ts-no-gestures', cfg.disableBrowserGestures ? 'true' : 'false');
+  root.setAttribute(
+    'data-ts-forced-fullscreen',
+    fullscreenMode === 'software' || fullscreenMode === 'native' ? 'true' : 'false',
+  );
+}

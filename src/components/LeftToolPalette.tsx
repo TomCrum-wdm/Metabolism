@@ -121,7 +121,10 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
       }`}
     >
       {/* Palette Header */}
-      <div className="h-7 px-1.5 border-b border-slate-800 bg-[#0b101d] flex items-center justify-between gap-1 shrink-0">
+      <div
+        data-radial-group="tools"
+        className="h-7 px-1.5 border-b border-slate-800 bg-[#0b101d] flex items-center justify-between gap-1 shrink-0"
+      >
         {expanded && !iconOnlyMode && (
           <span className="font-display text-[10.5px] font-semibold tracking-wide text-slate-200 pl-1 whitespace-nowrap">
             工具箱 · {tools.length}
@@ -202,7 +205,10 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
       )}
 
       {/* Tool Grid / Icon Stack */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-1.5">
+      <div
+        data-radial-group="tools"
+        className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-1.5"
+      >
         {visibleGroups.map((sec, idx) => (
           <div
             key={sec.group}

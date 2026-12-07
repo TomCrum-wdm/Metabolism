@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Smartphone,
   X,
 } from 'lucide-react';
+import { copyTextReliable } from '../engine/browserAdapt';
 import { useAppUpdate } from '../pwa/useAppUpdate';
 import { usePWAInstall } from '../pwa/usePWAInstall';
 
@@ -24,6 +27,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     usePWAInstall();
   const { swRegistered, offlineReady, current } = useAppUpdate();
   const [showGuideModal, setShowGuideModal] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   if (isInstalled) {
     return null;
@@ -158,7 +162,28 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               </div>
             )}
 
-            <div className="flex justify-end pt-1 border-t border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800">
+              <button
+                type="button"
+                data-testid="pwa-copy-link-btn"
+                onClick={() => {
+                  void copyTextReliable(targetStandaloneUrl).then((ok) => {
+                    if (ok) {
+                      setCopiedLink(true);
+                      window.setTimeout(() => setCopiedLink(false), 1800);
+                    }
+                  });
+                }}
+                className={`h-8 px-3 rounded-xs border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                  copiedLink
+                    ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
+                    : 'border-cyan-500/60 bg-cyan-950/45 hover:bg-cyan-900/65 text-cyan-100'
+                }`}
+              >
+                {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedLink ? '已复制应用链接' : '复制安装链接'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setShowGuideModal(false)}

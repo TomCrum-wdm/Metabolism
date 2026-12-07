@@ -24,13 +24,17 @@ import {
   Lock,
   Magnet,
   Map as MapIcon,
+  Maximize2,
   Menu,
+  Minimize2,
   Navigation,
   Pause,
   Play,
   Plus,
   Redo2,
   RotateCcw,
+  Share2,
+  ShieldCheck,
   Sliders,
   SlidersHorizontal,
   Sparkles,
@@ -44,6 +48,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { FullscreenRuntimeMode } from '../engine/browserAdapt';
 import { COORD_SYSTEM_SPECS, CoordSystemId } from '../engine/coordinates';
 import {
   formatPlayerScaleLabel,
@@ -114,6 +119,10 @@ interface SporeHudOverlayProps {
   onVirtualOrthoChange: (x: number, y: number, z: number) => void;
   onLevelHorizon?: () => void;
   onTogglePointerLock?: () => void;
+  fullscreenMode?: FullscreenRuntimeMode;
+  onToggleFullscreen?: () => void;
+  onOpenShare?: () => void;
+  onOpenBrowserSettings?: () => void;
   newTabUrl?: string;
   kidSafeGuard?: boolean;
   legendNode?: React.ReactNode;
@@ -215,6 +224,10 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
   onVirtualOrthoChange,
   onLevelHorizon,
   onTogglePointerLock,
+  fullscreenMode = 'off',
+  onToggleFullscreen,
+  onOpenShare,
+  onOpenBrowserSettings,
   newTabUrl,
   kidSafeGuard = false,
   legendNode,
@@ -410,7 +423,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 })}
               </div>
 
-              <div className={`grid gap-1.5 ${iconOnlyMode ? 'grid-cols-5' : 'grid-cols-3'}`}>
+              <div data-radial-group="tools" className={`grid gap-1.5 ${iconOnlyMode ? 'grid-cols-5' : 'grid-cols-3'}`}>
                 {filteredTools.map((tool) => (
                   <button
                     key={tool.id}
@@ -513,7 +526,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
+              <div data-radial-group="locomotion" className="grid grid-cols-3 gap-1.5">
                 {LOCOMOTION_MODES.map((m) => (
                   <button
                     key={m.id}
@@ -652,6 +665,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 </button>
                 <button
                   type="button"
+                  data-radial-group="overlay"
                   onClick={() =>
                     onUpdateConfig({ terrainOverlay: NEXT_OVERLAY[config.terrainOverlay] })
                   }
@@ -717,6 +731,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   <div className="grid grid-cols-3 gap-1.5 text-[11px]">
                     <button
                       type="button"
+                      data-radial-group="camera"
                       onClick={() =>
                         onUpdateConfig({ cameraMode: NEXT_CAMERA_MODE[config.cameraMode] })
                       }
@@ -793,6 +808,47 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       <Hand className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                       <span>触屏:{touchEnabled ? '开' : '关'}</span>
                     </button>
+                    {onOpenShare && (
+                      <button
+                        type="button"
+                        onClick={onOpenShare}
+                        className="h-9 px-2 rounded-sm border border-sky-500/60 bg-sky-950/50 text-sky-100 flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                        <span>智能分享</span>
+                      </button>
+                    )}
+                    {onToggleFullscreen && (
+                      <button
+                        type="button"
+                        onClick={onToggleFullscreen}
+                        className={`h-9 px-2 rounded-sm border flex items-center justify-center gap-1 cursor-pointer ${
+                          fullscreenMode !== 'off'
+                            ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100'
+                            : 'border-slate-700 bg-[#0c1322] text-emerald-200'
+                        }`}
+                      >
+                        {fullscreenMode !== 'off' ? (
+                          <Minimize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                        ) : (
+                          <Maximize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                        )}
+                        <span>{fullscreenMode !== 'off' ? '退全屏' : '强全屏'}</span>
+                      </button>
+                    )}
+                    {onOpenBrowserSettings && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenBrowserSettings();
+                          setLandscapeTab('system');
+                        }}
+                        className="h-9 px-2 rounded-sm border border-cyan-500/50 bg-cyan-950/40 text-cyan-100 flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                        <span>浏览器适配</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="rounded-sm border border-slate-800 bg-[#0b1120] p-2 grid grid-cols-2 gap-1.5 items-center">
@@ -839,7 +895,8 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             <button
               type="button"
               tabIndex={-1}
-              title={`物理场着色：${OVERLAY_LABEL[config.terrainOverlay]} [T]`}
+              data-radial-group="overlay"
+              title={`物理场着色：${OVERLAY_LABEL[config.terrainOverlay]} [T · 长按/右键展开圆环]`}
               aria-label="切换物理着色场"
               onClick={() =>
                 onUpdateConfig({ terrainOverlay: NEXT_OVERLAY[config.terrainOverlay] })
@@ -962,7 +1019,8 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             <button
               type="button"
               tabIndex={-1}
-              title={`视角: ${CAMERA_LABEL[config.cameraMode]} [Tab]`}
+              data-radial-group="camera"
+              title={`视角: ${CAMERA_LABEL[config.cameraMode]} [Tab · 长按/右键展开圆环]`}
               aria-label="切换视角"
               onClick={() =>
                 onUpdateConfig({ cameraMode: NEXT_CAMERA_MODE[config.cameraMode] })
@@ -996,6 +1054,40 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             >
               <Redo2 className="w-3.5 h-3.5" />
             </button>
+            {onOpenShare && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="spore-mobile-share-btn"
+                title="智能分享链接 / 复制 PWA 链接"
+                aria-label="智能分享链接"
+                onClick={onOpenShare}
+                className="w-7 h-7 rounded-sm border border-sky-500/60 bg-sky-950/55 text-sky-200 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="spore-mobile-fullscreen-btn"
+                title={fullscreenMode !== 'off' ? '退出全屏' : '强制全屏沉浸视口'}
+                aria-label={fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}
+                onClick={onToggleFullscreen}
+                className={`w-7 h-7 rounded-sm border flex items-center justify-center shrink-0 cursor-pointer ${
+                  fullscreenMode !== 'off'
+                    ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
+                    : 'border-slate-700/80 bg-[#0d1424] text-emerald-300'
+                }`}
+              >
+                {fullscreenMode !== 'off' ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
             {onToggleIconOnlyMode && (
               <button
                 type="button"
@@ -1169,7 +1261,8 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             type="button"
             tabIndex={-1}
             data-testid="spore-mobile-toolbox-btn"
-            title={`工具箱：${activeTool.name}`}
+            data-radial-group="tools"
+            title={`工具箱：${activeTool.name} (长按/右键展开圆环)`}
             aria-label="Spore 工具箱"
             onClick={() =>
               setMobilePodDrawer((prev) => (prev === 'toolbox' ? null : 'toolbox'))
@@ -1298,7 +1391,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div data-radial-group="locomotion" className="grid grid-cols-3 gap-1.5">
                       {LOCOMOTION_MODES.map((m) => (
                         <button
                           key={m.id}
@@ -1417,6 +1510,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     </div>
 
                     <div
+                      data-radial-group="tools"
                       className={`grid gap-1.5 ${
                         iconOnlyMode
                           ? 'grid-cols-5 sm:grid-cols-8'
@@ -1518,6 +1612,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       </button>
                       <button
                         type="button"
+                        data-radial-group="overlay"
                         onClick={() =>
                           onUpdateConfig({ terrainOverlay: NEXT_OVERLAY[config.terrainOverlay] })
                         }
@@ -1580,6 +1675,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     >
                       <button
                         type="button"
+                        data-radial-group="camera"
                         onClick={() =>
                           onUpdateConfig({ cameraMode: NEXT_CAMERA_MODE[config.cameraMode] })
                         }
@@ -1697,7 +1793,54 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {onOpenShare && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobilePodDrawer(null);
+                            onOpenShare();
+                          }}
+                          className="min-h-10 rounded-md border border-sky-500/60 bg-sky-950/50 text-sky-100 flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Share2 className="w-4 h-4 text-sky-300" />
+                          <span>智能分享</span>
+                        </button>
+                      )}
+                      {onToggleFullscreen && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobilePodDrawer(null);
+                            onToggleFullscreen();
+                          }}
+                          className={`min-h-10 rounded-md border flex items-center justify-center gap-1.5 cursor-pointer ${
+                            fullscreenMode !== 'off'
+                              ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100'
+                              : 'border-slate-700 bg-[#0c1322] text-emerald-200'
+                          }`}
+                        >
+                          {fullscreenMode !== 'off' ? (
+                            <Minimize2 className="w-4 h-4 text-emerald-300" />
+                          ) : (
+                            <Maximize2 className="w-4 h-4 text-emerald-300" />
+                          )}
+                          <span>{fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}</span>
+                        </button>
+                      )}
+                      {onOpenBrowserSettings && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobilePodDrawer(null);
+                            onOpenBrowserSettings();
+                          }}
+                          className="min-h-10 rounded-md border border-cyan-500/50 bg-cyan-950/40 text-cyan-100 flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <ShieldCheck className="w-4 h-4 text-cyan-300" />
+                          <span>浏览器适配</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={onClearWater}
@@ -1839,7 +1982,8 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 <button
                   type="button"
                   tabIndex={-1}
-                  title={`摄像机模式：${CAMERA_LABEL[config.cameraMode]} [Tab]`}
+                  data-radial-group="camera"
+                  title={`摄像机模式：${CAMERA_LABEL[config.cameraMode]} [Tab · 右键/长按展开圆环]`}
                   aria-label="切换摄像机模式"
                   onClick={(e) => {
                     e.currentTarget.blur();
@@ -2034,6 +2178,56 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               <HeartHandshake className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               {!iconOnlyMode && <span>{kidSafeGuard ? '陪娃·守' : '陪娃 [F6]'}</span>}
             </button>
+            {onOpenShare && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="spore-share-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenShare();
+                }}
+                title="智能软件分享 / 复制种子或安装链接"
+                aria-label="智能分享"
+                className={`h-7 rounded-xs border border-sky-500/65 bg-sky-950/55 hover:bg-sky-900/65 text-[10.5px] text-sky-100 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                  iconOnlyMode ? 'w-7 px-0' : 'px-2'
+                }`}
+              >
+                <Share2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                {!iconOnlyMode && <span>分享</span>}
+              </button>
+            )}
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="spore-fullscreen-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleFullscreen();
+                }}
+                title={
+                  fullscreenMode !== 'off'
+                    ? `退出全屏 (${fullscreenMode === 'software' ? '软件强制' : '原生'})`
+                    : '强制全屏视口'
+                }
+                aria-label={fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}
+                className={`h-7 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                  iconOnlyMode ? 'w-7 px-0' : 'px-2'
+                } ${
+                  fullscreenMode !== 'off'
+                    ? 'border-emerald-400 bg-emerald-950/75 text-emerald-100'
+                    : 'border-slate-700 bg-[#0d1424] text-emerald-200 hover:border-emerald-400'
+                }`}
+              >
+                {fullscreenMode !== 'off' ? (
+                  <Minimize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                )}
+                {!iconOnlyMode && <span>{fullscreenMode !== 'off' ? '退全屏' : '全屏'}</span>}
+              </button>
+            )}
             <AppUpdateControl compact iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
             <PWAInstallButton compact iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
           </div>
@@ -2254,7 +2448,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                           : '滞空'}
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-1">
+              <div data-radial-group="locomotion" className="grid grid-cols-3 gap-1">
                 {LOCOMOTION_MODES.map((m) => {
                   const active = telemetry.locomotionMode === m.id;
                   return (
@@ -2546,6 +2740,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               {/* Left 2-row Tool Tile Grid + Materials + Brush Tuning */}
               <div className="flex flex-col gap-1.5 min-w-0">
                 <div
+                  data-radial-group="tools"
                   className={`grid gap-1 max-h-[84px] overflow-y-auto pr-0.5 ${
                     iconOnlyMode
                       ? 'grid-cols-6 sm:grid-cols-8'
@@ -2695,6 +2890,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 <button
                   type="button"
                   tabIndex={-1}
+                  data-radial-group="overlay"
                   aria-label="体素着色场"
                   onClick={(e) => {
                     e.currentTarget.blur();

@@ -2,22 +2,37 @@ import React from 'react';
 import {
   ArrowDownToLine,
   BookOpen,
+  Check,
   Compass,
+  Copy,
   Cpu,
   Crosshair,
   Eye,
   EyeOff,
   LayoutPanelLeft,
   Lock,
+  Maximize2,
+  Minimize2,
   Monitor,
   RefreshCw,
   RotateCcw,
+  Share2,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Unlock,
   UserCheck,
   X,
 } from 'lucide-react';
+import {
+  BrowserAdaptConfig,
+  BrowserCapabilities,
+  copyTextReliable,
+  DEFAULT_BROWSER_ADAPT_CONFIG,
+  detectBrowserCapabilities,
+  FullscreenRuntimeMode,
+  resolveBrowserAdaptConfig,
+} from '../engine/browserAdapt';
 import { formatShortBuildStamp } from '../engine/appVersion';
 import { useAppUpdate } from '../pwa/useAppUpdate';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -70,11 +85,17 @@ interface SystemSettingsPanelProps {
   uiLayoutMode: UiLayoutMode;
   iconOnlyMode?: boolean;
   newTabUrl?: string;
+  browserCaps?: BrowserCapabilities;
+  fullscreenMode?: FullscreenRuntimeMode;
+  zenViewport?: boolean;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
   onChangeUiLayoutMode: (mode: UiLayoutMode) => void;
   onToggleIconOnlyMode?: () => void;
   onOpenCompanion?: () => void;
+  onToggleFullscreen?: () => void;
+  onToggleZenViewport?: () => void;
+  onOpenShareModal?: () => void;
   onToggleAutoSave: (enabled: boolean) => void;
   onToggleTouch: () => void;
   onToggleLeftDock: () => void;
@@ -116,11 +137,17 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   uiLayoutMode,
   iconOnlyMode = false,
   newTabUrl,
+  browserCaps,
+  fullscreenMode = 'off',
+  zenViewport = false,
   onUpdateConfig,
   onChangeLocomotionMode,
   onChangeUiLayoutMode,
   onToggleIconOnlyMode,
   onOpenCompanion,
+  onToggleFullscreen,
+  onToggleZenViewport,
+  onOpenShareModal,
   onToggleAutoSave,
   onToggleTouch,
   onToggleLeftDock,
@@ -132,8 +159,16 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   onClose,
 }) => {
   const [sliderPrefs, setSliderPrefs] = React.useState(getGlobalSliderPrefs);
+  const [copiedUrlQuick, setCopiedUrlQuick] = React.useState(false);
   React.useEffect(() => subscribeGlobalSliderPrefs(() => setSliderPrefs(getGlobalSliderPrefs())), []);
   const appUpdate = useAppUpdate();
+  const adaptCfg = resolveBrowserAdaptConfig(config.browserAdapt);
+  const resolvedCaps = browserCaps ?? detectBrowserCapabilities();
+  const patchBrowserAdapt = (partial: Partial<BrowserAdaptConfig>) => {
+    onUpdateConfig({
+      browserAdapt: { ...adaptCfg, ...partial },
+    });
+  };
 
   const rq: RenderQualityConfig = config.renderQuality ?? DEFAULT_RENDER_QUALITY;
   const planetScale = telemetry.planetRadius / DEFAULT_PLANET_RADIUS;
@@ -1058,6 +1093,215 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 className="accent-sky-400 cursor-pointer shrink-0"
               />
             </label>
+          </div>
+        </div>
+
+        {/* Section 4B: Browser Precision Adaptation Suite */}
+        <div
+          data-testid="browser-precision-settings-section"
+          className="rounded-xs border border-cyan-500/35 bg-[#0c111d] p-2.5 space-y-2"
+        >
+          <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5 gap-2">
+            <span className="flex items-center gap-1.5 font-semibold text-white min-w-0">
+              <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="truncate">浏览器精密适配与防干扰专题</span>
+            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => onUpdateConfig({ browserAdapt: { ...DEFAULT_BROWSER_ADAPT_CONFIG } })}
+              className="text-[9.5px] text-slate-400 hover:text-cyan-300 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              全部开启默认防护
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 rounded-xs border border-slate-800/90 bg-[#060911] px-2 py-1.5 font-mono-tabular text-[10px]">
+            <div>
+              <span className="text-slate-400 block text-[9px]">运行容器</span>
+              <span className="text-cyan-300 truncate block">
+                {resolvedCaps.isStandalonePwa
+                  ? 'PWA 独立窗口'
+                  : resolvedCaps.isInIframe
+                    ? '嵌入式框架'
+                    : resolvedCaps.isMobileEdge
+                      ? '移动端 Edge'
+                      : resolvedCaps.isIOS
+                        ? 'iOS Safari'
+                        : '桌面/标准Web'}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-400 block text-[9px]">全屏通道</span>
+              <span
+                className={
+                  fullscreenMode !== 'off'
+                    ? 'text-emerald-300'
+                    : resolvedCaps.nativeFullscreenSupported
+                      ? 'text-slate-200'
+                      : 'text-amber-300'
+                }
+              >
+                {fullscreenMode === 'native'
+                  ? '原生全屏中'
+                  : fullscreenMode === 'software'
+                    ? '强制沉浸全屏'
+                    : resolvedCaps.nativeFullscreenSupported
+                      ? '原生全屏可用'
+                      : '受限 · 强力接管'}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-400 block text-[9px]">实时视口</span>
+              <span className="text-slate-200">
+                {resolvedCaps.viewportWidth}×{resolvedCaps.viewportHeight}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="browser-force-fullscreen-btn"
+                onClick={() => onToggleFullscreen()}
+                className={`h-7 px-2 rounded-xs border text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                  fullscreenMode !== 'off'
+                    ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100'
+                    : 'border-cyan-500/60 bg-cyan-950/50 hover:bg-cyan-900/65 text-cyan-100'
+                }`}
+              >
+                {fullscreenMode !== 'off' ? (
+                  <Minimize2 className="w-3 h-3 shrink-0" />
+                ) : (
+                  <Maximize2 className="w-3 h-3 shrink-0" />
+                )}
+                <span>{fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}</span>
+              </button>
+            )}
+
+            {onToggleZenViewport && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="browser-zen-fullscreen-btn"
+                onClick={() => onToggleZenViewport()}
+                className={`h-7 px-2 rounded-xs border text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                  zenViewport
+                    ? 'border-amber-400 bg-amber-950/70 text-amber-100'
+                    : 'border-slate-700 bg-[#080c15] hover:border-sky-400 text-slate-200'
+                }`}
+              >
+                <Eye className="w-3 h-3 shrink-0" />
+                <span>{zenViewport ? '恢复UI边框' : '纯享无栏'}</span>
+              </button>
+            )}
+
+            {onOpenShareModal && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="browser-smart-share-btn"
+                onClick={onOpenShareModal}
+                className="h-7 px-2 rounded-xs border border-sky-500/60 bg-sky-950/50 hover:bg-sky-900/70 text-[10px] font-medium text-sky-100 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Share2 className="w-3 h-3 shrink-0" />
+                <span>智能分享</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="browser-copy-link-btn"
+              onClick={() => {
+                const targetUrl =
+                  newTabUrl || (typeof window !== 'undefined' ? window.location.href : '/');
+                void copyTextReliable(targetUrl).then((ok) => {
+                  if (ok) {
+                    setCopiedUrlQuick(true);
+                    window.setTimeout(() => setCopiedUrlQuick(false), 1800);
+                  }
+                });
+              }}
+              className={`h-7 px-2 rounded-xs border text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                copiedUrlQuick
+                  ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
+                  : 'border-slate-700 bg-[#080c15] hover:border-emerald-400 text-slate-200'
+              }`}
+            >
+              {copiedUrlQuick ? <Check className="w-3 h-3 shrink-0" /> : <Copy className="w-3 h-3 shrink-0" />}
+              <span>{copiedUrlQuick ? '已复制链接' : '复制直达链'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10px]">
+            {(
+              [
+                {
+                  key: 'disableBrowserZoom',
+                  label: '禁用浏览器强制放大',
+                  desc: '屏蔽 Ctrl+滚轮/Ctrl+加减与 Safari 双指页面缩放',
+                  accent: 'accent-cyan-400',
+                },
+                {
+                  key: 'disableTextSelection',
+                  label: '禁用浏览器复制文字',
+                  desc: '防止长按或误拖选中界面文字（输入框仍可正常复制）',
+                  accent: 'accent-sky-400',
+                },
+                {
+                  key: 'customContextMenu',
+                  label: '替换浏览器右键菜单',
+                  desc: '单击右键呼出精密快捷菜单（保留右键拖拽旋转星球）',
+                  accent: 'accent-emerald-400',
+                },
+                {
+                  key: 'disableBrowserGestures',
+                  label: '禁用浏览器边缘/系统手势',
+                  desc: '阻断侧滑返回、下拉刷新、拖拽幽灵图干扰游戏操控',
+                  accent: 'accent-amber-400',
+                },
+                {
+                  key: 'forceFullscreenFallback',
+                  label: 'Edge/iOS 强制全屏接管',
+                  desc: '系统拒绝原生全屏时自动切换至 100dvh 强制沉浸视口',
+                  accent: 'accent-emerald-400',
+                },
+                {
+                  key: 'visualViewportLock',
+                  label: 'VisualViewport 动态锁定',
+                  desc: '实时追踪移动端地址栏/输入法高度，消除底部遮挡',
+                  accent: 'accent-cyan-400',
+                },
+              ] as ReadonlyArray<{
+                key: keyof BrowserAdaptConfig;
+                label: string;
+                desc: string;
+                accent: string;
+              }>
+            ).map((item) => (
+              <label
+                key={item.key}
+                title={item.desc}
+                className="rounded-xs border border-slate-800/80 bg-[#070b14] px-2 py-1.5 flex items-start justify-between gap-2 cursor-pointer hover:border-slate-700"
+              >
+                <div className="min-w-0">
+                  <span className="text-slate-100 font-medium block truncate">{item.label}</span>
+                  <span className="text-[9px] text-slate-400 leading-tight block mt-0.5">
+                    {item.desc}
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid={`sys-browser-${item.key}`}
+                  checked={adaptCfg[item.key]}
+                  onChange={(e) => patchBrowserAdapt({ [item.key]: e.target.checked })}
+                  className={`${item.accent} cursor-pointer shrink-0 mt-0.5`}
+                />
+              </label>
+            ))}
           </div>
         </div>
 

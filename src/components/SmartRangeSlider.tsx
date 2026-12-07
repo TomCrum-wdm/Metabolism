@@ -242,7 +242,11 @@ export const SmartRangeSlider: React.FC<SmartRangeSliderProps> = ({
   };
 
   return (
-    <div className={`flex items-center gap-1 select-none ${className}`}>
+    <div
+      data-radial-ignore="true"
+      data-slider-workbench-host="true"
+      className={`flex items-center gap-1 select-none ${className}`}
+    >
       <div
         ref={trackRef}
         onPointerDown={handleTrackPointerDown}

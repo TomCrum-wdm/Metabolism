@@ -28,12 +28,16 @@ import {
   Lock,
   Magnet,
   Map as MapIcon,
+  Maximize2,
   Menu,
+  Minimize2,
   Pause,
   Play,
   Plus,
   Redo2,
   RotateCcw,
+  Share2,
+  ShieldCheck,
   Sliders,
   SlidersHorizontal,
   Square,
@@ -50,6 +54,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { FullscreenRuntimeMode } from '../engine/browserAdapt';
 import { COORD_SYSTEM_SPECS, CoordSystemId } from '../engine/coordinates';
 import {
   DEFAULT_PLAYER_SCALE,
@@ -290,6 +295,10 @@ export interface MobileWorkspaceShellProps {
   onNudgeCameraZoom?: (delta: number) => void;
   onLevelHorizon?: () => void;
   onTogglePointerLock?: () => void;
+  fullscreenMode?: FullscreenRuntimeMode;
+  onToggleFullscreen?: () => void;
+  onOpenShare?: () => void;
+  onOpenBrowserSettings?: () => void;
   legendNode?: React.ReactNode;
   inspectorContent?: React.ReactNode;
 }
@@ -305,6 +314,9 @@ export const MobileCompactTopBar: React.FC<
     | 'directorPreviewing'
     | 'activeSheet'
     | 'iconOnlyMode'
+    | 'fullscreenMode'
+    | 'onToggleFullscreen'
+    | 'onOpenShare'
     | 'onToggleIconOnlyMode'
     | 'onChangeActiveSheet'
     | 'onSelectRightTab'
@@ -327,6 +339,9 @@ export const MobileCompactTopBar: React.FC<
   directorPreviewing,
   activeSheet,
   iconOnlyMode = true,
+  fullscreenMode = 'off',
+  onToggleFullscreen,
+  onOpenShare,
   onToggleIconOnlyMode,
   onChangeActiveSheet,
   onSelectRightTab,
@@ -444,8 +459,9 @@ export const MobileCompactTopBar: React.FC<
           type="button"
           tabIndex={-1}
           data-testid="mobile-locomotion-cycle-btn"
+          data-radial-group="locomotion"
           onClick={() => onChangeLocomotionMode(NEXT_LOCOMOTION_MODE[locMode])}
-          title={`切换机动模式：${locMode} [H]`}
+          title={`切换机动模式：${locMode} [H · 长按/右键展开圆环]`}
           aria-label="切换机动模式"
           className={`h-7 rounded-xs border border-emerald-500/45 bg-[#0d1322] text-emerald-300 text-[10px] flex items-center justify-center gap-1 shrink-0 cursor-pointer ${
             iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
@@ -473,10 +489,11 @@ export const MobileCompactTopBar: React.FC<
           type="button"
           tabIndex={-1}
           data-testid="mobile-overlay-cycle-btn"
+          data-radial-group="overlay"
           onClick={() =>
             onUpdateConfig({ terrainOverlay: NEXT_OVERLAY_MODE[config.terrainOverlay] })
           }
-          title={`表面物理场轮切：${config.terrainOverlay} [T]`}
+          title={`表面物理场轮切：${config.terrainOverlay} [T · 长按/右键展开圆环]`}
           aria-label="切换物理着色场"
           className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
             config.terrainOverlay !== 'material'
@@ -582,6 +599,7 @@ export const MobileCompactTopBar: React.FC<
           type="button"
           tabIndex={-1}
           data-testid="mobile-camera-cycle-btn"
+          data-radial-group="camera"
           onClick={(e) => {
             e.currentTarget.blur();
             onUpdateConfig({ cameraMode: NEXT_CAMERA_MODE[config.cameraMode] });
@@ -589,7 +607,7 @@ export const MobileCompactTopBar: React.FC<
           className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-[10px] text-slate-200 flex items-center justify-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
             iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
           }`}
-          title={`切换摄像机视角：${CAMERA_LABEL[config.cameraMode]} [Tab]`}
+          title={`切换摄像机视角：${CAMERA_LABEL[config.cameraMode]} [Tab · 长按/右键展开圆环]`}
           aria-label={`摄像机视角：${CAMERA_LABEL[config.cameraMode]}`}
         >
           <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />
@@ -627,6 +645,52 @@ export const MobileCompactTopBar: React.FC<
         >
           <Redo2 className="w-3.5 h-3.5" />
         </button>
+
+        {onOpenShare && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-top-share-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenShare();
+            }}
+            title="智能分享链接 / 复制 PWA 链接"
+            aria-label="智能分享链接"
+            className="w-7 h-7 rounded-xs border border-sky-500/60 bg-sky-950/55 text-sky-200 flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {onToggleFullscreen && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-top-fullscreen-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleFullscreen();
+            }}
+            title={
+              fullscreenMode !== 'off'
+                ? `退出全屏 (${fullscreenMode === 'software' ? '软件强制' : '原生'})`
+                : '强制全屏视口'
+            }
+            aria-label={fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}
+            className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+              fullscreenMode !== 'off'
+                ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
+                : 'border-slate-700 bg-[#0d1322] text-emerald-300'
+            }`}
+          >
+            {fullscreenMode !== 'off' ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+          </button>
+        )}
 
         {onToggleIconOnlyMode && (
           <button
@@ -732,7 +796,8 @@ export const MobileCompactBottomDock: React.FC<
           type="button"
           tabIndex={-1}
           data-testid="mobile-tools-sheet-btn"
-          title={`全部工具 (${tools.length})：${activeTool.name} · 材质：${matSpec.label}`}
+          data-radial-group="tools"
+          title={`全部工具 (${tools.length})：${activeTool.name} · 材质：${matSpec.label}（长按/右键展开圆环）`}
           aria-label={`工具：${activeTool.name}`}
           onClick={(e) => {
             e.currentTarget.blur();
@@ -762,7 +827,7 @@ export const MobileCompactBottomDock: React.FC<
         </button>
 
         {/* High-density Quick Core Tool Icons */}
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div data-radial-group="tools" className="flex items-center gap-0.5 shrink-0">
           {quickTools.map((tool) => {
             const active = config.tool === tool.id;
             return (
@@ -1364,7 +1429,7 @@ export const MobileControlWidgetRack: React.FC<
           </div>
 
           {/* 10. Locomotion 3-Mode Quick Widget */}
-          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+          <div data-radial-group="locomotion" className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
             <div className="text-emerald-300 font-medium">
               {iconOnlyMode ? '机动' : '机动模式'}
             </div>
@@ -1451,7 +1516,8 @@ export const MobileControlWidgetRack: React.FC<
               <button
                 type="button"
                 tabIndex={-1}
-                title="物理场着色轮切 [T]"
+                data-radial-group="overlay"
+                title="物理场着色轮切 [T · 长按/右键展开圆环]"
                 aria-label="物理场着色"
                 onClick={() =>
                   onUpdateConfig({
@@ -1611,6 +1677,10 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
   onReselectLanding,
   onFocusCamera,
   onStopDirectorPreview,
+  fullscreenMode = 'off',
+  onToggleFullscreen,
+  onOpenShare,
+  onOpenBrowserSettings,
   legendNode,
   inspectorContent,
 }) => {
@@ -1816,7 +1886,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                   )}
 
                   {/* All 7 Camera Modes */}
-                  <section className="space-y-2">
+                  <section data-radial-group="camera" className="space-y-2">
                     <h3 className="text-[11px] font-semibold text-slate-400">
                       摄像机模式 [Tab]
                     </h3>
@@ -1847,7 +1917,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                   </section>
 
                   {/* All 3 Locomotion Modes + XYZ Ortho Pad */}
-                  <section className="space-y-2">
+                  <section data-radial-group="locomotion" className="space-y-2">
                     <div className="flex items-center justify-between">
                       <h3 className="text-[11px] font-semibold text-slate-400">
                         角色机动模式 [H]
@@ -2088,7 +2158,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                   </section>
 
                   {/* Terrain Overlay Field */}
-                  <section className="space-y-2">
+                  <section data-radial-group="overlay" className="space-y-2">
                     <h3 className="text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
                       <Thermometer className="w-3.5 h-3.5 text-amber-400" />
                       <span>地形表面着色场 [T]</span>
@@ -2354,6 +2424,69 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                       {!iconOnlyMode && <span className="truncate">新标签页</span>}
                     </a>
 
+                    {onOpenShare && (
+                      <button
+                        type="button"
+                        data-testid="mobile-sheet-share-btn"
+                        title="智能软件分享 / 复制应用与种子链接"
+                        aria-label="智能软件分享"
+                        onClick={() => {
+                          closeSheet();
+                          onOpenShare();
+                        }}
+                        className="min-h-11 px-2.5 rounded-xs border border-sky-500/60 bg-sky-950/50 text-xs text-sky-100 flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Share2 className="w-4 h-4 text-sky-300 shrink-0" />
+                        {!iconOnlyMode && <span className="truncate">智能分享</span>}
+                      </button>
+                    )}
+
+                    {onToggleFullscreen && (
+                      <button
+                        type="button"
+                        data-testid="mobile-sheet-fullscreen-btn"
+                        title={fullscreenMode !== 'off' ? '退出全屏' : '强制全屏沉浸视口'}
+                        aria-label={fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}
+                        onClick={() => {
+                          closeSheet();
+                          onToggleFullscreen();
+                        }}
+                        className={`min-h-11 px-2.5 rounded-xs border text-xs flex items-center justify-center gap-2 cursor-pointer ${
+                          fullscreenMode !== 'off'
+                            ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100'
+                            : 'border-slate-800 bg-[#0d1322] text-emerald-200'
+                        }`}
+                      >
+                        {fullscreenMode !== 'off' ? (
+                          <Minimize2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                        ) : (
+                          <Maximize2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                        )}
+                        {!iconOnlyMode && (
+                          <span className="truncate">
+                            {fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}
+                          </span>
+                        )}
+                      </button>
+                    )}
+
+                    {onOpenBrowserSettings && (
+                      <button
+                        type="button"
+                        data-testid="mobile-sheet-browser-adapt-btn"
+                        title="浏览器精密适配专题设置"
+                        aria-label="浏览器精密适配"
+                        onClick={() => {
+                          onOpenBrowserSettings();
+                          onChangeActiveSheet('inspector');
+                        }}
+                        className="min-h-11 px-2.5 rounded-xs border border-cyan-500/50 bg-cyan-950/40 text-xs text-cyan-100 flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <ShieldCheck className="w-4 h-4 text-cyan-300 shrink-0" />
+                        {!iconOnlyMode && <span className="truncate">浏览器适配</span>}
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       title="暂停菜单 [P]"
@@ -2421,6 +2554,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
 
             {/* Tools Grid */}
             <div
+              data-radial-group="tools"
               className={`grid gap-1.5 ${
                 iconOnlyMode
                   ? 'grid-cols-5 sm:grid-cols-8'
@@ -2826,6 +2960,10 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
   onChangeCameraZoomNorm,
   onNudgeCameraZoom,
   onLevelHorizon,
+  fullscreenMode = 'off',
+  onToggleFullscreen,
+  onOpenShare,
+  onOpenBrowserSettings,
   legendNode,
   inspectorContent,
 }) => {
@@ -3049,7 +3187,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
             </div>
 
             {/* 7 Quick Core Tools + 7 Material Swatches */}
-            <div className="grid grid-cols-7 gap-1">
+            <div data-radial-group="tools" className="grid grid-cols-7 gap-1">
               {quickTools.map((tool) => {
                 const active = config.tool === tool.id;
                 return (
@@ -3131,7 +3269,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
             </div>
 
             {/* Full Tool Grid */}
-            <div className={`grid gap-1 ${iconOnlyMode ? 'grid-cols-5' : 'grid-cols-3'}`}>
+            <div data-radial-group="tools" className={`grid gap-1 ${iconOnlyMode ? 'grid-cols-5' : 'grid-cols-3'}`}>
               {filteredTools.map((tool) => {
                 const active = config.tool === tool.id;
                 return (
@@ -3212,7 +3350,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
             </div>
 
             {/* Camera Modes Grid */}
-            <section className="space-y-1">
+            <section data-radial-group="camera" className="space-y-1">
               <div className="flex items-center justify-between text-[10.5px] text-slate-400">
                 <span className="font-semibold">摄像机模式 [Tab]</span>
                 <div className="flex items-center gap-1">
@@ -3258,7 +3396,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
             </section>
 
             {/* Locomotion 3 Modes + XYZ Ortho */}
-            <section className="space-y-1">
+            <section data-radial-group="locomotion" className="space-y-1">
               <div className="flex items-center justify-between text-[10.5px]">
                 <span className="font-semibold text-slate-400">机动模式 [H]</span>
                 <span className="font-mono-tabular text-emerald-300">
@@ -3379,7 +3517,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                   <span>归正</span>
                 </button>
               </div>
-              <div className="grid grid-cols-3 gap-1 text-[10px]">
+              <div data-radial-group="overlay" className="grid grid-cols-3 gap-1 text-[10px]">
                 {OVERLAY_OPTIONS.map((ov) => (
                   <button
                     key={ov.id}
@@ -3839,6 +3977,55 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                 <ExternalLink className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 <span className="truncate">新标签页</span>
               </a>
+
+              {onOpenShare && (
+                <button
+                  type="button"
+                  data-testid="landscape-share-btn"
+                  onClick={onOpenShare}
+                  className="h-9 px-2 rounded-xs border border-sky-500/60 bg-sky-950/50 text-sky-100 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                  <span className="truncate">智能分享</span>
+                </button>
+              )}
+
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  data-testid="landscape-fullscreen-btn"
+                  onClick={onToggleFullscreen}
+                  className={`h-9 px-2 rounded-xs border flex items-center justify-center gap-1.5 cursor-pointer ${
+                    fullscreenMode !== 'off'
+                      ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100'
+                      : 'border-slate-800 bg-[#0d1322] text-emerald-200'
+                  }`}
+                >
+                  {fullscreenMode !== 'off' ? (
+                    <Minimize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {fullscreenMode !== 'off' ? '退全屏' : '强全屏'}
+                  </span>
+                </button>
+              )}
+
+              {onOpenBrowserSettings && (
+                <button
+                  type="button"
+                  data-testid="landscape-browser-adapt-btn"
+                  onClick={() => {
+                    onOpenBrowserSettings();
+                    setDeckTab('inspector');
+                  }}
+                  className="h-9 px-2 rounded-xs border border-cyan-500/50 bg-cyan-950/40 text-cyan-100 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span className="truncate">浏览器适配</span>
+                </button>
+              )}
             </div>
 
             <div className="rounded-xs border border-slate-800 bg-[#0b101d] p-2 grid grid-cols-3 gap-1.5 items-center">

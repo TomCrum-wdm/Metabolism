@@ -26,11 +26,13 @@ import {
   Magnet,
   Map as MapIcon,
   Maximize2,
+  Minimize2,
   Navigation,
   Pause,
   Play,
   Redo2,
   RotateCcw,
+  Share2,
   Sliders,
   SlidersHorizontal,
   Square,
@@ -45,6 +47,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { FullscreenRuntimeMode } from '../engine/browserAdapt';
 import { COORD_SYSTEM_SPECS, CoordSystemId } from '../engine/coordinates';
 import {
   formatSpeedMetric,
@@ -158,6 +161,9 @@ export interface TopCommandBarProps {
   uiLayoutMode: UiLayoutMode;
   iconOnlyMode?: boolean;
   newTabUrl: string;
+  fullscreenMode?: FullscreenRuntimeMode;
+  onToggleFullscreen?: () => void;
+  onOpenShare?: () => void;
   onToggleSystem: () => void;
   onToggleDirector: () => void;
   onQuickScreenshot: () => void;
@@ -195,6 +201,9 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   uiLayoutMode,
   iconOnlyMode = false,
   newTabUrl,
+  fullscreenMode = 'off',
+  onToggleFullscreen,
+  onOpenShare,
   onToggleSystem,
   onToggleDirector,
   onQuickScreenshot,
@@ -425,6 +434,65 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         <AppUpdateControl compact iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
         <PWAInstallButton compact iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
 
+        {onOpenShare && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="top-share-btn"
+            title="智能分享与复制直达链接（支持 PWA 独立窗口）"
+            aria-label="智能分享与复制链接"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenShare();
+            }}
+            className={`h-7 rounded-xs border border-cyan-500/60 bg-cyan-950/50 hover:bg-cyan-900/70 text-[11px] font-medium text-cyan-100 transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            }`}
+          >
+            <Share2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            {!iconOnlyMode && <span className="hidden xl:inline">分享</span>}
+          </button>
+        )}
+
+        {onToggleFullscreen && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="top-fullscreen-btn"
+            aria-pressed={fullscreenMode !== 'off'}
+            title={
+              fullscreenMode === 'software'
+                ? '退出软件强制沉浸全屏'
+                : fullscreenMode === 'native'
+                  ? '退出系统全屏'
+                  : '进入全屏（若浏览器受限则自动启用软件强制全屏）'
+            }
+            aria-label={fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleFullscreen();
+            }}
+            className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            } ${
+              fullscreenMode !== 'off'
+                ? 'border-emerald-400 bg-emerald-950/75 text-emerald-100'
+                : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-emerald-400/70'
+            }`}
+          >
+            {fullscreenMode !== 'off' ? (
+              <Minimize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+            )}
+            {!iconOnlyMode && (
+              <span className="hidden xl:inline">
+                {fullscreenMode !== 'off' ? '退出全屏' : '全屏'}
+              </span>
+            )}
+          </button>
+        )}
+
         {onToggleIconOnlyMode && (
           <button
             type="button"
@@ -452,12 +520,12 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           </button>
         )}
 
-        <div className="relative flex items-center">
+        <div className="relative flex items-center" data-radial-group="camera">
           <button
             type="button"
             tabIndex={-1}
             data-testid="camera-mode-btn"
-            title={`切换摄像机模式：${CAMERA_LABEL[config.cameraMode]} (Tab)`}
+            title={`切换摄像机模式：${CAMERA_LABEL[config.cameraMode]} (Tab · 右键/长按展开圆环)`}
             aria-label={`摄像机模式：${CAMERA_LABEL[config.cameraMode]}`}
             onClick={(e) => {
               e.currentTarget.blur();
@@ -476,7 +544,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             type="button"
             tabIndex={-1}
             data-testid="camera-menu-toggle-btn"
-            title="选择摄像机模式"
+            title="选择摄像机模式（右键/长按展开圆环）"
             aria-expanded={camMenuOpen}
             onClick={(e) => {
               e.currentTarget.blur();
@@ -693,8 +761,9 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           type="button"
           tabIndex={-1}
           data-testid="terrain-overlay-btn"
+          data-radial-group="overlay"
           aria-label={`表面场着色：${OVERLAY_LABEL[config.terrainOverlay]}`}
-          title={`切换地形表面着色：${OVERLAY_LABEL[config.terrainOverlay]} (T)`}
+          title={`切换地形表面着色：${OVERLAY_LABEL[config.terrainOverlay]} (T · 右键/长按展开圆环)`}
           onClick={(e) => {
             e.currentTarget.blur();
             onUpdateConfig({
@@ -1275,6 +1344,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
             {/* Locomotion Mode Selector (Walk+Jetpack / Vector Flight / XYZ Ortho) */}
             <div
               data-testid="hud-locomotion-switcher"
+              data-radial-group="locomotion"
               className="flex items-center gap-0.5 border-l border-slate-800 pl-2"
             >
               {LOCOMOTION_MODES.map((m) => {
@@ -1367,6 +1437,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
         {hasCameraBar && (
           <div
             data-testid="camera-mode-context-bar"
+            data-radial-group="camera"
             className="px-2 py-0.5 rounded-xs border border-slate-800 bg-[#0b101d] text-[10.5px] text-slate-200 flex items-center gap-2"
           >
             {config.cameraMode === 'firstPerson' && (

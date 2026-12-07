@@ -447,6 +447,7 @@ export interface SandboxConfig {
   orbitCameraUnlocked?: boolean;
   smartCameraEnabled?: boolean;
   showGyroscopeHud?: boolean;
+  browserAdapt?: Partial<import('./browserAdapt').BrowserAdaptConfig>;
 }
 
 function detectSoftwareRenderer(): boolean {
@@ -1028,6 +1029,7 @@ export class PlanetarySandboxEngine {
   private pointerActive = false;
   private isDraggingOrbit = false;
   private isSculpting = false;
+  private lastToolActionAt = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private brushCooldown = 0;
@@ -7442,7 +7444,43 @@ export class PlanetarySandboxEngine {
     }
   };
 
+  public isToolInteractionActive(): boolean {
+    const activeTouchSculpt = this.activeTouches.size > 0 && this.touchActionMode === 'sculpt';
+    return (
+      this.isSculpting ||
+      this.isTractorDragging ||
+      this.pendingLmbLook !== null ||
+      activeTouchSculpt ||
+      (typeof performance !== 'undefined' && performance.now() - this.lastToolActionAt < 450)
+    );
+  }
+
+  private syncToolActiveDomFlag(): void {
+    if (typeof document === 'undefined') return;
+    const activeNow =
+      this.isSculpting ||
+      this.isTractorDragging ||
+      this.pendingLmbLook !== null ||
+      (this.activeTouches.size > 0 && this.touchActionMode === 'sculpt');
+    if (activeNow) {
+      document.documentElement.dataset.tsToolActive = 'true';
+    } else {
+      delete document.documentElement.dataset.tsToolActive;
+    }
+  }
+
   private handleContextMenu = (e: MouseEvent): void => {
+    if (this.isToolInteractionActive() || (e.buttons & 1) !== 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (
+      typeof document !== 'undefined' &&
+      document.documentElement.dataset.tsNativeContextOnce === 'true'
+    ) {
+      return;
+    }
     e.preventDefault();
   };
 
@@ -11259,9 +11297,12 @@ export class PlanetarySandboxEngine {
       }
       if (isTractorTool) {
         if (this.beginTractorBeamDrag()) {
+          this.lastToolActionAt = performance.now();
+          this.syncToolActiveDomFlag();
           return;
         }
         this.isDraggingOrbit = true;
+        this.syncToolActiveDomFlag();
         return;
       }
       if (canSmartClickDragLook) {
@@ -11272,11 +11313,13 @@ export class PlanetarySandboxEngine {
           isSingleShotSurvey: isSingleShotSurveyTool || bhv === 'probe',
           decided: false,
         };
+        this.syncToolActiveDomFlag();
         return;
       }
       const hit = this.raycastFromPointer(true);
       if (hit.hit) {
         this.isSculpting = !isSingleShotSurveyTool;
+        this.lastToolActionAt = performance.now();
         this.brushCooldown = 0;
         const label = resolveToolDefinition(this.config.tool).name || bhv;
         if (!isSingleShotSurveyTool) {
@@ -11286,9 +11329,11 @@ export class PlanetarySandboxEngine {
         if (isSingleShotSurveyTool || !this.isSculpting) {
           this.planet.commitHistoryStroke();
         }
+        this.syncToolActiveDomFlag();
         this.telemetryTimer = 1;
       } else {
         this.isDraggingOrbit = true;
+        this.syncToolActiveDomFlag();
       }
       return;
     }
@@ -11326,6 +11371,8 @@ export class PlanetarySandboxEngine {
       }
       if (isTractorTool) {
         if (this.beginTractorBeamDrag()) {
+          this.lastToolActionAt = performance.now();
+          this.syncToolActiveDomFlag();
           return;
         }
         this.isDraggingOrbit = true;
@@ -11339,11 +11386,13 @@ export class PlanetarySandboxEngine {
           isSingleShotSurvey: isSingleShotSurveyTool || bhv === 'probe',
           decided: false,
         };
+        this.syncToolActiveDomFlag();
         return;
       }
       const hit = this.raycastFromPointer(true);
       if (hit.hit) {
         this.isSculpting = !isSingleShotSurveyTool;
+        this.lastToolActionAt = performance.now();
         this.brushCooldown = 0;
         const label = resolveToolDefinition(this.config.tool).name || bhv;
         if (!isSingleShotSurveyTool) {
@@ -11353,6 +11402,7 @@ export class PlanetarySandboxEngine {
         if (isSingleShotSurveyTool || !this.isSculpting) {
           this.planet.commitHistoryStroke();
         }
+        this.syncToolActiveDomFlag();
         this.telemetryTimer = 1;
       } else {
         this.isDraggingOrbit = true;
@@ -11445,7 +11495,11 @@ export class PlanetarySandboxEngine {
     }
 
     const wasSculpting = this.isSculpting;
+    const wasTractor = this.isTractorDragging;
     this.isSculpting = false;
+    if (wasSculpting || wasTractor || (pendingTap && !pendingTap.decided)) {
+      this.lastToolActionAt = performance.now();
+    }
     if (wasSculpting) {
       if (this.planet.commitHistoryStroke()) {
         this.telemetryTimer = 1;
@@ -11456,6 +11510,7 @@ export class PlanetarySandboxEngine {
     this.isDraggingOrbit = false;
     this.isPanningCamera = false;
     this.releaseTractorBeam();
+    this.syncToolActiveDomFlag();
   };
 
   private handleWheel = (e: WheelEvent): void => {
@@ -14173,6 +14228,7 @@ export class PlanetarySandboxEngine {
           if (this.isSculpting && activeAttrs.behavior !== 'tractorBeam') {
             this.brushCooldown -= dt;
             if (this.brushCooldown <= 0) {
+              this.lastToolActionAt = performance.now();
               this.performBrushAction(hoveredHit);
               this.brushCooldown = activeAttrs.cooldownSec;
             }

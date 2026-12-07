@@ -1,3 +1,4 @@
+import { BrowserAdaptConfig } from './browserAdapt';
 import { CoordSystemId } from './coordinates';
 import { FluidSnapshot } from './fluidSim';
 import { PlayerLocomotionMode, UiLayoutMode } from './locomotion';
@@ -105,6 +106,7 @@ export interface StoredUserPrefs {
   smartCameraEnabled?: boolean;
   showGyroscopeHud?: boolean;
   simSubsystems?: Partial<SimulationSubsystemsConfig>;
+  browserAdapt?: Partial<BrowserAdaptConfig>;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -276,6 +278,7 @@ export function loadStoredPrefs(): StoredUserPrefs {
       smartCameraEnabled: parsed.smartCameraEnabled,
       showGyroscopeHud: parsed.showGyroscopeHud,
       simSubsystems: parsed.simSubsystems,
+      browserAdapt: parsed.browserAdapt,
     };
   } catch {
     return { autoSaveEnabled: true };

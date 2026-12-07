@@ -216,6 +216,30 @@ import {
   parseRemoteVersionInfo,
 } from './appVersion';
 import {
+  buildHomeAppUrl,
+  buildSmartSharePayload,
+  buildViewportMetaContent,
+  clampContextMenuPosition,
+  DEFAULT_BROWSER_ADAPT_CONFIG,
+  detectBrowserCapabilities,
+  isEditableOrSelectableTarget,
+  resolveBrowserAdaptConfig,
+  resolveFullscreenStrategy,
+  shouldBlockEdgeSwipeStart,
+} from './browserAdapt';
+import {
+  buildCameraRadialSectors,
+  buildLocomotionRadialSectors,
+  buildOverlayRadialSectors,
+  buildRadialWedgePath,
+  buildToolsRadialSectors,
+  buildUiHubRadialSectors,
+  clampRadialHubCenter,
+  isRadialLongPressExemptTarget,
+  resolveRadialGroupFromTarget,
+  resolveRadialSelection,
+} from './radialMenu';
+import {
   bearingToChineseCompass,
   COMPANION_BADGES,
   COMPANION_STORIES,
@@ -5422,4 +5446,276 @@ test('Liquid water simulation regression: GPU clear->emit zeroes workgroup tail 
     voxel.dispose();
   }
 });
+
+test('Browser precision adaptation: Edge/iOS/PWA capability probing, forced fullscreen fallback, edge swipe & selection guards, context menu clamping, and smart share payloads', () => {
+  // 1. Default & partial BrowserAdaptConfig resolution
+  const def = resolveBrowserAdaptConfig();
+  assert.deepEqual(def, DEFAULT_BROWSER_ADAPT_CONFIG);
+  assert.equal(def.disableBrowserZoom, true);
+  assert.equal(def.disableTextSelection, true);
+  assert.equal(def.customContextMenu, true);
+  assert.equal(def.disableBrowserGestures, true);
+  assert.equal(def.forceFullscreenFallback, true);
+  assert.equal(def.visualViewportLock, true);
+
+  const partial = resolveBrowserAdaptConfig({ disableBrowserZoom: false, customContextMenu: false });
+  assert.equal(partial.disableBrowserZoom, false);
+  assert.equal(partial.customContextMenu, false);
+  assert.equal(partial.forceFullscreenFallback, true);
+
+  // 2. Capability probing for Android Mobile Edge, iOS Safari/Edge, Standalone PWA, and Desktop Web
+  const androidEdgeCaps = detectBrowserCapabilities({
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 EdgA/126.0.2592.87',
+    inIframe: false,
+    fullscreenEnabled: false,
+    hasRequestFullscreen: true,
+    viewportWidth: 412,
+    viewportHeight: 915,
+  });
+  assert.equal(androidEdgeCaps.isAndroid, true);
+  assert.equal(androidEdgeCaps.isMobileEdge, true);
+  assert.equal(androidEdgeCaps.nativeFullscreenSupported, false);
+  assert.equal(resolveFullscreenStrategy(androidEdgeCaps, true), 'software_forced');
+  assert.equal(resolveFullscreenStrategy(androidEdgeCaps, false), 'none');
+
+  const iosSafariCaps = detectBrowserCapabilities({
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+    standalone: true,
+    inIframe: false,
+    fullscreenEnabled: true,
+    hasRequestFullscreen: true,
+  });
+  assert.equal(iosSafariCaps.isIOS, true);
+  assert.equal(iosSafariCaps.isStandalonePwa, true);
+  assert.equal(iosSafariCaps.nativeFullscreenSupported, false);
+  assert.equal(resolveFullscreenStrategy(iosSafariCaps, true), 'software_forced');
+
+  const desktopCaps = detectBrowserCapabilities({
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/128.0.0.0',
+    inIframe: false,
+    fullscreenEnabled: true,
+    hasRequestFullscreen: true,
+  });
+  assert.equal(desktopCaps.nativeFullscreenSupported, true);
+  assert.equal(resolveFullscreenStrategy(desktopCaps, true), 'native');
+
+  // 3. Viewport meta content & gesture edge-swipe boundary detection
+  const lockedMeta = buildViewportMetaContent(true);
+  assert.ok(lockedMeta.includes('user-scalable=no'));
+  assert.ok(lockedMeta.includes('maximum-scale=1.0'));
+  assert.ok(lockedMeta.includes('viewport-fit=cover'));
+  const unlockedMeta = buildViewportMetaContent(false);
+  assert.equal(unlockedMeta.includes('user-scalable=no'), false);
+
+  assert.equal(shouldBlockEdgeSwipeStart(12, 390, 22), true);
+  assert.equal(shouldBlockEdgeSwipeStart(380, 390, 22), true);
+  assert.equal(shouldBlockEdgeSwipeStart(180, 390, 22), false);
+
+  // 4. Editable / selectable target exemptions vs normal game surfaces
+  assert.equal(
+    isEditableOrSelectableTarget({
+      tagName: 'INPUT',
+      isContentEditable: false,
+      closest: () => null,
+    } as unknown as EventTarget),
+    true,
+  );
+  assert.equal(
+    isEditableOrSelectableTarget({
+      tagName: 'DIV',
+      isContentEditable: false,
+      closest: (sel: string) => (sel.includes('data-allow-select') ? {} : null),
+    } as unknown as EventTarget),
+    true,
+  );
+  assert.equal(
+    isEditableOrSelectableTarget({
+      tagName: 'CANVAS',
+      isContentEditable: false,
+      closest: () => null,
+    } as unknown as EventTarget),
+    false,
+  );
+
+  // 5. Context menu viewport clamping prevents off-screen overflow near bottom-right corner
+  const clamped = clampContextMenuPosition(1240, 760, 272, 336, 1280, 800, 8);
+  assert.ok(clamped.x <= 1280 - 272 - 8);
+  assert.ok(clamped.y <= 800 - 336 - 8);
+  assert.ok(clamped.x >= 8 && clamped.y >= 8);
+
+  // 6. Smart share payload strips transient query/hash for homeUrl while encoding seed for directUrl
+  assert.equal(
+    buildHomeAppUrl('https://terrasphere.app/play?seed=777&autostart=1#panel'),
+    'https://terrasphere.app/play',
+  );
+  const share = buildSmartSharePayload(
+    { ...DEFAULT_SEED_CONFIG, seed: 424242, radius: 13, waterFill: 0.65 },
+    { waterParticles: 880, baseHref: 'https://terrasphere.app/?foo=bar' },
+  );
+  assert.ok(share.directUrl.includes('autostart=1'));
+  assert.ok(share.directUrl.includes('seed=424242'));
+  assert.equal(share.homeUrl, 'https://terrasphere.app/');
+  assert.ok(share.copyBundleText.includes('#424242'));
+  assert.ok(share.copyBundleText.includes(share.directUrl));
+
+  // 7. BrowserAdapt preferences persist cleanly through saveStoredPrefs/loadStoredPrefs
+  const g = globalThis as { localStorage?: Storage };
+  const hadStorage = Boolean(g.localStorage);
+  const store = new Map<string, string>();
+  if (!hadStorage) {
+    g.localStorage = {
+      get length() {
+        return store.size;
+      },
+      clear() {
+        store.clear();
+      },
+      getItem(k: string) {
+        return store.get(k) ?? null;
+      },
+      key(i: number) {
+        return Array.from(store.keys())[i] ?? null;
+      },
+      removeItem(k: string) {
+        store.delete(k);
+      },
+      setItem(k: string, v: string) {
+        store.set(k, v);
+      },
+    };
+  }
+  try {
+    saveStoredPrefs({
+      autoSaveEnabled: true,
+      browserAdapt: {
+        disableBrowserZoom: true,
+        disableTextSelection: false,
+        customContextMenu: true,
+        disableBrowserGestures: true,
+        forceFullscreenFallback: true,
+        visualViewportLock: false,
+      },
+    });
+    const reloaded = loadStoredPrefs();
+    assert.equal(reloaded.browserAdapt?.disableTextSelection, false);
+    assert.equal(reloaded.browserAdapt?.visualViewportLock, false);
+    assert.equal(reloaded.browserAdapt?.disableBrowserZoom, true);
+  } finally {
+    if (!hadStorage) {
+      delete g.localStorage;
+    }
+  }
+});
+
+test('radialMenu clamps hub center, resolves directional gestures, and routes DOM targets cleanly', () => {
+  // 1. Clamping keeps full ring within viewport bounds even near corners
+  const topLeft = clampRadialHubCenter(4, 10, 148, 1280, 800, 12);
+  assert.equal(topLeft.x, 160);
+  assert.equal(topLeft.y, 160);
+
+  const bottomRight = clampRadialHubCenter(1275, 795, 148, 1280, 800, 12);
+  assert.equal(bottomRight.x, 1120);
+  assert.equal(bottomRight.y, 640);
+
+  // 2. Deadzone check cancels / pins when within 26px of hub center
+  const centerResult = resolveRadialSelection(510, 410, 500, 400, 7, 26);
+  assert.equal(centerResult.inDeadzone, true);
+  assert.equal(centerResult.index, -1);
+
+  // 3. Directional angle mapping across 12 / 3 / 6 / 9 o'clock for 8 sectors
+  assert.equal(resolveRadialSelection(500, 310, 500, 400, 8, 26).index, 0); // 12 o'clock
+  assert.equal(resolveRadialSelection(590, 400, 500, 400, 8, 26).index, 2); // 3 o'clock
+  assert.equal(resolveRadialSelection(500, 490, 500, 400, 8, 26).index, 4); // 6 o'clock
+  assert.equal(resolveRadialSelection(410, 400, 500, 400, 8, 26).index, 6); // 9 o'clock
+
+  // 4. SVG wedge path generation produces valid path commands
+  const wedge = buildRadialWedgePath(160, 160, 40, 134, 0, 7);
+  assert.ok(wedge.startsWith('M ') && wedge.endsWith(' Z'));
+
+  // 5. Sector builders cover all camera modes, locomotion options, overlays, tools, and UI hub
+  const camSectors = buildCameraRadialSectors('detail');
+  assert.equal(camSectors.length, 7);
+  assert.equal(camSectors.find((s) => s.active)?.id, 'cam:detail');
+
+  const locoSectors = buildLocomotionRadialSectors('vector_flight');
+  assert.equal(locoSectors.length, 5);
+  assert.equal(locoSectors.find((s) => s.active)?.id, 'loco:vector_flight');
+
+  const overlaySectors = buildOverlayRadialSectors('temperature');
+  assert.equal(overlaySectors.length, 6);
+  assert.equal(overlaySectors.find((s) => s.active)?.id, 'overlay:temperature');
+
+  const toolSectors = buildToolsRadialSectors('magma');
+  assert.equal(toolSectors.length, 8);
+  assert.equal(toolSectors.find((s) => s.active)?.id, 'tool:magma');
+
+  const hubSectors = buildUiHubRadialSectors({
+    simPaused: false,
+    isFullscreen: true,
+    iconOnlyMode: false,
+  });
+  assert.equal(hubSectors.length, 8);
+  assert.ok(hubSectors.some((s) => s.id === 'action:native_context_once'));
+
+  // 6. DOM target routing respects data-radial-group and exempts inputs/canvas
+  const makeMockEl = (opts: {
+    tagName?: string;
+    group?: string | null;
+    exemptSelectorMatch?: boolean;
+  }) =>
+    ({
+      nodeType: 1,
+      tagName: opts.tagName ?? 'BUTTON',
+      isContentEditable: false,
+      closest(selector: string) {
+        if (selector === '[data-radial-group]' && opts.group) {
+          return {
+            getAttribute: (attr: string) => (attr === 'data-radial-group' ? opts.group : null),
+          };
+        }
+        if (selector !== '[data-radial-group]' && opts.exemptSelectorMatch) {
+          return {};
+        }
+        return null;
+      },
+    }) as unknown as EventTarget;
+
+  assert.equal(resolveRadialGroupFromTarget(makeMockEl({ group: 'camera' })), 'camera');
+  assert.equal(resolveRadialGroupFromTarget(makeMockEl({ group: 'unknown' })), null);
+
+  // Test data-testid prefix inference when data-radial-group is absent
+  const makeTestIdEl = (testId: string) =>
+    ({
+      nodeType: 1,
+      tagName: 'BUTTON',
+      isContentEditable: false,
+      parentElement: null,
+      parentNode: null,
+      getAttribute: (attr: string) => (attr === 'data-testid' ? testId : null),
+      closest: () => null,
+    }) as unknown as EventTarget;
+
+  assert.equal(resolveRadialGroupFromTarget(makeTestIdEl('camera-mode-btn')), 'camera');
+  assert.equal(resolveRadialGroupFromTarget(makeTestIdEl('spore-tool-water')), 'tools');
+  assert.equal(resolveRadialGroupFromTarget(makeTestIdEl('mobile-overlay-cycle-btn')), 'overlay');
+  assert.equal(resolveRadialGroupFromTarget(makeTestIdEl('mobile-locomotion-cycle-btn')), 'locomotion');
+
+  assert.equal(isRadialLongPressExemptTarget(makeMockEl({ tagName: 'INPUT' })), true);
+  assert.equal(
+    isRadialLongPressExemptTarget(makeMockEl({ tagName: 'CANVAS', exemptSelectorMatch: true })),
+    true,
+  );
+  assert.equal(
+    isRadialLongPressExemptTarget(makeMockEl({ tagName: 'DIV', exemptSelectorMatch: true })),
+    true,
+  );
+  assert.equal(
+    isRadialLongPressExemptTarget(makeMockEl({ tagName: 'BUTTON', group: 'camera' })),
+    false,
+  );
+});
+
+
 

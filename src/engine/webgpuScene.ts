@@ -257,6 +257,7 @@ import {
   createProtocellVisualAssembly,
   FvmComputeBackendKind,
   FvmFluxArrowsVisual,
+  FVM_FRAGMENT_STORAGE_BUFFER_COUNT,
   FvmResolutionCells,
   FvmVoxelBlocksVisual,
   GeologicalEvolutionConfig,
@@ -694,16 +695,90 @@ export class PlanetarySandboxEngine {
   private gpuMultiphaseFluid: GpuMultiphaseFluidSolver | null = null;
   private gpuVoxelFaulted = false;
   private gpuFluidFaulted = false;
+  private metabolismFaulted = false;
   private monitoredWebGpuDevice: GPUDevice | null = null;
+
+  private getWebGpuStorageLimits(): {
+    maxComputeStorage: number;
+    maxFragStorage: number;
+  } {
+    const gpuDevice = (this.renderer?.backend as { device?: GPUDevice } | undefined)?.device;
+    const gpuLimits = gpuDevice?.limits as
+      | (GPUSupportedLimits & {
+          maxStorageBuffersInFragmentStage?: number;
+          maxStorageBuffersInVertexStage?: number;
+        })
+      | undefined;
+    const maxComputeStorage = gpuLimits?.maxStorageBuffersPerShaderStage ?? 8;
+    const maxFragStorage = Math.min(
+      maxComputeStorage,
+      gpuLimits?.maxStorageBuffersInFragmentStage ?? maxComputeStorage,
+    );
+    return { maxComputeStorage, maxFragStorage };
+  }
+
+  private ensureWebGpuDeviceErrorListener(): GPUDevice | undefined {
+    const gpuDevice = (this.renderer?.backend as { device?: GPUDevice } | undefined)?.device;
+    if (gpuDevice && this.monitoredWebGpuDevice !== gpuDevice) {
+      if (this.monitoredWebGpuDevice) {
+        this.monitoredWebGpuDevice.removeEventListener(
+          'uncapturederror',
+          this.handleWebGpuUncapturedError as EventListener,
+        );
+      }
+      this.monitoredWebGpuDevice = gpuDevice;
+      gpuDevice.addEventListener(
+        'uncapturederror',
+        this.handleWebGpuUncapturedError as EventListener,
+      );
+    }
+    return gpuDevice;
+  }
+
+  private fallbackMetabolismToCpuOnFault(): void {
+    if (this.metabolismFaulted) return;
+    this.metabolismFaulted = true;
+    if (this.metabolism.gpuSolver) {
+      this.metabolism.gpuSolver.gpuHealthy = false;
+    }
+    const { changedShaderBinding } = this.metabolism.configureComputeBackend(
+      false,
+      24,
+      'cpu',
+      null,
+    );
+    if (changedShaderBinding) {
+      this.rebuildTerrainMaterialBindings();
+    }
+    this.syncMetabolismReadOnlyVisuals(true);
+    this.emitTelemetrySnapshot();
+  }
+
   private handleWebGpuUncapturedError = (ev: GPUUncapturedErrorEvent): void => {
     const msg = ev?.error?.message ?? '';
+    const isMetabolismError =
+      /Metabolism(?:GpuSeed|ResetAtomic|FluxCorePass|FluxExtraPass|FluxPass|ReactionCorePass|ReactionPass|SyncPingStatePass|SyncPingAuxMacroPass)/i.test(
+        msg,
+      );
+    const isVoxelSpecific = /GpuVoxel|vGpuVoxel|aInstPosScale|aInstMeta/i.test(msg);
+    const isFluidSpecific = /GpuFluid|vGpuFluid|aFluidPosPhase|aFluidVelTemp|aFluidThermo/i.test(msg);
+    const isGenericGpuError = /storage|StorageBuffer|pipeline|compute|fragment|vertex|wgsl|validation/i.test(
+      msg,
+    );
+
+    if (
+      isMetabolismError &&
+      (this.metabolism.computeBackend === 'webgpu' || this.metabolism.gpuSolver)
+    ) {
+      this.fallbackMetabolismToCpuOnFault();
+      return;
+    }
+
     if (
       this.gpuVoxelPipeline &&
       this.gpuVoxelPipeline.gpuHealthy &&
       this.isGpuVoxelInstancingActive() &&
-      /GpuVoxel|vGpuVoxel|aInstPosScale|aInstMeta|storage|StorageBuffer|pipeline|fragment|vertex|wgsl|validation/i.test(
-        msg,
-      )
+      (isVoxelSpecific || (!isMetabolismError && !isFluidSpecific && isGenericGpuError))
     ) {
       this.gpuVoxelFaulted = true;
       this.gpuVoxelPipeline.gpuHealthy = false;
@@ -716,9 +791,7 @@ export class PlanetarySandboxEngine {
       this.gpuMultiphaseFluid &&
       this.gpuMultiphaseFluid.gpuHealthy &&
       !this.gpuFluidFaulted &&
-      /GpuFluid|vGpuFluid|aFluidPosPhase|aFluidVelTemp|aFluidThermo|storage|StorageBuffer|pipeline|compute|wgsl|validation/i.test(
-        msg,
-      )
+      (isFluidSpecific || (!isMetabolismError && !isVoxelSpecific && isGenericGpuError))
     ) {
       this.fallbackFluidToCpuOnFault();
     }
@@ -1369,16 +1442,28 @@ export class PlanetarySandboxEngine {
     this.setupSpaceBackdrop();
     this.setupGenerationCoreRig();
 
-    // Auto-select WebGPU Compute (64^3 = 262k voxels) when hardware WebGPU is active; deterministic CPU fallback otherwise
-    const webGpuOk = this.backendDiagnostic.backend === 'WebGPU' && !this.isSoftware && !this.backendDiagnostic.isSoftwareRenderer;
+    // Auto-select WebGPU Compute (64^3 = 262k voxels) when hardware WebGPU is active and storage limits permit
+    const hardwareWebGpu =
+      this.backendDiagnostic.backend === 'WebGPU' &&
+      !this.isSoftware &&
+      !this.backendDiagnostic.isSoftwareRenderer;
+    if (hardwareWebGpu) {
+      this.ensureWebGpuDeviceErrorListener();
+    }
+    const { maxComputeStorage, maxFragStorage } = this.getWebGpuStorageLimits();
+    const webGpuFvmOk =
+      hardwareWebGpu &&
+      !this.metabolismFaulted &&
+      maxComputeStorage >= 8 &&
+      maxFragStorage >= FVM_FRAGMENT_STORAGE_BUFFER_COUNT;
     this.metabolism.configureComputeBackend(
-      webGpuOk,
-      webGpuOk ? 64 : 24,
-      webGpuOk ? 'webgpu' : 'cpu',
-      this.renderer,
+      webGpuFvmOk,
+      webGpuFvmOk ? 64 : 24,
+      webGpuFvmOk ? 'webgpu' : 'cpu',
+      webGpuFvmOk ? this.renderer : null,
     );
 
-    if (webGpuOk) {
+    if (hardwareWebGpu) {
       this.initGpuVoxelAndFluidPipelines();
     }
 
@@ -1943,12 +2028,19 @@ export class PlanetarySandboxEngine {
       positionWorld.sub(normalWorld.mul(nativeVoxelSizeNode.mul(0.08))),
       positionWorld,
     );
-    const gpuSamplerNode =
-      this.metabolism.gpuSolver && this.backendDiagnostic.backend === 'WebGPU'
-        ? this.metabolism.gpuSolver.buildTerrainColorSampleFn(fvmSampleWorldPos, this.gpuFvmChannelNode)
-        : null;
+    const { maxFragStorage } = this.getWebGpuStorageLimits();
+    const canBindFvmFrag =
+      this.metabolism.gpuSolver &&
+      this.metabolism.gpuSolver.gpuHealthy &&
+      !this.metabolismFaulted &&
+      this.backendDiagnostic.backend === 'WebGPU' &&
+      maxFragStorage >= FVM_FRAGMENT_STORAGE_BUFFER_COUNT;
+    const gpuSamplerNode = canBindFvmFrag && this.metabolism.gpuSolver
+      ? this.metabolism.gpuSolver.buildTerrainColorSampleFn(fvmSampleWorldPos, this.gpuFvmChannelNode)
+      : null;
+    const minFragForPressure = gpuSamplerNode ? FVM_FRAGMENT_STORAGE_BUFFER_COUNT + 1 : 1;
     const gpuPressureNode =
-      this.gpuVoxelPipeline && this.isHardwareWebGpu()
+      this.gpuVoxelPipeline && this.isHardwareWebGpu() && maxFragStorage >= minFragForPressure
         ? this.gpuVoxelPipeline.buildThermoPressureSampleFn(fvmSampleWorldPos)
         : null;
 
@@ -2784,15 +2876,19 @@ export class PlanetarySandboxEngine {
     cellsPerAxis: FvmResolutionCells,
     backend: FvmComputeBackendKind,
   ): void {
+    const { maxComputeStorage, maxFragStorage } = this.getWebGpuStorageLimits();
     const webGpuOk =
       this.backendDiagnostic.backend === 'WebGPU' &&
       !this.isSoftware &&
-      !this.backendDiagnostic.isSoftwareRenderer;
+      !this.backendDiagnostic.isSoftwareRenderer &&
+      !this.metabolismFaulted &&
+      maxComputeStorage >= 8 &&
+      maxFragStorage >= FVM_FRAGMENT_STORAGE_BUFFER_COUNT;
     const { changedShaderBinding } = this.metabolism.configureComputeBackend(
       webGpuOk,
       cellsPerAxis,
       backend,
-      this.renderer,
+      webGpuOk ? this.renderer : null,
     );
     if (changedShaderBinding) {
       this.rebuildTerrainMaterialBindings();
@@ -15356,30 +15452,15 @@ export class PlanetarySandboxEngine {
       this.gpuMultiphaseFluid.dispose();
     }
 
-    const gpuDevice = (this.renderer?.backend as { device?: GPUDevice } | undefined)?.device;
-    if (gpuDevice && this.monitoredWebGpuDevice !== gpuDevice) {
-      if (this.monitoredWebGpuDevice) {
-        this.monitoredWebGpuDevice.removeEventListener(
-          'uncapturederror',
-          this.handleWebGpuUncapturedError as EventListener,
-        );
-      }
-      this.monitoredWebGpuDevice = gpuDevice;
-      gpuDevice.addEventListener(
-        'uncapturederror',
-        this.handleWebGpuUncapturedError as EventListener,
-      );
-    }
-
-    const gpuLimits = gpuDevice?.limits as
-      | (GPUSupportedLimits & { maxStorageBuffersInFragmentStage?: number })
-      | undefined;
-    const maxFragStorage = Math.min(
-      gpuLimits?.maxStorageBuffersPerShaderStage ?? 8,
-      gpuLimits?.maxStorageBuffersInFragmentStage ?? 8,
-    );
-    const maxComputeStorage = gpuLimits?.maxStorageBuffersPerShaderStage ?? 8;
-    const gpuSolver = maxFragStorage >= 7 ? this.metabolism.gpuSolver : null;
+    this.ensureWebGpuDeviceErrorListener();
+    const { maxComputeStorage, maxFragStorage } = this.getWebGpuStorageLimits();
+    const gpuSolver =
+      maxFragStorage >= FVM_FRAGMENT_STORAGE_BUFFER_COUNT &&
+      maxComputeStorage >= 8 &&
+      !this.metabolismFaulted &&
+      this.metabolism.gpuSolver?.gpuHealthy
+        ? this.metabolism.gpuSolver
+        : null;
     const fvmSampler = gpuSolver
       ? (
           worldPos: Parameters<typeof gpuSolver.buildTerrainColorSampleFn>[0],

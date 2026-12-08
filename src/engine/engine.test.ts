@@ -168,6 +168,8 @@ import {
   evaluateSymmetricFluxReactionStepCpuReference,
   evaluateTectonicAndFluvialCandidatesFromCpuGrid,
   evaluateTpWindowGate,
+  FVM_COMPUTE_PASS_STORAGE_COUNTS,
+  FVM_FRAGMENT_STORAGE_BUFFER_COUNT,
   FVM_RESOLUTION_PRESETS,
   MatterPhase,
   MetabolismSimRunner,
@@ -180,6 +182,7 @@ import {
   syncLocalBrushToCpuFvmGrid,
   verifyHypergraphElementBalance,
   VOXEL_MATERIAL_COMPOSITIONS,
+  WebGpuFvmComputeSolver,
 } from './metabolism';
 import {
   computeVoxelLithostaticPressureAtm,
@@ -234,10 +237,13 @@ import {
   isEditableOrSelectableTarget,
   isNoContextMenuTarget,
   resolveBrowserAdaptConfig,
+  resolveContextMenuTriggerTiming,
   resolveFullscreenStrategy,
+  shouldAllowRightClickContextTrigger,
   shouldBlockEdgeSwipeStart,
   shouldBlockViewportMove,
   shouldBlockViewportStartOrWheel,
+  shouldSuppressContextMenuForSwipe,
 } from './browserAdapt';
 import {
   computeTapDragAxisValue,
@@ -257,6 +263,7 @@ import {
   canFluidPullRadialFromTarget,
   clampRadialHubCenter,
   isRadialLongPressExemptTarget,
+  isSpecialContextTriggerTarget,
   resolveRadialGroupFromTarget,
   resolveRadialSelection,
   shouldAllowUiRadialGestureStart,
@@ -6070,6 +6077,231 @@ test('Main title launcher defers 3D initialization cleanly and exposes focused p
   assert.equal(MAIN_LAUNCHER_TILE_SPECS[3].submenu, 'help');
   assert.equal(MAIN_LAUNCHER_TILE_SPECS[4].submenu, undefined);
 });
+
+test('Context menu swipe blocking, special vs general button/blank trigger thresholds, and settings persistence work coherently', () => {
+  const makeTarget = (opts: { group?: string | null; testId?: string | null }) =>
+    ({
+      nodeType: 1,
+      tagName: 'BUTTON',
+      isContentEditable: false,
+      parentElement: null,
+      parentNode: null,
+      getAttribute: (k: string) =>
+        k === 'data-testid' ? (opts.testId ?? null) : k === 'data-radial-group' ? (opts.group ?? null) : null,
+      closest: (selector: string) =>
+        selector === '[data-radial-group]' && opts.group
+          ? { getAttribute: (k: string) => (k === 'data-radial-group' ? opts.group : null) }
+          : null,
+    }) as unknown as EventTarget;
+
+  // 1. Special multi-function module buttons are separated cleanly from ordinary buttons & blank surfaces
+  assert.equal(isSpecialContextTriggerTarget(makeTarget({ group: 'camera' })), true);
+  assert.equal(isSpecialContextTriggerTarget(makeTarget({ testId: 'camera-mode-btn' })), true);
+  assert.equal(isSpecialContextTriggerTarget(makeTarget({ group: 'locomotion' })), true);
+  assert.equal(isSpecialContextTriggerTarget(makeTarget({ group: 'overlay' })), true);
+  assert.equal(isSpecialContextTriggerTarget(makeTarget({ group: 'tools' })), true);
+  assert.equal(isSpecialContextTriggerTarget(makeTarget({ group: 'ui_hub' })), false);
+  assert.equal(isSpecialContextTriggerTarget(makeTarget({ testId: 'title-settings-btn' })), false);
+  assert.equal(isSpecialContextTriggerTarget(null), false);
+
+  // 2. Non-special buttons and blank interfaces use strictly lengthened long-press & right-click thresholds
+  const cfg = resolveBrowserAdaptConfig(undefined);
+  const specialTiming = resolveContextMenuTriggerTiming({
+    isSpecialTarget: true,
+    adaptConfig: cfg,
+  });
+  const generalTiming = resolveContextMenuTriggerTiming({
+    isSpecialTarget: false,
+    adaptConfig: cfg,
+  });
+  assert.equal(specialTiming.rightClickHoldMs, 0);
+  assert.ok(generalTiming.rightClickHoldMs > 0);
+  assert.ok(
+    generalTiming.longPressMs >= specialTiming.longPressMs * 2,
+    `Expected lengthened non-special long-press (${generalTiming.longPressMs}ms) vs special (${specialTiming.longPressMs}ms)`,
+  );
+
+  // 3. Suspected swipe / drag / post-scroll cooldown directly blocks context menu triggers
+  assert.equal(
+    shouldSuppressContextMenuForSwipe({
+      blockOnSwipe: true,
+      movedDistancePx: 14,
+      swipeGuardDistancePx: cfg.swipeGuardDistancePx,
+      onCanvas: false,
+      nowMs: 2000,
+      lastSwipeOrScrollAtMs: 0,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldSuppressContextMenuForSwipe({
+      blockOnSwipe: true,
+      movedDistancePx: 2,
+      swipeGuardDistancePx: cfg.swipeGuardDistancePx,
+      onCanvas: false,
+      nowMs: 2200,
+      lastSwipeOrScrollAtMs: 1950,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldSuppressContextMenuForSwipe({
+      blockOnSwipe: true,
+      movedDistancePx: 2,
+      swipeGuardDistancePx: cfg.swipeGuardDistancePx,
+      onCanvas: false,
+      nowMs: 3000,
+      lastSwipeOrScrollAtMs: 1950,
+    }),
+    false,
+  );
+  // Even when UI swipe blocking is disabled, canvas orbit drag stays protected
+  assert.equal(
+    shouldSuppressContextMenuForSwipe({
+      blockOnSwipe: false,
+      movedDistancePx: 8,
+      swipeGuardDistancePx: 10,
+      onCanvas: true,
+      nowMs: 3000,
+      lastSwipeOrScrollAtMs: 0,
+    }),
+    true,
+  );
+
+  // 4. Right-click gating: special buttons open immediately; general/blank surfaces require full hold threshold
+  assert.equal(
+    shouldAllowRightClickContextTrigger({
+      isSpecialTarget: true,
+      requiredHoldMs: specialTiming.rightClickHoldMs,
+      heldDurationMs: 40,
+      buttonStillDown: false,
+      holdConfirmed: true,
+    }),
+    'open_now',
+  );
+  assert.equal(
+    shouldAllowRightClickContextTrigger({
+      isSpecialTarget: false,
+      requiredHoldMs: generalTiming.rightClickHoldMs,
+      heldDurationMs: 120,
+      buttonStillDown: false,
+      holdConfirmed: false,
+    }),
+    'suppress',
+  );
+  assert.equal(
+    shouldAllowRightClickContextTrigger({
+      isSpecialTarget: false,
+      requiredHoldMs: generalTiming.rightClickHoldMs,
+      heldDurationMs: generalTiming.rightClickHoldMs + 25,
+      buttonStillDown: false,
+      holdConfirmed: true,
+    }),
+    'open_now',
+  );
+  // macOS-style mousedown contextmenu defers cleanly until hold threshold expires while held
+  assert.equal(
+    shouldAllowRightClickContextTrigger({
+      isSpecialTarget: false,
+      requiredHoldMs: generalTiming.rightClickHoldMs,
+      heldDurationMs: 5,
+      buttonStillDown: true,
+      holdConfirmed: false,
+    }),
+    'defer_until_hold',
+  );
+  // Explicit keyboard context menu shortcut remains immediately available
+  assert.equal(
+    shouldAllowRightClickContextTrigger({
+      isSpecialTarget: false,
+      requiredHoldMs: generalTiming.rightClickHoldMs,
+      heldDurationMs: 0,
+      buttonStillDown: false,
+      holdConfirmed: false,
+      fromKeyboardShortcut: true,
+    }),
+    'open_now',
+  );
+
+  // 5. Bounds clamping & localStorage persistence preserve user-tuned trigger settings
+  const resolvedCustom = resolveBrowserAdaptConfig({
+    blockContextMenuOnSwipe: false,
+    swipeGuardDistancePx: 18,
+    specialButtonTriggerMs: 400,
+    generalContextTriggerMs: 410,
+    generalRightClickHoldMs: 520,
+  });
+  assert.equal(resolvedCustom.blockContextMenuOnSwipe, false);
+  assert.equal(resolvedCustom.swipeGuardDistancePx, 18);
+  assert.equal(resolvedCustom.specialButtonTriggerMs, 400);
+  assert.ok(resolvedCustom.generalContextTriggerMs >= 480);
+  assert.equal(resolvedCustom.generalRightClickHoldMs, 520);
+});
+
+test('WebGpuFvmComputeSolver compute passes stay within 8-storage-buffer baseline and fall back to CPU on dispatch fault', () => {
+  for (const [passName, count] of Object.entries(FVM_COMPUTE_PASS_STORAGE_COUNTS)) {
+    assert.ok(
+      count <= 8,
+      `FVM compute pass ${passName} binds ${count} storage buffers, exceeding WebGPU baseline limit of 8`,
+    );
+  }
+  assert.ok(
+    FVM_FRAGMENT_STORAGE_BUFFER_COUNT <= 8,
+    `FVM fragment sampler binds ${FVM_FRAGMENT_STORAGE_BUFFER_COUNT} storage buffers (> 8)`,
+  );
+
+  const hyper = createOpenAutocatalyticHypergraph();
+  const solver = new WebGpuFvmComputeSolver(FVM_RESOLUTION_PRESETS[24], 8, 6, hyper, 24);
+  const instanceCounts = solver.getComputePassStorageBufferCounts();
+  assert.deepEqual(instanceCounts, FVM_COMPUTE_PASS_STORAGE_COUNTS);
+  for (const [passName, count] of Object.entries(instanceCounts)) {
+    assert.ok(count <= 8, `Instance pass ${passName} exceeds 8 storage bindings (${count})`);
+  }
+  assert.equal(solver.gpuHealthy, true);
+
+  let computeCalls = 0;
+  const throwingRenderer = {
+    compute() {
+      computeCalls++;
+      throw new Error('Simulated WebGPU ComputePipeline validation error');
+    },
+    async getArrayBufferAsync(attr: { array: ArrayBufferView }) {
+      return attr.array.buffer;
+    },
+  } as unknown as Parameters<WebGpuFvmComputeSolver['dispatchStep']>[0];
+
+  solver.dispatchStep(throwingRenderer, {
+    dtSec: 0.02,
+    boundaryMode: 'open',
+    feedRatePerSec: 0.3,
+    exhaustRatePerSec: 0.2,
+    feedConcentrationMolM3: 2.0,
+    ambientTempK: 300,
+  });
+  assert.equal(solver.gpuHealthy, false, 'Failed FVM compute dispatch must mark gpuHealthy = false');
+  const prevCalls = computeCalls;
+  solver.dispatchStep(throwingRenderer, {
+    dtSec: 0.02,
+    boundaryMode: 'open',
+    feedRatePerSec: 0.3,
+    exhaustRatePerSec: 0.2,
+    feedConcentrationMolM3: 2.0,
+    ambientTempK: 300,
+  });
+  assert.equal(computeCalls, prevCalls, 'Faulted FVM solver must not dispatch again');
+
+  // Verify MetabolismSimRunner automatically falls back to CPU on unhealthy GPU solver
+  const runner = new MetabolismSimRunner('open_autocatalytic');
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: 8, voxelRadius: 12 });
+  runner.bindToPlanet(planet);
+  runner.configureComputeBackend(true, 24, 'webgpu', throwingRenderer);
+  assert.equal(runner.computeBackend, 'cpu', 'Seeding failure must revert runner backend to CPU');
+  assert.equal(runner.gpuSolver, null);
+
+  const tel = runner.stepOnce(0.02);
+  assert.ok(tel.activeCellCount > 0, 'CPU fallback stepOnce must continue advancing simulation');
+});
+
 
 
 

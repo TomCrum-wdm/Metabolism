@@ -10,13 +10,19 @@
 
 import * as THREE from 'three/webgpu';
 import {
+  Break,
   Fn,
   If,
+  Loop,
   abs,
   atomicAdd,
   atomicMax,
   atomicStore,
   attribute,
+  cameraFar,
+  cameraNear,
+  cameraPosition,
+  cameraViewMatrix,
   clamp as tslClamp,
   color,
   dot,
@@ -25,19 +31,18 @@ import {
   floor,
   fract,
   instanceIndex,
+  int,
   length,
   log,
   max,
   min,
   mix,
-  normalLocal,
-  positionLocal,
+  normalize,
   positionWorld,
   pow,
   select,
   sin,
   smoothstep,
-  sqrt,
   storage,
   uint,
   uniform,
@@ -46,6 +51,7 @@ import {
   vec2,
   vec3,
   vec4,
+  viewZToPerspectiveDepth,
 } from 'three/tsl';
 import type Node from 'three/src/nodes/core/Node.js';
 import type ComputeNode from 'three/src/nodes/gpgpu/ComputeNode.js';
@@ -164,6 +170,125 @@ export function pressureAtmToRgb(
   return outRgb;
 }
 
+export interface DdaRaycastResult {
+  hit: boolean;
+  dist: number;
+  voxelIndex: number;
+  ix: number;
+  iy: number;
+  iz: number;
+  normal: [number, number, number];
+  steps: number;
+}
+
+/**
+ * Pure reference Amanatides-Woo 3D DDA voxel traversal matching the GPU fragment shader 1:1.
+ */
+export function raymarchVoxelGridDda(params: {
+  axisSize: number;
+  worldHalf: number;
+  voxelSize: number;
+  density: ArrayLike<number>;
+  origin: readonly [number, number, number];
+  dir: readonly [number, number, number];
+  cutawayActive?: boolean;
+  maxSteps?: number;
+}): DdaRaycastResult {
+  const { axisSize, worldHalf, voxelSize, density, origin, dir } = params;
+  const cutaway = Boolean(params.cutawayActive);
+  const boxMin = -worldHalf - voxelSize * 0.5;
+  const boxMax = boxMin + axisSize * voxelSize;
+  const safeInv = (v: number) => 1 / (Math.abs(v) < 1e-6 ? (v >= 0 ? 1e-6 : -1e-6) : v);
+  const invX = safeInv(dir[0]);
+  const invY = safeInv(dir[1]);
+  const invZ = safeInv(dir[2]);
+
+  const tx0 = (boxMin - origin[0]) * invX;
+  const tx1 = (boxMax - origin[0]) * invX;
+  const ty0 = (boxMin - origin[1]) * invY;
+  const ty1 = (boxMax - origin[1]) * invY;
+  const tz0 = (boxMin - origin[2]) * invZ;
+  const tz1 = (boxMax - origin[2]) * invZ;
+
+  const tSmallX = Math.min(tx0, tx1);
+  const tSmallY = Math.min(ty0, ty1);
+  const tSmallZ = Math.min(tz0, tz1);
+  const tBigX = Math.max(tx0, tx1);
+  const tBigY = Math.max(ty0, ty1);
+  const tBigZ = Math.max(tz0, tz1);
+
+  const tEnter = Math.max(tSmallX, tSmallY, tSmallZ, 0.001);
+  const tExit = Math.min(tBigX, tBigY, tBigZ);
+  if (tExit <= tEnter) {
+    return { hit: false, dist: -1, voxelIndex: -1, ix: -1, iy: -1, iz: -1, normal: [0, 1, 0], steps: 0 };
+  }
+
+  const px = origin[0] + dir[0] * (tEnter + voxelSize * 0.0005);
+  const py = origin[1] + dir[1] * (tEnter + voxelSize * 0.0005);
+  const pz = origin[2] + dir[2] * (tEnter + voxelSize * 0.0005);
+
+  let ix = Math.max(0, Math.min(axisSize - 1, Math.floor((px - boxMin) / voxelSize)));
+  let iy = Math.max(0, Math.min(axisSize - 1, Math.floor((py - boxMin) / voxelSize)));
+  let iz = Math.max(0, Math.min(axisSize - 1, Math.floor((pz - boxMin) / voxelSize)));
+
+  const stepX = dir[0] >= 0 ? 1 : -1;
+  const stepY = dir[1] >= 0 ? 1 : -1;
+  const stepZ = dir[2] >= 0 ? 1 : -1;
+
+  const tDeltaX = Math.abs(voxelSize * invX);
+  const tDeltaY = Math.abs(voxelSize * invY);
+  const tDeltaZ = Math.abs(voxelSize * invZ);
+
+  let tMaxX = (boxMin + (ix + (stepX > 0 ? 1 : 0)) * voxelSize - origin[0]) * invX;
+  let tMaxY = (boxMin + (iy + (stepY > 0 ? 1 : 0)) * voxelSize - origin[1]) * invY;
+  let tMaxZ = (boxMin + (iz + (stepZ > 0 ? 1 : 0)) * voxelSize - origin[2]) * invZ;
+
+  let curT = tEnter;
+  let normal: [number, number, number] =
+    tSmallX >= tSmallY && tSmallX >= tSmallZ
+      ? [-stepX, 0, 0]
+      : tSmallY >= tSmallZ
+        ? [0, -stepY, 0]
+        : [0, 0, -stepZ];
+
+  const maxSteps = params.maxSteps ?? axisSize * 3 + 6;
+  const axisSq = axisSize * axisSize;
+  let steps = 0;
+
+  for (let s = 0; s < maxSteps; s++) {
+    steps = s + 1;
+    if (ix < 0 || iy < 0 || iz < 0 || ix >= axisSize || iy >= axisSize || iz >= axisSize) break;
+    const idx = ix + iy * axisSize + iz * axisSq;
+    const wx = -worldHalf + ix * voxelSize;
+    const wy = -worldHalf + iy * voxelSize;
+    const wz = -worldHalf + iz * voxelSize;
+    const inCut = cutaway && wx > 0 && wy > 0 && wz > 0;
+    if ((density[idx] ?? -1) > 0 && !inCut) {
+      return { hit: true, dist: curT, voxelIndex: idx, ix, iy, iz, normal, steps };
+    }
+
+    if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+      curT = tMaxX;
+      tMaxX += tDeltaX;
+      ix += stepX;
+      normal = [-stepX, 0, 0];
+    } else if (tMaxY < tMaxZ) {
+      curT = tMaxY;
+      tMaxY += tDeltaY;
+      iy += stepY;
+      normal = [0, -stepY, 0];
+    } else {
+      curT = tMaxZ;
+      tMaxZ += tDeltaZ;
+      iz += stepZ;
+      normal = [0, 0, -stepZ];
+    }
+    if (curT > tExit) break;
+  }
+
+  return { hit: false, dist: -1, voxelIndex: -1, ix: -1, iy: -1, iz: -1, normal: [0, 1, 0], steps };
+}
+
 export class GpuVoxelPipeline {
   public readonly axisSize: number;
   public readonly totalVoxels: number;
@@ -221,6 +346,10 @@ export class GpuVoxelPipeline {
   // Zero-Readback GPU Instanced Voxel Surface Mesh
   public readonly instancedMesh: THREE.InstancedMesh;
   public readonly instancedMaterial: THREE.MeshStandardNodeMaterial;
+
+  // WebGPU 3D DDA Fragment Raymarching Proxy Mesh & Material (3 readonly storage buffers max)
+  public readonly ddaMesh: THREE.Mesh;
+  public readonly ddaMaterial: THREE.MeshStandardNodeMaterial;
 
   private readbackInFlight = false;
   private lastReadbackAtMs = -1000;
@@ -661,6 +790,274 @@ export class GpuVoxelPipeline {
     this.instancedMesh.receiveShadow = true;
     this.instancedMesh.count = 0;
     this.instancedMesh.visible = false;
+
+    // -------------------------------------------------------------------------
+    // GPU 3D DDA Voxel Raymarching Proxy Box & TSL NodeMaterial
+    // Uses 3 readonly storage buffers (densityReadNode, materialReadNode, thermoStressReadNode)
+    // and Fn(...).once() so DDA loop evaluates once per fragment across depth/normal/color/emissive.
+    // -------------------------------------------------------------------------
+    const ddaSpan = this.axisSize * this.voxelSize;
+    const ddaGeo = new THREE.BoxGeometry(ddaSpan, ddaSpan, ddaSpan);
+    const ddaMat = new THREE.MeshStandardNodeMaterial();
+    ddaMat.side = THREE.BackSide;
+
+    const ddaBoxMin = float(-this.worldHalf - this.voxelSize * 0.5);
+    const ddaBoxMax = float(-this.worldHalf - this.voxelSize * 0.5 + ddaSpan);
+    const ddaAxisI = int(this.axisSize);
+    const ddaAxisMaxI = int(this.axisSize - 1);
+    const ddaAxisSqI = int(this.axisSize * this.axisSize);
+    const ddaMaxSteps = this.axisSize * 3 + 6;
+
+    const traceDdaOnce = Fn(() => {
+      const ro = cameraPosition;
+      const rd = normalize(positionWorld.sub(cameraPosition));
+      const invX = float(1.0).div(select(abs(rd.x).lessThan(1e-6), select(rd.x.greaterThanEqual(0.0), float(1e-6), float(-1e-6)), rd.x));
+      const invY = float(1.0).div(select(abs(rd.y).lessThan(1e-6), select(rd.y.greaterThanEqual(0.0), float(1e-6), float(-1e-6)), rd.y));
+      const invZ = float(1.0).div(select(abs(rd.z).lessThan(1e-6), select(rd.z.greaterThanEqual(0.0), float(1e-6), float(-1e-6)), rd.z));
+      const invRd = vec3(invX, invY, invZ);
+
+      const t0 = vec3(ddaBoxMin).sub(ro).mul(invRd);
+      const t1 = vec3(ddaBoxMax).sub(ro).mul(invRd);
+      const tSmall = min(t0, t1);
+      const tBig = max(t0, t1);
+
+      const tEnter = max(max(tSmall.x, tSmall.y), max(tSmall.z, float(0.001)));
+      const tExit = min(min(tBig.x, tBig.y), tBig.z);
+
+      const hitDist = float(-1.0).toVar();
+      const hitIdxF = float(0.0).toVar();
+      const hitFaceF = float(2.0).toVar();
+      const hitFlag = float(0.0).toVar();
+
+      If(tExit.greaterThan(tEnter), () => {
+        const pEntry = ro.add(rd.mul(tEnter.add(hVal.mul(0.0005))));
+        const gEntry = pEntry.sub(vec3(ddaBoxMin)).div(hVal);
+
+        const ix = tslClamp(int(floor(gEntry.x)), int(0), ddaAxisMaxI).toVar();
+        const iy = tslClamp(int(floor(gEntry.y)), int(0), ddaAxisMaxI).toVar();
+        const iz = tslClamp(int(floor(gEntry.z)), int(0), ddaAxisMaxI).toVar();
+
+        const stepX = select(rd.x.greaterThanEqual(0.0), int(1), int(-1));
+        const stepY = select(rd.y.greaterThanEqual(0.0), int(1), int(-1));
+        const stepZ = select(rd.z.greaterThanEqual(0.0), int(1), int(-1));
+
+        const tDeltaX = abs(hVal.mul(invX));
+        const tDeltaY = abs(hVal.mul(invY));
+        const tDeltaZ = abs(hVal.mul(invZ));
+
+        const nextBX = ddaBoxMin.add(float(ix).add(select(rd.x.greaterThanEqual(0.0), float(1.0), float(0.0))).mul(hVal));
+        const nextBY = ddaBoxMin.add(float(iy).add(select(rd.y.greaterThanEqual(0.0), float(1.0), float(0.0))).mul(hVal));
+        const nextBZ = ddaBoxMin.add(float(iz).add(select(rd.z.greaterThanEqual(0.0), float(1.0), float(0.0))).mul(hVal));
+
+        const tMaxX = nextBX.sub(ro.x).mul(invX).toVar();
+        const tMaxY = nextBY.sub(ro.y).mul(invY).toVar();
+        const tMaxZ = nextBZ.sub(ro.z).mul(invZ).toVar();
+
+        const curT = tEnter.toVar();
+        // Face code: 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z
+        const curFace = select(
+          tSmall.x.greaterThanEqual(tSmall.y).and(tSmall.x.greaterThanEqual(tSmall.z)),
+          select(stepX.greaterThan(int(0)), float(1.0), float(0.0)),
+          select(
+            tSmall.y.greaterThanEqual(tSmall.z),
+            select(stepY.greaterThan(int(0)), float(3.0), float(2.0)),
+            select(stepZ.greaterThan(int(0)), float(5.0), float(4.0)),
+          ),
+        ).toVar();
+
+        Loop(ddaMaxSteps, () => {
+          If(
+            ix.lessThan(int(0))
+              .or(iy.lessThan(int(0)))
+              .or(iz.lessThan(int(0)))
+              .or(ix.greaterThanEqual(ddaAxisI))
+              .or(iy.greaterThanEqual(ddaAxisI))
+              .or(iz.greaterThanEqual(ddaAxisI)),
+            () => {
+              Break();
+            },
+          );
+
+          const vIdx = ix.add(iy.mul(ddaAxisI)).add(iz.mul(ddaAxisSqI));
+          const dens = this.densityReadNode.element(uint(vIdx));
+          const wx = float(ix).mul(hVal).sub(halfF);
+          const wy = float(iy).mul(hVal).sub(halfF);
+          const wz = float(iz).mul(hVal).sub(halfF);
+          const inCut = this.uCutawayActive
+            .greaterThan(0.5)
+            .and(wx.greaterThan(0.0))
+            .and(wy.greaterThan(0.0))
+            .and(wz.greaterThan(0.0));
+
+          If(dens.greaterThan(0.0).and(inCut.not()), () => {
+            hitDist.assign(curT);
+            hitIdxF.assign(float(vIdx));
+            hitFaceF.assign(curFace);
+            hitFlag.assign(1.0);
+            Break();
+          });
+
+          If(tMaxX.lessThan(tMaxY).and(tMaxX.lessThan(tMaxZ)), () => {
+            curT.assign(tMaxX);
+            tMaxX.addAssign(tDeltaX);
+            ix.addAssign(stepX);
+            curFace.assign(select(stepX.greaterThan(int(0)), float(1.0), float(0.0)));
+          }).ElseIf(tMaxY.lessThan(tMaxZ), () => {
+            curT.assign(tMaxY);
+            tMaxY.addAssign(tDeltaY);
+            iy.addAssign(stepY);
+            curFace.assign(select(stepY.greaterThan(int(0)), float(3.0), float(2.0)));
+          }).Else(() => {
+            curT.assign(tMaxZ);
+            tMaxZ.addAssign(tDeltaZ);
+            iz.addAssign(stepZ);
+            curFace.assign(select(stepZ.greaterThan(int(0)), float(5.0), float(4.0)));
+          });
+
+          If(curT.greaterThan(tExit), () => {
+            Break();
+          });
+        });
+      });
+
+      return vec4(hitDist, hitIdxF, hitFaceF, hitFlag);
+    }).once();
+
+    const evaluateDdaWorldPos = () => {
+      const hit = traceDdaOnce();
+      const rd = normalize(positionWorld.sub(cameraPosition));
+      return cameraPosition.add(rd.mul(max(hit.x, float(0.0))));
+    };
+
+    const evaluateDdaColor = (applyBevel: boolean): Node<'vec3'> => {
+      const hit = traceDdaOnce();
+      const uIdx = uint(max(hit.y, float(0.0)));
+      const matF = float(this.materialReadNode.element(uIdx));
+      const ts = this.thermoStressReadNode.element(uIdx);
+      const tempK = ts.x;
+      const pressAtm = ts.y;
+      const hitWorld = evaluateDdaWorldPos();
+
+      const cSoil = color(0x307336);
+      const cStone = color(0x757d8a);
+      const cBasalt = color(0x363b47);
+      const cCrystal = color(0x29d1e0);
+      const cIce = color(0xe8f2fc);
+      const cSand = color(0xbf8f63);
+      const cMagmaHot = color(0xff5500);
+
+      let baseCol = mix(cStone, cSoil, smoothstep(0.5, 1.0, matF).mul(float(1.0).sub(smoothstep(1.5, 2.0, matF))));
+      baseCol = mix(baseCol, cBasalt, smoothstep(2.5, 3.0, matF).mul(float(1.0).sub(smoothstep(3.5, 4.0, matF))));
+      baseCol = mix(baseCol, cCrystal, smoothstep(3.5, 4.0, matF).mul(float(1.0).sub(smoothstep(4.5, 5.0, matF))));
+      baseCol = mix(baseCol, cIce, smoothstep(4.5, 5.0, matF).mul(float(1.0).sub(smoothstep(5.5, 6.0, matF))));
+      baseCol = mix(baseCol, cSand, smoothstep(5.5, 6.0, matF).mul(float(1.0).sub(smoothstep(6.5, 7.0, matF))));
+
+      const isMagmaMat = smoothstep(6.5, 7.0, matF);
+      const tNorm = tslClamp(tempK.sub(720.0).div(1100.0), 0.0, 1.0);
+      let bbCol = mix(color(0x991b1b), color(0xf97316), smoothstep(0.15, 0.65, tNorm));
+      bbCol = mix(bbCol, color(0xfef08a), smoothstep(0.65, 1.0, tNorm));
+      baseCol = mix(baseCol, max(cMagmaHot, bbCol), max(isMagmaMat, smoothstep(820.0, 1300.0, tempK).mul(0.85)));
+
+      const tempC = tempK.sub(273.15);
+      let thermCol = mix(color(0x2840b8), color(0x22d3ee), smoothstep(-70.0, -5.0, tempC));
+      thermCol = mix(thermCol, color(0x34d399), smoothstep(-5.0, 20.0, tempC));
+      thermCol = mix(thermCol, color(0xfbbf24), smoothstep(20.0, 48.0, tempC));
+      thermCol = mix(thermCol, color(0xef4444), smoothstep(48.0, 240.0, tempC));
+      thermCol = mix(thermCol, color(0xfef08a), smoothstep(240.0, 950.0, tempC));
+
+      const logP = tslClamp(log(max(pressAtm, float(0.2)).mul(5.0)).div(log(float(10.0)).mul(5.0)), 0.0, 1.0);
+      let pressCol = mix(color(0x143d9e), color(0x1fcce8), smoothstep(0.0, 0.25, logP));
+      pressCol = mix(pressCol, color(0x22c55e), smoothstep(0.25, 0.5, logP));
+      pressCol = mix(pressCol, color(0xf59e0b), smoothstep(0.5, 0.75, logP));
+      pressCol = mix(pressCol, color(0xe11d48), smoothstep(0.75, 1.0, logP));
+
+      const rRatio = length(hitWorld).div(max(this.uPlanetRadius, float(0.1)));
+      let densCol = mix(color(0xfef08a), color(0xf97316), smoothstep(0.155, 0.185, rRatio));
+      densCol = mix(densCol, color(0x991b1b), smoothstep(0.285, 0.315, rRatio));
+      densCol = mix(densCol, color(0x38bdf8), smoothstep(0.77, 0.81, rRatio));
+
+      const ov = this.uGpuOverlayMode;
+      const isT = smoothstep(0.5, 1.0, ov).mul(float(1.0).sub(smoothstep(1.5, 2.0, ov)));
+      const isD = smoothstep(1.5, 2.0, ov).mul(float(1.0).sub(smoothstep(2.5, 3.0, ov)));
+      const isP = smoothstep(3.5, 4.0, ov);
+
+      let outRgb = baseCol;
+      outRgb = mix(outRgb, thermCol, isT);
+      outRgb = mix(outRgb, densCol, isD);
+      outRgb = mix(outRgb, pressCol, isP);
+
+      if (!applyBevel) {
+        return outRgb.saturate();
+      }
+
+      // Compute face-aligned UV for crisp DDA voxel edge lines
+      const frac = fract(hitWorld.sub(vec3(ddaBoxMin)).div(hVal));
+      const fCode = hit.z;
+      const faceUv = select(
+        fCode.lessThan(1.5),
+        vec2(frac.z, frac.y),
+        select(fCode.lessThan(3.5), vec2(frac.x, frac.z), vec2(frac.x, frac.y)),
+      );
+      const edgeDist = min(min(faceUv.x, float(1.0).sub(faceUv.x)), min(faceUv.y, float(1.0).sub(faceUv.y)));
+      const borderMask = smoothstep(0.0, 0.068, edgeDist);
+      const borderShade = mix(float(1.0), mix(float(0.54), float(1.0), borderMask), this.uVoxelEdges);
+      return outRgb.mul(borderShade).saturate();
+    };
+
+    ddaMat.maskNode = traceDdaOnce().w.greaterThan(0.5);
+    ddaMat.depthNode = Fn(() => {
+      const hitWorld = evaluateDdaWorldPos();
+      const hitView = cameraViewMatrix.mul(vec4(hitWorld, 1.0));
+      return viewZToPerspectiveDepth(hitView.z, cameraNear, cameraFar);
+    })();
+    ddaMat.normalNode = Fn(() => {
+      const fCode = traceDdaOnce().z;
+      const wNorm = select(
+        fCode.lessThan(0.5),
+        vec3(1.0, 0.0, 0.0),
+        select(
+          fCode.lessThan(1.5),
+          vec3(-1.0, 0.0, 0.0),
+          select(
+            fCode.lessThan(2.5),
+            vec3(0.0, 1.0, 0.0),
+            select(
+              fCode.lessThan(3.5),
+              vec3(0.0, -1.0, 0.0),
+              select(fCode.lessThan(4.5), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0)),
+            ),
+          ),
+        ),
+      );
+      return normalize(cameraViewMatrix.mul(vec4(wNorm, 0.0)).xyz);
+    })();
+    ddaMat.colorNode = Fn(() => evaluateDdaColor(true))();
+    ddaMat.roughnessNode = Fn(() => {
+      const hit = traceDdaOnce();
+      const matF = float(this.materialReadNode.element(uint(max(hit.y, float(0.0)))));
+      const isGlass = smoothstep(3.5, 4.0, matF).mul(float(1.0).sub(smoothstep(5.5, 6.0, matF)));
+      const isMagma = smoothstep(6.5, 7.0, matF);
+      return tslClamp(float(0.84).sub(isGlass.mul(0.62)).sub(isMagma.mul(0.55)), 0.16, 0.94);
+    })();
+    ddaMat.emissiveNode = Fn(() => {
+      const hit = traceDdaOnce();
+      const uIdx = uint(max(hit.y, float(0.0)));
+      const matF = float(this.materialReadNode.element(uIdx));
+      const ts = this.thermoStressReadNode.element(uIdx);
+      const emCol = evaluateDdaColor(false);
+      const isCrystal = smoothstep(3.5, 4.0, matF).mul(float(1.0).sub(smoothstep(4.5, 5.0, matF)));
+      const magmaGlow = max(smoothstep(6.5, 7.0, matF), smoothstep(820.0, 1450.0, ts.x));
+      return emCol
+        .mul(isCrystal.mul(0.55).add(magmaGlow.mul(1.45)))
+        .mul(float(1.0).add(this.uBloomBoost.mul(0.65)));
+    })();
+
+    this.ddaMaterial = ddaMat;
+    this.ddaMesh = new THREE.Mesh(ddaGeo, ddaMat);
+    this.ddaMesh.frustumCulled = false;
+    this.ddaMesh.castShadow = false;
+    this.ddaMesh.receiveShadow = true;
+    this.ddaMesh.visible = false;
   }
 
   /**
@@ -1096,5 +1493,7 @@ export class GpuVoxelPipeline {
   public dispose(): void {
     this.instancedMesh.geometry.dispose();
     this.instancedMaterial.dispose();
+    this.ddaMesh.geometry.dispose();
+    this.ddaMaterial.dispose();
   }
 }

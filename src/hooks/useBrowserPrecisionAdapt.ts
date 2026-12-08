@@ -12,14 +12,18 @@ import {
   isEditableOrSelectableTarget,
   isNoContextMenuTarget,
   resolveBrowserAdaptConfig,
+  resolveContextMenuTriggerTiming,
   resolveFullscreenStrategy,
+  shouldAllowRightClickContextTrigger,
   shouldBlockEdgeSwipeStart,
+  shouldSuppressContextMenuForSwipe,
   syncVisualViewportCssVar,
 } from '../engine/browserAdapt';
 import {
   canFluidPullRadialFromTarget,
   clampRadialHubCenter,
   isRadialLongPressExemptTarget,
+  isSpecialContextTriggerTarget,
   RadialMenuGroup,
   resolveRadialGroupFromTarget,
   shouldAllowUiRadialGestureStart,
@@ -83,7 +87,6 @@ export interface BrowserPrecisionAdaptState {
 const CONTEXT_MENU_EST_WIDTH = 276;
 const CONTEXT_MENU_EST_HEIGHT = 360;
 const RADIAL_OUTER_CLAMP_RADIUS = 148;
-const LONG_PRESS_DELAY_MS = 380;
 const FLUID_PULL_THRESHOLD_PX = 14;
 
 export function useBrowserPrecisionAdapt(
@@ -120,22 +123,46 @@ export function useBrowserPrecisionAdapt(
   const nativeContextArmTimerRef = useRef<number | null>(null);
   const suppressNextClickUntilRef = useRef<number>(0);
   const lastLongPressOpenAtRef = useRef<number>(0);
+  const lastSwipeOrScrollAtRef = useRef<number>(0);
   const activeCanvasPrimaryPointersRef = useRef<Set<number>>(new Set());
+  const activePointerDownOriginsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const lastCanvasToolEndAtRef = useRef<number>(0);
 
   const softwareFullscreenRef = useRef(false);
   const rightButtonGestureRef = useRef<{
     active: boolean;
+    pointerId: number | null;
+    downAt: number;
+    lastDownAt: number;
+    lastUpAt: number;
     startX: number;
     startY: number;
     moved: boolean;
+    movedDist: number;
     onCanvas: boolean;
+    isSpecial: boolean;
+    target: EventTarget | null;
+    holdConfirmed: boolean;
+    sawEarlyContextMenu: boolean;
+    deferredMenuOpened: boolean;
+    holdTimerId: number | null;
   }>({
     active: false,
+    pointerId: null,
+    downAt: 0,
+    lastDownAt: 0,
+    lastUpAt: 0,
     startX: 0,
     startY: 0,
     moved: false,
+    movedDist: 0,
     onCanvas: false,
+    isSpecial: false,
+    target: null,
+    holdConfirmed: false,
+    sawEarlyContextMenu: false,
+    deferredMenuOpened: false,
+    holdTimerId: null,
   });
 
   const longPressRef = useRef<{
@@ -164,6 +191,13 @@ export function useBrowserPrecisionAdapt(
     longPressRef.current.pointerId = null;
     longPressRef.current.target = null;
     longPressRef.current.fluidEligible = false;
+  }, []);
+
+  const clearPendingRightHold = useCallback(() => {
+    if (rightButtonGestureRef.current.holdTimerId !== null) {
+      window.clearTimeout(rightButtonGestureRef.current.holdTimerId);
+      rightButtonGestureRef.current.holdTimerId = null;
+    }
   }, []);
 
   const clearNativeContextArm = useCallback(() => {
@@ -415,10 +449,84 @@ export function useBrowserPrecisionAdapt(
       );
     };
 
+    const openContextOrModuleRadial = (
+      target: EventTarget | null,
+      clientX: number,
+      clientY: number,
+      onCanvas: boolean,
+    ) => {
+      // Right-click on multi-mode UI controls directly pops THAT module's Radial Marking Menu
+      if (!onCanvas) {
+        const radialGroup = resolveRadialGroupFromTarget(target);
+        if (radialGroup) {
+          const vw = window.innerWidth || 1280;
+          const vh = window.innerHeight || 800;
+          const center = clampRadialHubCenter(
+            clientX,
+            clientY,
+            RADIAL_OUTER_CLAMP_RADIUS,
+            vw,
+            vh,
+          );
+          if (typeof document !== 'undefined') {
+            document.documentElement.dataset.tsMenuOpen = 'true';
+          }
+          setContextMenu(null);
+          setNativeMenuPanel(null);
+          setRadialMenu({
+            group: radialGroup,
+            centerX: center.x,
+            centerY: center.y,
+            pointerX: clientX,
+            pointerY: clientY,
+            gestureActive: false,
+            activePointerId: null,
+            trigger: 'rightclick',
+          });
+          return;
+        }
+      }
+
+      // Otherwise open context-aware CustomContextMenu (viewport menu on canvas vs UI menu on UI)
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.tsMenuOpen = 'true';
+      }
+      setRadialMenu(null);
+      setNativeMenuPanel(null);
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const pos = clampContextMenuPosition(
+        clientX,
+        clientY,
+        CONTEXT_MENU_EST_WIDTH,
+        CONTEXT_MENU_EST_HEIGHT,
+        vw,
+        vh,
+      );
+      setContextMenu({
+        x: pos.x,
+        y: pos.y,
+        onCanvas,
+      });
+    };
+
     const handleWheel = (e: WheelEvent) => {
       if (adaptRef.current.disableBrowserZoom && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
+        return;
       }
+      if (adaptRef.current.blockContextMenuOnSwipe) {
+        lastSwipeOrScrollAtRef.current = performance.now();
+        clearPendingLongPress();
+        clearPendingRightHold();
+      }
+    };
+
+    const handleScroll = () => {
+      if (!adaptRef.current.blockContextMenuOnSwipe) return;
+      lastSwipeOrScrollAtRef.current = performance.now();
+      clearPendingLongPress();
+      clearPendingRightHold();
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -445,12 +553,14 @@ export function useBrowserPrecisionAdapt(
 
     const handleTouchStart = (e: TouchEvent) => {
       const cfg = adaptRef.current;
-      if (!cfg.disableBrowserZoom && !cfg.disableBrowserGestures) return;
       if (cfg.disableBrowserZoom && e.touches.length >= 2) {
+        lastSwipeOrScrollAtRef.current = performance.now();
         clearPendingLongPress();
+        clearPendingRightHold();
         e.preventDefault();
         return;
       }
+      if (!cfg.disableBrowserZoom && !cfg.disableBrowserGestures) return;
       if (cfg.disableBrowserGestures && e.touches.length === 1) {
         const touch = e.touches[0];
         const vw = window.innerWidth || document.documentElement.clientWidth;
@@ -472,9 +582,13 @@ export function useBrowserPrecisionAdapt(
         return;
       }
       const cfg = adaptRef.current;
-      if (cfg.disableBrowserZoom && e.touches.length >= 2) {
+      if (e.touches.length >= 2) {
+        lastSwipeOrScrollAtRef.current = performance.now();
         clearPendingLongPress();
-        e.preventDefault();
+        clearPendingRightHold();
+        if (cfg.disableBrowserZoom) {
+          e.preventDefault();
+        }
       }
     };
 
@@ -510,7 +624,14 @@ export function useBrowserPrecisionAdapt(
     };
 
     const handlePointerDown = (e: PointerEvent) => {
+      const now = performance.now();
+      const cfg = adaptRef.current;
       const onCanvas = isCanvasTarget(e.target);
+
+      activePointerDownOriginsRef.current.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+      });
 
       if (
         onCanvas &&
@@ -526,6 +647,7 @@ export function useBrowserPrecisionAdapt(
 
       if (e.button === 2) {
         clearPendingLongPress();
+        clearPendingRightHold();
         if (isNoContextMenuTarget(e.target)) {
           e.preventDefault();
           e.stopPropagation();
@@ -544,13 +666,77 @@ export function useBrowserPrecisionAdapt(
           setNativeMenuPanel(null);
           return;
         }
+
+        const isSpecial = isSpecialContextTriggerTarget(e.target);
+        const timing = resolveContextMenuTriggerTiming({
+          isSpecialTarget: isSpecial,
+          adaptConfig: cfg,
+        });
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const pointerId = e.pointerId;
+        const target = e.target;
+
         rightButtonGestureRef.current = {
           active: true,
-          startX: e.clientX,
-          startY: e.clientY,
+          pointerId,
+          downAt: now,
+          lastDownAt: now,
+          lastUpAt: rightButtonGestureRef.current.lastUpAt,
+          startX,
+          startY,
           moved: false,
+          movedDist: 0,
           onCanvas,
+          isSpecial,
+          target,
+          holdConfirmed: isSpecial || timing.rightClickHoldMs <= 0,
+          sawEarlyContextMenu: false,
+          deferredMenuOpened: false,
+          holdTimerId: null,
         };
+
+        if (
+          !isSpecial &&
+          timing.rightClickHoldMs > 0 &&
+          cfg.customContextMenu &&
+          !isEditableOrSelectableTarget(target) &&
+          !nativeContextArmedRef.current
+        ) {
+          rightButtonGestureRef.current.holdTimerId = window.setTimeout(() => {
+            const g = rightButtonGestureRef.current;
+            g.holdTimerId = null;
+            if (!g.active || g.pointerId !== pointerId || g.moved) return;
+            if (isToolUsageActive()) return;
+            if (
+              shouldSuppressContextMenuForSwipe({
+                blockOnSwipe: adaptRef.current.blockContextMenuOnSwipe,
+                movedDistancePx: g.movedDist,
+                swipeGuardDistancePx: adaptRef.current.swipeGuardDistancePx,
+                onCanvas: g.onCanvas,
+                nowMs: performance.now(),
+                lastSwipeOrScrollAtMs: lastSwipeOrScrollAtRef.current,
+              })
+            ) {
+              return;
+            }
+            g.holdConfirmed = true;
+            if (g.sawEarlyContextMenu) {
+              g.deferredMenuOpened = true;
+              openContextOrModuleRadial(g.target, g.startX, g.startY, g.onCanvas);
+            }
+          }, timing.rightClickHoldMs);
+        }
+        return;
+      }
+
+      // Suppress radial long-press during immediate post-scroll / post-swipe cooldown
+      if (
+        cfg.blockContextMenuOnSwipe &&
+        lastSwipeOrScrollAtRef.current > 0 &&
+        now - lastSwipeOrScrollAtRef.current < 450
+      ) {
+        clearPendingLongPress();
         return;
       }
 
@@ -577,12 +763,25 @@ export function useBrowserPrecisionAdapt(
         const pointerType = e.pointerType;
         const target = e.target;
         const fluidEligible = Boolean(
-          adaptRef.current.fluidRadialDrag &&
+          cfg.fluidRadialDrag &&
             canFluidPullRadialFromTarget(target, pointerType),
         );
+        const isSpecial = isSpecialContextTriggerTarget(target);
+        const timing = resolveContextMenuTriggerTiming({
+          isSpecialTarget: isSpecial,
+          adaptConfig: cfg,
+        });
+
         const timerId = window.setTimeout(() => {
           if (longPressRef.current.pointerId !== pointerId) return;
           longPressRef.current.timerId = null;
+          if (
+            adaptRef.current.blockContextMenuOnSwipe &&
+            lastSwipeOrScrollAtRef.current > 0 &&
+            performance.now() - lastSwipeOrScrollAtRef.current < 450
+          ) {
+            return;
+          }
           const group: RadialMenuGroup = resolveRadialGroupFromTarget(target) ?? 'ui_hub';
           const vw = window.innerWidth || 1280;
           const vh = window.innerHeight || 800;
@@ -612,7 +811,7 @@ export function useBrowserPrecisionAdapt(
           radialMenuRef.current = nextRadial;
           setContextMenu(null);
           setRadialMenu(nextRadial);
-        }, LONG_PRESS_DELAY_MS);
+        }, timing.longPressMs);
 
         longPressRef.current = {
           timerId,
@@ -627,17 +826,41 @@ export function useBrowserPrecisionAdapt(
     };
 
     const handlePointerMove = (e: PointerEvent) => {
+      const cfg = adaptRef.current;
+      const now = performance.now();
       const g = rightButtonGestureRef.current;
-      if (g.active && !g.moved) {
-        if (Math.hypot(e.clientX - g.startX, e.clientY - g.startY) >= 5) {
+      if (g.active) {
+        const rightDist = Math.hypot(e.clientX - g.startX, e.clientY - g.startY);
+        g.movedDist = Math.max(g.movedDist, rightDist);
+        const moveLimit = g.onCanvas
+          ? Math.min(5, cfg.swipeGuardDistancePx)
+          : cfg.swipeGuardDistancePx;
+        if (!g.moved && rightDist >= moveLimit) {
           g.moved = true;
+          clearPendingRightHold();
+          if (cfg.blockContextMenuOnSwipe) {
+            lastSwipeOrScrollAtRef.current = now;
+          }
         }
       }
 
       const lp = longPressRef.current;
+      const origin = activePointerDownOriginsRef.current.get(e.pointerId);
+      if (
+        origin &&
+        !radialMenuRef.current?.gestureActive &&
+        !lp.fluidEligible &&
+        (e.buttons !== 0 || e.pointerType === 'touch' || e.pointerType === 'pen')
+      ) {
+        const downMoved = Math.hypot(e.clientX - origin.x, e.clientY - origin.y);
+        if (downMoved >= cfg.swipeGuardDistancePx && cfg.blockContextMenuOnSwipe) {
+          lastSwipeOrScrollAtRef.current = now;
+        }
+      }
+
       if (lp.timerId !== null && lp.pointerId === e.pointerId) {
         const moved = Math.hypot(e.clientX - lp.startX, e.clientY - lp.startY);
-        if (lp.fluidEligible && adaptRef.current.fluidRadialDrag) {
+        if (lp.fluidEligible && cfg.fluidRadialDrag) {
           if (moved >= FLUID_PULL_THRESHOLD_PX) {
             const pullStartX = lp.startX;
             const pullStartY = lp.startY;
@@ -653,8 +876,8 @@ export function useBrowserPrecisionAdapt(
               vw,
               vh,
             );
-            suppressNextClickUntilRef.current = performance.now() + 800;
-            lastLongPressOpenAtRef.current = performance.now();
+            suppressNextClickUntilRef.current = now + 800;
+            lastLongPressOpenAtRef.current = now;
             if (typeof document !== 'undefined') {
               document.documentElement.dataset.tsMenuOpen = 'true';
               document.documentElement.dataset.tsRadialActive = 'true';
@@ -675,8 +898,11 @@ export function useBrowserPrecisionAdapt(
             setRadialMenu(nextRadial);
             return;
           }
-        } else if (moved >= 10) {
+        } else if (moved >= cfg.swipeGuardDistancePx) {
           clearPendingLongPress();
+          if (cfg.blockContextMenuOnSwipe) {
+            lastSwipeOrScrollAtRef.current = now;
+          }
         }
       }
 
@@ -695,8 +921,17 @@ export function useBrowserPrecisionAdapt(
     };
 
     const handlePointerUpOrCancel = (e: PointerEvent) => {
+      activePointerDownOriginsRef.current.delete(e.pointerId);
       if (activeCanvasPrimaryPointersRef.current.delete(e.pointerId)) {
         lastCanvasToolEndAtRef.current = performance.now();
+      }
+      if (
+        rightButtonGestureRef.current.active &&
+        (e.button === 2 || rightButtonGestureRef.current.pointerId === e.pointerId)
+      ) {
+        rightButtonGestureRef.current.active = false;
+        rightButtonGestureRef.current.lastUpAt = performance.now();
+        clearPendingRightHold();
       }
       if (longPressRef.current.pointerId === e.pointerId) {
         clearPendingLongPress();
@@ -727,15 +962,17 @@ export function useBrowserPrecisionAdapt(
     };
 
     const handleContextMenu = (e: MouseEvent) => {
+      const now = performance.now();
+      const cfg = adaptRef.current;
       const g = rightButtonGestureRef.current;
       const onCanvas = isCanvasTarget(e.target);
-      const draggedCanvas = g.onCanvas && g.moved;
-      rightButtonGestureRef.current.active = false;
 
       // -1. Unconditionally block ALL context menus (custom, radial, native) on touch widgets/sliders
       if (isNoContextMenuTarget(e.target)) {
         e.preventDefault();
         e.stopPropagation();
+        clearPendingRightHold();
+        g.active = false;
         radialMenuRef.current = null;
         setContextMenu(null);
         setRadialMenu(null);
@@ -748,6 +985,8 @@ export function useBrowserPrecisionAdapt(
       if (isToolUsageActive(e.buttons)) {
         e.preventDefault();
         e.stopPropagation();
+        clearPendingRightHold();
+        g.active = false;
         setContextMenu(null);
         setRadialMenu(null);
         setNativeMenuPanel(null);
@@ -779,7 +1018,7 @@ export function useBrowserPrecisionAdapt(
         return;
       }
 
-      if (!adaptRef.current.customContextMenu) {
+      if (!cfg.customContextMenu) {
         return;
       }
       if (isEditableOrSelectableTarget(e.target)) {
@@ -796,70 +1035,70 @@ export function useBrowserPrecisionAdapt(
       }
 
       // Suppress duplicate OS long-press contextmenu event right after radial ring opened
-      if (radialMenuRef.current && performance.now() - lastLongPressOpenAtRef.current < 800) {
+      if (radialMenuRef.current && now - lastLongPressOpenAtRef.current < 800) {
         return;
       }
 
-      if (draggedCanvas) {
+      // Deferred menu already opened when hold threshold completed
+      if (g.deferredMenuOpened) {
+        g.deferredMenuOpened = false;
         return;
       }
 
-      // 3. Right-click on multi-mode UI controls directly pops THAT module's Radial Marking Menu ("圆环")
-      if (!onCanvas) {
-        const radialGroup = resolveRadialGroupFromTarget(e.target);
-        if (radialGroup) {
-          const vw = window.innerWidth || 1280;
-          const vh = window.innerHeight || 800;
-          const center = clampRadialHubCenter(
-            e.clientX,
-            e.clientY,
-            RADIAL_OUTER_CLAMP_RADIUS,
-            vw,
-            vh,
-          );
-          if (typeof document !== 'undefined') {
-            document.documentElement.dataset.tsMenuOpen = 'true';
-          }
-          setContextMenu(null);
-          setNativeMenuPanel(null);
-          setRadialMenu({
-            group: radialGroup,
-            centerX: center.x,
-            centerY: center.y,
-            pointerX: e.clientX,
-            pointerY: e.clientY,
-            gestureActive: false,
-            activePointerId: null,
-            trigger: 'rightclick',
-          });
-          return;
-        }
-      }
-
-      // 4. Otherwise open context-aware CustomContextMenu (viewport menu on canvas vs UI menu on UI)
-      if (typeof document !== 'undefined') {
-        document.documentElement.dataset.tsMenuOpen = 'true';
-      }
-      setRadialMenu(null);
-      setNativeMenuPanel(null);
-      const vw = window.innerWidth || 1280;
-      const vh = window.innerHeight || 800;
-      const pos = clampContextMenuPosition(
-        e.clientX,
-        e.clientY,
-        CONTEXT_MENU_EST_WIDTH,
-        CONTEXT_MENU_EST_HEIGHT,
-        vw,
-        vh,
+      // Block suspected swipe / drag / scroll gestures so they never accidentally pop a context menu
+      const pointerDist = g.lastDownAt > 0 && now - g.lastDownAt < 5000 ? g.movedDist : 0;
+      const movedDistancePx = Math.max(
+        pointerDist,
+        g.moved ? cfg.swipeGuardDistancePx : 0,
       );
-      setContextMenu({
-        x: pos.x,
-        y: pos.y,
-        onCanvas,
+      if (
+        shouldSuppressContextMenuForSwipe({
+          blockOnSwipe: cfg.blockContextMenuOnSwipe,
+          movedDistancePx,
+          swipeGuardDistancePx: cfg.swipeGuardDistancePx,
+          onCanvas,
+          nowMs: now,
+          lastSwipeOrScrollAtMs: lastSwipeOrScrollAtRef.current,
+        })
+      ) {
+        clearPendingRightHold();
+        return;
+      }
+
+      // Lengthened right-click threshold for ordinary buttons & blank interfaces vs instant for special buttons
+      const isSpecial = isSpecialContextTriggerTarget(e.target);
+      const timing = resolveContextMenuTriggerTiming({
+        isSpecialTarget: isSpecial,
+        adaptConfig: cfg,
       });
+      const fromRightPointer =
+        g.active ||
+        e.button === 2 ||
+        (g.lastDownAt > 0 && now - g.lastDownAt < 4000);
+      const heldDurationMs = g.lastDownAt > 0 ? Math.max(0, now - g.lastDownAt) : 0;
+      const decision = shouldAllowRightClickContextTrigger({
+        isSpecialTarget: isSpecial,
+        requiredHoldMs: timing.rightClickHoldMs,
+        heldDurationMs,
+        buttonStillDown: g.active,
+        holdConfirmed: g.holdConfirmed,
+        fromKeyboardShortcut: !fromRightPointer,
+      });
+
+      if (decision === 'defer_until_hold') {
+        g.sawEarlyContextMenu = true;
+        g.target = e.target;
+        return;
+      }
+      if (decision === 'suppress') {
+        return;
+      }
+
+      openContextOrModuleRadial(e.target, e.clientX, e.clientY, onCanvas);
     };
 
     window.addEventListener('wheel', handleWheel, { passive: false, capture: true });
+    window.addEventListener('scroll', handleScroll, { capture: true, passive: true });
     window.addEventListener('keydown', handleKeyDown, { capture: true });
     window.addEventListener('gesturestart', handleGesture, { passive: false });
     window.addEventListener('gesturechange', handleGesture, { passive: false });
@@ -877,7 +1116,9 @@ export function useBrowserPrecisionAdapt(
 
     return () => {
       clearPendingLongPress();
+      clearPendingRightHold();
       window.removeEventListener('wheel', handleWheel, true);
+      window.removeEventListener('scroll', handleScroll, true);
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('gesturestart', handleGesture);
       window.removeEventListener('gesturechange', handleGesture);
@@ -893,7 +1134,7 @@ export function useBrowserPrecisionAdapt(
       window.removeEventListener('click', handleSuppressedClick, true);
       window.removeEventListener('contextmenu', handleContextMenu, true);
     };
-  }, [clearPendingLongPress]);
+  }, [clearPendingLongPress, clearPendingRightHold]);
 
   useEffect(() => {
     return () => {

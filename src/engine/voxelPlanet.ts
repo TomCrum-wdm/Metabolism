@@ -5,6 +5,11 @@ import {
   EDGE_VERTEX_PAIRS,
   TRI_TABLE,
 } from './marchingCubesTables';
+import {
+  extractMarchingTetrahedraCube,
+  extractSurfaceNetsRegion,
+} from './isosurfaceAlgorithms';
+import { SmoothMeshAlgorithm } from './renderStyle';
 import { DEFAULT_PLANET_RADIUS } from './gravity';
 import {
   EulerianFvmGrid,
@@ -3102,15 +3107,183 @@ export class VoxelPlanet {
     return { modifiedChunks, center: [cx, cy, cz], deltaVolume };
   }
 
+  private writeMacroSmoothVertex(
+    vx: number,
+    vy: number,
+    vz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    lod: ChunkLodLevel,
+    vCount: number,
+  ): number {
+    const cellsPerAxis = this.cellsPerAxis;
+    const sY = this.gridN;
+    const sZ = sY * sY;
+    const rScale = this.baseRadius / 13.0;
+
+    const gx = clamp(this.worldToGrid(vx), 0, cellsPerAxis - 0.001);
+    const gy = clamp(this.worldToGrid(vy), 0, cellsPerAxis - 0.001);
+    const gz = clamp(this.worldToGrid(vz), 0, cellsPerAxis - 0.001);
+    const bix = Math.floor(gx);
+    const biy = Math.floor(gy);
+    const biz = Math.floor(gz);
+    const fx = gx - bix;
+    const fy = gy - biy;
+    const fz = gz - biz;
+
+    let wSum = 0;
+    let cr = 0;
+    let cg = 0;
+    let cb = 0;
+    let rough = 0;
+    let metal = 0;
+    let glow = 0;
+
+    for (let dz = 0; dz <= 1; dz++) {
+      const wz = dz === 0 ? 1 - fz : fz;
+      for (let dy = 0; dy <= 1; dy++) {
+        const wy = dy === 0 ? 1 - fy : fy;
+        for (let dx = 0; dx <= 1; dx++) {
+          const wx = dx === 0 ? 1 - fx : fx;
+          const cIdx = bix + dx + (biy + dy) * sY + (biz + dz) * sZ;
+          const m = this.material[cIdx] as MaterialId;
+          if (m === MaterialId.Air) continue;
+          const w = wx * wy * wz;
+          if (w <= 1e-5) continue;
+          const info = MATERIAL_PALETTE[m];
+          cr += info.rgb[0] * w;
+          cg += info.rgb[1] * w;
+          cb += info.rgb[2] * w;
+          rough += info.rough * w;
+          metal += info.metal * w;
+          glow += info.glow * w;
+          wSum += w;
+        }
+      }
+    }
+
+    if (wSum > 1e-5) {
+      cr /= wSum;
+      cg /= wSum;
+      cb /= wSum;
+      rough /= wSum;
+      metal /= wSum;
+      glow /= wSum;
+    } else {
+      const stoneInfo = MATERIAL_PALETTE[MaterialId.Stone];
+      cr = stoneInfo.rgb[0];
+      cg = stoneInfo.rgb[1];
+      cb = stoneInfo.rgb[2];
+      rough = stoneInfo.rough;
+      metal = stoneInfo.metal;
+      glow = stoneInfo.glow;
+    }
+
+    const r = Math.hypot(vx, vy, vz) || 1;
+    const rRatio = r / Math.max(this.baseRadius, 0.05);
+    const slopeDot = (vx * nx + vy * ny + vz * nz) / r;
+    const aoSample =
+      lod === 2
+        ? -0.65 * rScale
+        : this.sampleDensity(
+            vx + nx * this.voxelSize * 1.15,
+            vy + ny * this.voxelSize * 1.15,
+            vz + nz * this.voxelSize * 1.15,
+          );
+    const aoNorm = aoSample / Math.max(rScale, 1e-4);
+    const ao = clamp(1.0 - Math.max(0, aoNorm + 0.65) * 0.42, 0.46, 1.0);
+
+    if (rRatio < 0.79) {
+      if (rRatio < 0.175) {
+        const innerW = 1 - smoothstep(0.08, 0.175, rRatio);
+        cr = 1.0;
+        cg = 0.72 + innerW * 0.22;
+        cb = 0.24 + innerW * 0.36;
+        metal = Math.max(metal, 0.75);
+        glow = Math.max(glow, 0.88);
+      } else if (rRatio < 0.305) {
+        const outerW = smoothstep(0.175, 0.305, rRatio);
+        cr = 0.96 - outerW * 0.08;
+        cg = 0.46 - outerW * 0.18;
+        cb = 0.14 - outerW * 0.04;
+        metal = Math.max(metal, 0.45);
+        glow = Math.max(glow, 0.58 - outerW * 0.18);
+      } else {
+        const mNorm = (rRatio - 0.305) / 0.485;
+        if (glow > 0.25) {
+          cr = 0.95;
+          cg = 0.44 - mNorm * 0.12;
+          cb = 0.16;
+          glow = Math.max(glow, 0.52);
+        } else {
+          cr = cr * 0.32 + (0.58 - mNorm * 0.18) * 0.68;
+          cg = cg * 0.32 + (0.24 + mNorm * 0.12) * 0.68;
+          cb = cb * 0.32 + (0.14 + mNorm * 0.12) * 0.68;
+          glow = Math.max(glow, (1 - mNorm) * 0.18);
+        }
+      }
+    } else {
+      const snowLike = cb - cr > 0.05 && cr > 0.76;
+      const soilLike = cg > cr + 0.12 && cg > cb + 0.12;
+      const sandLike = cr > cg + 0.1 && cg > cb + 0.06 && glow < 0.1;
+      if (snowLike && slopeDot < 0.74) {
+        const cliffExpose = (1 - smoothstep(0.46, 0.74, slopeDot)) * 0.88;
+        cr = cr * (1 - cliffExpose) + 0.34 * cliffExpose;
+        cg = cg * (1 - cliffExpose) + 0.37 * cliffExpose;
+        cb = cb * (1 - cliffExpose) + 0.42 * cliffExpose;
+      } else if (soilLike) {
+        const canopyVar = 0.5 + 0.5 * Math.sin(vx * 0.9 / Math.max(rScale, 0.1) + vz * 0.7 / Math.max(rScale, 0.1) + vy * 0.6);
+        cr = cr * (0.68 + canopyVar * 0.35);
+        cg = cg * (0.78 + canopyVar * 0.26);
+        cb = cb * (0.65 + canopyVar * 0.28);
+      } else if (sandLike && r < this.baseRadius + 0.42 * rScale) {
+        cr = 0.74;
+        cg = 0.67;
+        cb = 0.52;
+      }
+      const cliffBlend = (1 - smoothstep(0.58, 0.86, slopeDot)) * Math.max(0, 1 - glow);
+      const stoneCol = MATERIAL_PALETTE[MaterialId.Stone].rgb;
+      cr = cr * (1 - cliffBlend * 0.72) + stoneCol[0] * cliffBlend * 0.72;
+      cg = cg * (1 - cliffBlend * 0.72) + stoneCol[1] * cliffBlend * 0.72;
+      cb = cb * (1 - cliffBlend * 0.72) + stoneCol[2] * cliffBlend * 0.72;
+    }
+
+    const depthShade =
+      rRatio < 0.31
+        ? 1.0
+        : smoothstep(this.baseRadius * 0.32, this.baseRadius * 0.85, r) * 0.22 + 0.78;
+    const shade = ao * depthShade;
+
+    const p3 = vCount * 3;
+    this.scratchPos[p3] = vx;
+    this.scratchPos[p3 + 1] = vy;
+    this.scratchPos[p3 + 2] = vz;
+    this.scratchNorm[p3] = nx;
+    this.scratchNorm[p3 + 1] = ny;
+    this.scratchNorm[p3 + 2] = nz;
+    this.scratchCol[p3] = clamp(cr * shade, 0, 1);
+    this.scratchCol[p3 + 1] = clamp(cg * shade, 0, 1);
+    this.scratchCol[p3 + 2] = clamp(cb * shade, 0, 1);
+    this.scratchMat[p3] = rough;
+    this.scratchMat[p3 + 1] = metal;
+    this.scratchMat[p3 + 2] = glow;
+    const u2 = vCount * 2;
+    this.scratchUv[u2] = 0.5;
+    this.scratchUv[u2 + 1] = 0.5;
+    return vCount + 1;
+  }
+
   /**
-   * Extracts a smooth Marching Cubes mesh for a single 8x8x8 chunk with multi-resolution LOD support
-   * (lod 0 = stride 1, lod 1 = stride 2, lod 2 = stride 4) and per-edge attribute caching.
+   * Extracts a smooth isosurface mesh (Marching Cubes, Surface Nets, or Marching Tetrahedra)
+   * for a single 8x8x8 chunk with multi-resolution LOD support (lod 0/1/2).
    */
   public extractChunkMesh(
     cx: number,
     cy: number,
     cz: number,
     lod: ChunkLodLevel = 0,
+    smoothAlgo: SmoothMeshAlgorithm = 'marching_cubes',
   ): ChunkMeshData {
     const stride = 1 << lod; // 1, 2, or 4 (all divide CHUNK_CELLS=8 cleanly)
     const stepSize = this.voxelSize * stride;
@@ -3154,6 +3327,101 @@ export class VoxelPlanet {
     }
 
     let vCount = 0;
+    const maxVerts = this.scratchPos.length / 3;
+
+    if (smoothAlgo === 'surface_nets') {
+      const cellsPerDim = CHUNK_CELLS / stride;
+      extractSurfaceNetsRegion({
+        cellsX: cellsPerDim,
+        cellsY: cellsPerDim,
+        cellsZ: cellsPerDim,
+        originX: this.gridToWorld(startX),
+        originY: this.gridToWorld(startY),
+        originZ: this.gridToWorld(startZ),
+        stepSize,
+        maxVertices: maxVerts,
+        sampleCornerDensity: (lx, ly, lz) => {
+          const gx = clamp(startX + lx * stride, 0, cellsPerAxis);
+          const gy = clamp(startY + ly * stride, 0, cellsPerAxis);
+          const gz = clamp(startZ + lz * stride, 0, cellsPerAxis);
+          return this.density[gx + gy * sY + gz * sZ];
+        },
+        sampleWorldNormal: (wx, wy, wz, out) => {
+          this.sampleDensityAndNormal(wx, wy, wz, out);
+        },
+        emitVertex: (wx, wy, wz, nx, ny, nz) => {
+          if (vCount < maxVerts) {
+            vCount = this.writeMacroSmoothVertex(wx, wy, wz, nx, ny, nz, lod, vCount);
+          }
+        },
+      });
+      return {
+        cx,
+        cy,
+        cz,
+        lod,
+        positions: this.scratchPos.slice(0, vCount * 3),
+        normals: this.scratchNorm.slice(0, vCount * 3),
+        colors: this.scratchCol.slice(0, vCount * 3),
+        matProps: this.scratchMat.slice(0, vCount * 3),
+        uvs: this.scratchUv.slice(0, vCount * 2),
+        vertexCount: vCount,
+      };
+    }
+
+    if (smoothAlgo === 'marching_tetrahedra') {
+      for (let lz = 0; lz < CHUNK_CELLS; lz += stride) {
+        const iz = startZ + lz;
+        const wz0 = this.gridToWorld(iz);
+        for (let ly = 0; ly < CHUNK_CELLS; ly += stride) {
+          const iy = startY + ly;
+          const wy0 = this.gridToWorld(iy);
+          for (let lx = 0; lx < CHUNK_CELLS; lx += stride) {
+            const ix = startX + lx;
+            const wx0 = this.gridToWorld(ix);
+            let posCnt = 0;
+            for (let c = 0; c < 8; c++) {
+              const off = CORNER_OFFSETS[c];
+              const gx = ix + off[0] * stride;
+              const gy = iy + off[1] * stride;
+              const gz = iz + off[2] * stride;
+              const d = this.density[gx + gy * sY + gz * sZ];
+              this.cornerDensity[c] = d;
+              this.cornerPos[c * 3] = wx0 + off[0] * stepSize;
+              this.cornerPos[c * 3 + 1] = wy0 + off[1] * stepSize;
+              this.cornerPos[c * 3 + 2] = wz0 + off[2] * stepSize;
+              if (d > 0) posCnt++;
+            }
+            if (posCnt === 0 || posCnt === 8) continue;
+            if (vCount + 36 > maxVerts) break;
+            extractMarchingTetrahedraCube({
+              cornerDensity: this.cornerDensity,
+              cornerPos: this.cornerPos,
+              sampleWorldNormal: (wx, wy, wz, out) => {
+                this.sampleDensityAndNormal(wx, wy, wz, out);
+              },
+              emitVertex: (wx, wy, wz, nx, ny, nz) => {
+                if (vCount < maxVerts) {
+                  vCount = this.writeMacroSmoothVertex(wx, wy, wz, nx, ny, nz, lod, vCount);
+                }
+              },
+            });
+          }
+        }
+      }
+      return {
+        cx,
+        cy,
+        cz,
+        lod,
+        positions: this.scratchPos.slice(0, vCount * 3),
+        normals: this.scratchNorm.slice(0, vCount * 3),
+        colors: this.scratchCol.slice(0, vCount * 3),
+        matProps: this.scratchMat.slice(0, vCount * 3),
+        uvs: this.scratchUv.slice(0, vCount * 2),
+        vertexCount: vCount,
+      };
+    }
 
     for (let lz = 0; lz < CHUNK_CELLS; lz += stride) {
       const iz = startZ + lz;
@@ -4154,10 +4422,17 @@ export class VoxelPlanet {
     }
   }
 
+  public invalidateAllSparseChunks(): void {
+    for (const ch of this.sparseChunks.values()) {
+      ch.dirty = true;
+    }
+  }
+
   public extractSparseChunkMesh(
     chunk: SparseVoxelChunk,
     blocky: boolean,
     lodSeamMask = 0,
+    smoothAlgo: SmoothMeshAlgorithm = 'marching_cubes',
   ): ChunkMeshData {
     const dArr = chunk.density;
     const mArr = chunk.material;
@@ -4426,6 +4701,211 @@ export class VoxelPlanet {
                 this.scratchUv[u2 + 1] = v;
                 vCount++;
               }
+            }
+          }
+        }
+      }
+    } else if (smoothAlgo === 'surface_nets' || smoothAlgo === 'marching_tetrahedra') {
+      const sampleLocalGrad = (
+        gx: number,
+        gy: number,
+        gz: number,
+        out: [number, number, number],
+      ) => {
+        const ix = clamp(Math.floor(gx), 1, SPARSE_N - 3);
+        const iy = clamp(Math.floor(gy), 1, SPARSE_N - 3);
+        const iz = clamp(Math.floor(gz), 1, SPARSE_N - 3);
+        const base = ix + iy * SPARSE_NY + iz * SPARSE_NZ;
+        const dx = dArr[base - 1] - dArr[base + 1];
+        const dy = dArr[base - SPARSE_NY] - dArr[base + SPARSE_NY];
+        const dz = dArr[base - SPARSE_NZ] - dArr[base + SPARSE_NZ];
+        const len = Math.hypot(dx, dy, dz);
+        if (len > 1e-6) {
+          out[0] = dx / len;
+          out[1] = dy / len;
+          out[2] = dz / len;
+        } else {
+          out[0] = 0;
+          out[1] = 1;
+          out[2] = 0;
+        }
+      };
+
+      const emitSparseSmoothVertex = (
+        lvx: number,
+        lvy: number,
+        lvz: number,
+        nx: number,
+        ny: number,
+        nz: number,
+      ) => {
+        if (vCount >= maxVerts) return;
+        const vx = chunk.originX + lvx;
+        const vy = chunk.originY + lvy;
+        const vz = chunk.originZ + lvz;
+        const gx = clamp(lvx / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
+        const gy = clamp(lvy / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
+        const gz = clamp(lvz / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
+        const bix = Math.floor(gx);
+        const biy = Math.floor(gy);
+        const biz = Math.floor(gz);
+        const fx = gx - bix;
+        const fy = gy - biy;
+        const fz = gz - biz;
+
+        let wSum = 0;
+        let cr = 0; let cg = 0; let cb = 0;
+        let rough = 0; let metal = 0; let glow = 0;
+
+        for (let dz = 0; dz <= 1; dz++) {
+          const wz = dz === 0 ? 1 - fz : fz;
+          for (let dy = 0; dy <= 1; dy++) {
+            const wy = dy === 0 ? 1 - fy : fy;
+            for (let dx = 0; dx <= 1; dx++) {
+              const wx = dx === 0 ? 1 - fx : fx;
+              const cIdx = bix + dx + (biy + dy) * SPARSE_NY + (biz + dz) * SPARSE_NZ;
+              const m = mArr[cIdx] as MaterialId;
+              if (m === MaterialId.Air) continue;
+              const w = wx * wy * wz;
+              if (w <= 1e-5) continue;
+              const info = MATERIAL_PALETTE[m];
+              cr += info.rgb[0] * w; cg += info.rgb[1] * w; cb += info.rgb[2] * w;
+              rough += info.rough * w; metal += info.metal * w; glow += info.glow * w;
+              wSum += w;
+            }
+          }
+        }
+        if (wSum > 1e-5) {
+          cr /= wSum; cg /= wSum; cb /= wSum;
+          rough /= wSum; metal /= wSum; glow /= wSum;
+        } else {
+          const sInfo = MATERIAL_PALETTE[MaterialId.Stone];
+          cr = sInfo.rgb[0]; cg = sInfo.rgb[1]; cb = sInfo.rgb[2];
+          rough = sInfo.rough; metal = sInfo.metal; glow = sInfo.glow;
+        }
+        const r = Math.hypot(vx, vy, vz) || 1;
+        const rRatio = r / Math.max(this.baseRadius, 0.05);
+        if (rRatio < 0.79) {
+          if (rRatio < 0.175) {
+            cr = 1.0; cg = 0.76; cb = 0.28; metal = 0.75; glow = 0.88;
+          } else if (rRatio < 0.305) {
+            cr = 0.94; cg = 0.38; cb = 0.12; metal = 0.45; glow = 0.52;
+          } else {
+            const mNorm = (rRatio - 0.305) / 0.485;
+            if (glow > 0.25) {
+              cr = 0.95; cg = 0.42; cb = 0.16; glow = 0.52;
+            } else {
+              cr = cr * 0.32 + (0.58 - mNorm * 0.18) * 0.68;
+              cg = cg * 0.32 + (0.24 + mNorm * 0.12) * 0.68;
+              cb = cb * 0.32 + (0.14 + mNorm * 0.12) * 0.68;
+              glow = Math.max(glow, (1 - mNorm) * 0.16);
+            }
+          }
+        } else {
+          const slopeDot = (vx * nx + vy * ny + vz * nz) / r;
+          const snowLike = cb - cr > 0.05 && cr > 0.76;
+          const soilLike = cg > cr + 0.12 && cg > cb + 0.12;
+          const sandLike = cr > cg + 0.1 && cg > cb + 0.06 && glow < 0.1;
+          if (snowLike && slopeDot < 0.74) {
+            const cliffExpose = (1 - smoothstep(0.46, 0.74, slopeDot)) * 0.88;
+            cr = cr * (1 - cliffExpose) + 0.34 * cliffExpose;
+            cg = cg * (1 - cliffExpose) + 0.37 * cliffExpose;
+            cb = cb * (1 - cliffExpose) + 0.42 * cliffExpose;
+          } else if (soilLike) {
+            const canopyVar = 0.5 + 0.5 * Math.sin(vx * 0.9 / Math.max(rScale, 0.1) + vz * 0.7 / Math.max(rScale, 0.1) + vy * 0.6);
+            cr = cr * (0.68 + canopyVar * 0.35);
+            cg = cg * (0.78 + canopyVar * 0.26);
+            cb = cb * (0.65 + canopyVar * 0.28);
+          } else if (sandLike && r < this.baseRadius + 0.42 * rScale) {
+            cr = 0.74; cg = 0.67; cb = 0.52;
+          }
+          const cliffBlend = (1 - smoothstep(0.58, 0.86, slopeDot)) * Math.max(0, 1 - glow);
+          const stoneCol = MATERIAL_PALETTE[MaterialId.Stone].rgb;
+          cr = cr * (1 - cliffBlend * 0.72) + stoneCol[0] * cliffBlend * 0.72;
+          cg = cg * (1 - cliffBlend * 0.72) + stoneCol[1] * cliffBlend * 0.72;
+          cb = cb * (1 - cliffBlend * 0.72) + stoneCol[2] * cliffBlend * 0.72;
+        }
+        const depthShade =
+          rRatio < 0.31
+            ? 1.0
+            : smoothstep(this.baseRadius * 0.32, this.baseRadius * 0.85, r) * 0.22 + 0.78;
+        const p3 = vCount * 3;
+        this.scratchPos[p3] = lvx;
+        this.scratchPos[p3 + 1] = lvy;
+        this.scratchPos[p3 + 2] = lvz;
+        this.scratchNorm[p3] = nx;
+        this.scratchNorm[p3 + 1] = ny;
+        this.scratchNorm[p3 + 2] = nz;
+        this.scratchCol[p3] = clamp(cr * depthShade, 0, 1);
+        this.scratchCol[p3 + 1] = clamp(cg * depthShade, 0, 1);
+        this.scratchCol[p3 + 2] = clamp(cb * depthShade, 0, 1);
+        this.scratchMat[p3] = rough;
+        this.scratchMat[p3 + 1] = metal;
+        this.scratchMat[p3 + 2] = glow;
+        const u2 = vCount * 2;
+        this.scratchUv[u2] = 0.5;
+        this.scratchUv[u2 + 1] = 0.5;
+        vCount++;
+      };
+
+      if (smoothAlgo === 'surface_nets') {
+        extractSurfaceNetsRegion({
+          cellsX: CHUNK_CELLS,
+          cellsY: CHUNK_CELLS,
+          cellsZ: CHUNK_CELLS,
+          originX: 0,
+          originY: 0,
+          originZ: 0,
+          stepSize,
+          maxVertices: maxVerts,
+          sampleCornerDensity: (cx, cy, cz) => {
+            const px = clamp(cx + SPARSE_PAD, 0, SPARSE_N - 1);
+            const py = clamp(cy + SPARSE_PAD, 0, SPARSE_N - 1);
+            const pz = clamp(cz + SPARSE_PAD, 0, SPARSE_N - 1);
+            return dArr[px + py * SPARSE_NY + pz * SPARSE_NZ];
+          },
+          sampleWorldNormal: (lx, ly, lz, out) => {
+            const gx = clamp(lx / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
+            const gy = clamp(ly / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
+            const gz = clamp(lz / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
+            sampleLocalGrad(gx, gy, gz, out);
+          },
+          emitVertex: emitSparseSmoothVertex,
+        });
+      } else {
+        for (let lz = 0; lz < CHUNK_CELLS; lz++) {
+          const pz = lz + SPARSE_PAD;
+          const lz0 = lz * stepSize;
+          for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+            const py = ly + SPARSE_PAD;
+            const ly0 = ly * stepSize;
+            for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+              const px = lx + SPARSE_PAD;
+              const lx0 = lx * stepSize;
+              let posCnt = 0;
+              for (let c = 0; c < 8; c++) {
+                const off = CORNER_OFFSETS[c];
+                const d =
+                  dArr[px + off[0] + (py + off[1]) * SPARSE_NY + (pz + off[2]) * SPARSE_NZ];
+                this.cornerDensity[c] = d;
+                this.cornerPos[c * 3] = lx0 + off[0] * stepSize;
+                this.cornerPos[c * 3 + 1] = ly0 + off[1] * stepSize;
+                this.cornerPos[c * 3 + 2] = lz0 + off[2] * stepSize;
+                if (d > 0) posCnt++;
+              }
+              if (posCnt === 0 || posCnt === 8) continue;
+              if (vCount + 36 > maxVerts) break;
+              extractMarchingTetrahedraCube({
+                cornerDensity: this.cornerDensity,
+                cornerPos: this.cornerPos,
+                sampleWorldNormal: (lvx, lvy, lvz, out) => {
+                  const gx = clamp(lvx / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
+                  const gy = clamp(lvy / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
+                  const gz = clamp(lvz / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
+                  sampleLocalGrad(gx, gy, gz, out);
+                },
+                emitVertex: emitSparseSmoothVertex,
+              });
             }
           }
         }
@@ -4782,9 +5262,11 @@ export class VoxelPlanet {
       lod0Dist?: number;
       timeBudgetMs?: number;
       distantHorizon?: boolean;
+      smoothMeshAlgorithm?: SmoothMeshAlgorithm;
     },
   ): HighResStreamBatch {
     this.streamFrame++;
+    const smoothAlgo = lodOptions?.smoothMeshAlgorithm ?? 'marching_cubes';
     const desiredKeys = new Set<string>();
     const retainKeys = new Set<string>();
     const rebuiltMeshes: HighResStreamBatch['rebuiltMeshes'] = [];
@@ -4888,7 +5370,7 @@ export class VoxelPlanet {
             key: ch.key,
             tier: 'native',
             scaleMult: 1,
-            mesh: this.extractSparseChunkMesh(ch, blocky, 0),
+            mesh: this.extractSparseChunkMesh(ch, blocky, 0, smoothAlgo),
           });
           pending = Math.max(0, pending - 1);
         }
@@ -5693,7 +6175,7 @@ export class VoxelPlanet {
           key: ch.key,
           tier: lf.tier,
           scaleMult: ch.scaleMult,
-          mesh: this.extractSparseChunkMesh(ch, blocky, seamMask),
+          mesh: this.extractSparseChunkMesh(ch, blocky, seamMask, smoothAlgo),
         });
       }
     }

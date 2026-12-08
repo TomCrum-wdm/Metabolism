@@ -19,11 +19,16 @@ import {
   TractorRayPickResult,
 } from './tractorBeam';
 import {
+  extractMarchingTetrahedraCube,
+  extractSurfaceNetsRegion,
+} from './isosurfaceAlgorithms';
+import {
   computeBoilingPointK,
   evaluateArrheniusMagmaViscosity,
   evaluateMagmaBlackbodyColor,
   FluidPhase,
 } from './gpuMultiphaseFluid';
+import type { SmoothMeshAlgorithm } from './renderStyle';
 
 export const MAX_FLUID_PARTICLES = 2200;
 export { FluidPhase };
@@ -39,6 +44,24 @@ export interface WaterMeshData {
   positions: Float32Array;
   normals: Float32Array;
   vertexCount: number;
+  colors?: Float32Array;
+}
+
+export interface LiquidSurfaceOptions {
+  mode?: 'hybrid_surface' | 'eulerian_mesh' | 'metaball';
+  smoothAlgo?: SmoothMeshAlgorithm;
+  smoothScale?: number;
+}
+
+export interface LiquidSurfaceParticleSource {
+  activeCount: number;
+  px?: Float32Array;
+  py?: Float32Array;
+  pz?: Float32Array;
+  phase?: Uint8Array;
+  temperatureK?: Float32Array;
+  posPhase?: Float32Array;
+  velTemp?: Float32Array;
 }
 
 export interface FluidSnapshot {
@@ -124,13 +147,16 @@ export class FluidSim {
   private readonly viscosity = 0.22;
   private readonly mass = 1.0;
 
-  // Water Marching Cubes scalar field
+  // Water Marching Cubes scalar field & multiphase weights
   private readonly waterField = new Float32Array(WATER_N * WATER_N * WATER_N);
+  private readonly magmaWeightField = new Float32Array(WATER_N * WATER_N * WATER_N);
+  private readonly magmaTempField = new Float32Array(WATER_N * WATER_N * WATER_N);
   private readonly cornerDensity = new Float32Array(8);
   private readonly cornerPos = new Float32Array(24);
   private readonly edgeVerts = new Float32Array(36);
   private readonly scratchPos = new Float32Array(220000 * 3);
   private readonly scratchNorm = new Float32Array(220000 * 3);
+  private readonly scratchCol = new Float32Array(220000 * 3);
 
   // Splash & multiphase droplet buffer (fast Water + all active Magma/Steam particles)
   public readonly splashPositions = new Float32Array(MAX_FLUID_PARTICLES * 3);
@@ -1494,13 +1520,91 @@ export class FluidSim {
     return this.sampleWaterField(wx, wy, wz);
   }
 
+  private sampleWaterFieldNormal(wx: number, wy: number, wz: number, out: [number, number, number]): void {
+    const eps = this.currentWaterVoxel * 0.7;
+    let nx =
+      this.sampleWaterField(wx - eps, wy, wz) -
+      this.sampleWaterField(wx + eps, wy, wz);
+    let ny =
+      this.sampleWaterField(wx, wy - eps, wz) -
+      this.sampleWaterField(wx, wy + eps, wz);
+    let nz =
+      this.sampleWaterField(wx, wy, wz - eps) -
+      this.sampleWaterField(wx, wy, wz + eps);
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen > 1e-5) {
+      out[0] = nx / nLen;
+      out[1] = ny / nLen;
+      out[2] = nz / nLen;
+    } else {
+      const rLen = Math.hypot(wx, wy, wz) || 1;
+      out[0] = wx / rLen;
+      out[1] = wy / rLen;
+      out[2] = wz / rLen;
+    }
+  }
+
+  private sampleLiquidColorAtWorld(wx: number, wy: number, wz: number): [number, number, number] {
+    const waterHalf = this.currentWaterHalf;
+    const waterVoxel = this.currentWaterVoxel;
+    const gx = clamp((wx + waterHalf) / waterVoxel, 0, WATER_CELLS - 0.001);
+    const gy = clamp((wy + waterHalf) / waterVoxel, 0, WATER_CELLS - 0.001);
+    const gz = clamp((wz + waterHalf) / waterVoxel, 0, WATER_CELLS - 0.001);
+    const ix = clamp(Math.round(gx), 0, WATER_CELLS);
+    const iy = clamp(Math.round(gy), 0, WATER_CELLS);
+    const iz = clamp(Math.round(gz), 0, WATER_CELLS);
+    const idx = ix + iy * WATER_N + iz * WATER_N * WATER_N;
+    const magW = this.magmaWeightField[idx];
+    const totalW = Math.max(1e-4, this.waterField[idx] + 0.24);
+    const magFrac = clamp(magW / totalW, 0, 1);
+    if (magFrac <= 0.05) {
+      return [0.09, 0.56, 0.84];
+    }
+    const avgTemp = magW > 1e-5 ? this.magmaTempField[idx] / magW : 1350;
+    const [mr, mg, mb] = evaluateMagmaBlackbodyColor(avgTemp);
+    const wr = 0.09;
+    const wg = 0.56;
+    const wb = 0.84;
+    const t = smoothstep01(magFrac);
+    return [wr + (mr - wr) * t, wg + (mg - wg) * t, wb + (mb - wb) * t];
+  }
+
   /**
-   * Splats SPH fluid particles onto a scale-invariant 3D water scalar field and extracts
-   * either a smooth Marching Cubes liquid surface or crisp blocky water cubes.
+   * Splats SPH or GPU MPM fluid particles onto a scale-invariant 3D scalar field and extracts
+   * a continuous smooth liquid mesh (MC / Surface Nets / MT) or blocky water cubes.
    */
-  public extractWaterSurface(planet: VoxelPlanet, blocky = false): WaterMeshData {
-    const n = this.activeCount;
-    if (n === 0) {
+  public extractWaterSurface(
+    planet: VoxelPlanet,
+    blocky = false,
+    options?: LiquidSurfaceOptions,
+  ): WaterMeshData {
+    return this.extractLiquidSurfaceFromParticles(
+      planet,
+      {
+        activeCount: this.activeCount,
+        px: this.px,
+        py: this.py,
+        pz: this.pz,
+        phase: this.phase,
+        temperatureK: this.temperatureK,
+      },
+      blocky,
+      options,
+    );
+  }
+
+  public extractLiquidSurfaceFromParticles(
+    planet: VoxelPlanet,
+    src: LiquidSurfaceParticleSource,
+    blocky = false,
+    options?: LiquidSurfaceOptions,
+  ): WaterMeshData {
+    const n = src.activeCount;
+    const mode = options?.mode ?? 'hybrid_surface';
+    const smoothAlgo: SmoothMeshAlgorithm = options?.smoothAlgo ?? 'marching_cubes';
+    const smoothScale = clamp(options?.smoothScale ?? 1.0, 0.5, 2.0);
+
+    if (n <= 0) {
       return {
         positions: new Float32Array(0),
         normals: new Float32Array(0),
@@ -1514,29 +1618,77 @@ export class FluidSim {
     this.currentWaterHalf = waterHalf;
     this.currentWaterVoxel = waterVoxel;
 
-    this.waterField.fill(-0.24);
-    const splatR = 1.05 * scale;
+    const isMetaball = mode === 'metaball';
+    const isEulerian = mode === 'eulerian_mesh';
+    const baseNeg = isMetaball ? -0.22 : -0.24;
+    this.waterField.fill(baseNeg);
+    if (isMetaball) {
+      this.magmaWeightField.fill(0);
+      this.magmaTempField.fill(0);
+    }
+
+    const splatR = isMetaball
+      ? 1.18 * scale * smoothScale
+      : isEulerian
+        ? 1.12 * scale * (0.85 + 0.25 * smoothScale)
+        : 1.05 * scale * (0.85 + 0.15 * smoothScale);
     const splatR2 = splatR * splatR;
     const invVoxel = 1 / waterVoxel;
+    const reachCells = Math.max(1.5, splatR * invVoxel + 0.45);
     const sY = WATER_N;
     const sZ = WATER_N * WATER_N;
 
+    const useInterleaved = Boolean(src.posPhase);
+    const posPhase = src.posPhase;
+    const velTemp = src.velTemp;
+
+    let activeLiquidCount = 0;
+    let hasMagma = false;
+
     for (let i = 0; i < n; i++) {
-      if (this.phase[i] !== FluidPhase.Water) continue;
-      const wx = this.px[i];
-      const wy = this.py[i];
-      const wz = this.pz[i];
+      let ph: FluidPhase;
+      let wx: number;
+      let wy: number;
+      let wz: number;
+      let tempK = 289.0;
+
+      if (useInterleaved && posPhase) {
+        const i4 = i * 4;
+        const st = posPhase[i4 + 3];
+        if (st < 0.5) continue;
+        ph = st >= 2.5 ? FluidPhase.Steam : st >= 1.5 ? FluidPhase.Magma : FluidPhase.Water;
+        wx = posPhase[i4];
+        wy = posPhase[i4 + 1];
+        wz = posPhase[i4 + 2];
+        if (velTemp) tempK = velTemp[i4 + 3] || 289.0;
+      } else {
+        ph = (src.phase?.[i] ?? FluidPhase.Water) as FluidPhase;
+        wx = src.px?.[i] ?? 0;
+        wy = src.py?.[i] ?? 0;
+        wz = src.pz?.[i] ?? 0;
+        tempK = src.temperatureK?.[i] ?? 289.0;
+      }
+
+      if (isMetaball) {
+        if (ph !== FluidPhase.Water && ph !== FluidPhase.Magma) continue;
+        if (ph === FluidPhase.Magma) hasMagma = true;
+      } else {
+        if (ph !== FluidPhase.Water) continue;
+      }
+      activeLiquidCount++;
 
       const gx = (wx + waterHalf) * invVoxel;
       const gy = (wy + waterHalf) * invVoxel;
       const gz = (wz + waterHalf) * invVoxel;
 
-      const minX = clamp(Math.floor(gx - 1.5), 1, WATER_CELLS - 1);
-      const maxX = clamp(Math.ceil(gx + 1.5), 1, WATER_CELLS - 1);
-      const minY = clamp(Math.floor(gy - 1.5), 1, WATER_CELLS - 1);
-      const maxY = clamp(Math.ceil(gy + 1.5), 1, WATER_CELLS - 1);
-      const minZ = clamp(Math.floor(gz - 1.5), 1, WATER_CELLS - 1);
-      const maxZ = clamp(Math.ceil(gz + 1.5), 1, WATER_CELLS - 1);
+      const minX = clamp(Math.floor(gx - reachCells), 1, WATER_CELLS - 1);
+      const maxX = clamp(Math.ceil(gx + reachCells), 1, WATER_CELLS - 1);
+      const minY = clamp(Math.floor(gy - reachCells), 1, WATER_CELLS - 1);
+      const maxY = clamp(Math.ceil(gy + reachCells), 1, WATER_CELLS - 1);
+      const minZ = clamp(Math.floor(gz - reachCells), 1, WATER_CELLS - 1);
+      const maxZ = clamp(Math.ceil(gz + reachCells), 1, WATER_CELLS - 1);
+
+      const fieldCeiling = isMetaball ? 0.65 : isEulerian ? 0.44 : 0.38;
 
       for (let iz = minZ; iz <= maxZ; iz++) {
         const dz = -waterHalf + iz * waterVoxel - wz;
@@ -1546,18 +1698,32 @@ export class FluidSim {
             const dx = -waterHalf + ix * waterVoxel - wx;
             const d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < splatR2) {
-              const t = 1 - d2 / splatR2;
+              const u2 = d2 / splatR2;
+              const kernel = isMetaball
+                ? Math.exp(-3.2 * u2) * 0.46
+                : (1 - u2) * (1 - u2) * (isEulerian ? 0.46 : 0.42);
               const idx = ix + iy * sY + iz * sZ;
-              // Allow even small poured streams to rise above the 0 isosurface while clamping deep lakes at +0.38
-              const nextVal = this.waterField[idx] + t * t * 0.42;
-              this.waterField[idx] = nextVal < 0.38 ? nextVal : 0.38;
+              const nextVal = this.waterField[idx] + kernel;
+              this.waterField[idx] = nextVal < fieldCeiling ? nextVal : fieldCeiling;
+              if (isMetaball && ph === FluidPhase.Magma) {
+                this.magmaWeightField[idx] += kernel;
+                this.magmaTempField[idx] += kernel * tempK;
+              }
             }
           }
         }
       }
     }
 
-    // Clip water interior deep inside solid terrain so dams & basins stay watertight
+    if (activeLiquidCount === 0) {
+      return {
+        positions: new Float32Array(0),
+        normals: new Float32Array(0),
+        vertexCount: 0,
+      };
+    }
+
+    // Clip liquid interior deep inside solid terrain so dams & basins stay watertight
     const clipThresh = 0.08 * scale;
     const invScale = 1 / scale;
     for (let iz = 0; iz < WATER_N; iz++) {
@@ -1579,6 +1745,37 @@ export class FluidSim {
 
     let vCount = 0;
     const maxVerts = this.scratchPos.length / 3;
+
+    const emitVertex = (
+      vx: number,
+      vy: number,
+      vz: number,
+      nx: number,
+      ny: number,
+      nz: number,
+    ): void => {
+      if (vCount >= maxVerts) return;
+      const p3 = vCount * 3;
+      this.scratchPos[p3] = vx;
+      this.scratchPos[p3 + 1] = vy;
+      this.scratchPos[p3 + 2] = vz;
+      this.scratchNorm[p3] = nx;
+      this.scratchNorm[p3 + 1] = ny;
+      this.scratchNorm[p3 + 2] = nz;
+      if (isMetaball) {
+        if (hasMagma) {
+          const [cr, cg, cb] = this.sampleLiquidColorAtWorld(vx, vy, vz);
+          this.scratchCol[p3] = cr;
+          this.scratchCol[p3 + 1] = cg;
+          this.scratchCol[p3 + 2] = cb;
+        } else {
+          this.scratchCol[p3] = 0.09;
+          this.scratchCol[p3 + 1] = 0.56;
+          this.scratchCol[p3 + 2] = 0.84;
+        }
+      }
+      vCount++;
+    };
 
     if (blocky) {
       const isWaterCell = (ix: number, iy: number, iz: number): boolean => {
@@ -1637,14 +1834,14 @@ export class FluidSim {
               if (vCount + 6 >= maxVerts) break;
               for (let t = 0; t < 6; t++) {
                 const [vx, vy, vz] = face.verts[triOrder[t]];
-                const p3 = vCount * 3;
-                this.scratchPos[p3] = wx0 + vx * waterVoxel;
-                this.scratchPos[p3 + 1] = wy0 + vy * waterVoxel;
-                this.scratchPos[p3 + 2] = wz0 + vz * waterVoxel;
-                this.scratchNorm[p3] = nx;
-                this.scratchNorm[p3 + 1] = ny;
-                this.scratchNorm[p3 + 2] = nz;
-                vCount++;
+                emitVertex(
+                  wx0 + vx * waterVoxel,
+                  wy0 + vy * waterVoxel,
+                  wz0 + vz * waterVoxel,
+                  nx,
+                  ny,
+                  nz,
+                );
               }
             }
           }
@@ -1655,6 +1852,36 @@ export class FluidSim {
         positions: this.scratchPos.slice(0, vCount * 3),
         normals: this.scratchNorm.slice(0, vCount * 3),
         vertexCount: vCount,
+        ...(isMetaball ? { colors: this.scratchCol.slice(0, vCount * 3) } : {}),
+      };
+    }
+
+    if (smoothAlgo === 'surface_nets') {
+      extractSurfaceNetsRegion({
+        cellsX: WATER_CELLS,
+        cellsY: WATER_CELLS,
+        cellsZ: WATER_CELLS,
+        originX: -waterHalf,
+        originY: -waterHalf,
+        originZ: -waterHalf,
+        stepSize: waterVoxel,
+        sampleCornerDensity: (cx, cy, cz) => {
+          const ix = clamp(cx, 0, WATER_CELLS);
+          const iy = clamp(cy, 0, WATER_CELLS);
+          const iz = clamp(cz, 0, WATER_CELLS);
+          return this.waterField[ix + iy * sY + iz * sZ];
+        },
+        sampleWorldNormal: (wx, wy, wz, out) => this.sampleWaterFieldNormal(wx, wy, wz, out),
+        emitVertex,
+        maxVertices: maxVerts,
+        relaxation: isMetaball ? 0.16 : 0.12,
+      });
+
+      return {
+        positions: this.scratchPos.slice(0, vCount * 3),
+        normals: this.scratchNorm.slice(0, vCount * 3),
+        vertexCount: vCount,
+        ...(isMetaball ? { colors: this.scratchCol.slice(0, vCount * 3) } : {}),
       };
     }
 
@@ -1676,6 +1903,20 @@ export class FluidSim {
             this.cornerPos[c * 3 + 1] = wy0 + off[1] * waterVoxel;
             this.cornerPos[c * 3 + 2] = wz0 + off[2] * waterVoxel;
             if (d > 0) cubeIndex |= 1 << c;
+          }
+
+          if (cubeIndex === 0 || cubeIndex === 255) continue;
+
+          if (smoothAlgo === 'marching_tetrahedra') {
+            if (vCount + 18 < maxVerts) {
+              extractMarchingTetrahedraCube({
+                cornerDensity: this.cornerDensity,
+                cornerPos: this.cornerPos,
+                sampleWorldNormal: (wx, wy, wz, out) => this.sampleWaterFieldNormal(wx, wy, wz, out),
+                emitVertex,
+              });
+            }
+            continue;
           }
 
           const edgeMask = EDGE_TABLE[cubeIndex];
@@ -1708,37 +1949,8 @@ export class FluidSim {
               const vx = this.edgeVerts[eIdx * 3];
               const vy = this.edgeVerts[eIdx * 3 + 1];
               const vz = this.edgeVerts[eIdx * 3 + 2];
-
-              const eps = waterVoxel * 0.7;
-              let nx =
-                this.sampleWaterField(vx - eps, vy, vz) -
-                this.sampleWaterField(vx + eps, vy, vz);
-              let ny =
-                this.sampleWaterField(vx, vy - eps, vz) -
-                this.sampleWaterField(vx, vy + eps, vz);
-              let nz =
-                this.sampleWaterField(vx, vy, vz - eps) -
-                this.sampleWaterField(vx, vy, vz + eps);
-              const nLen = Math.hypot(nx, ny, nz);
-              if (nLen > 1e-5) {
-                nx /= nLen;
-                ny /= nLen;
-                nz /= nLen;
-              } else {
-                const rLen = Math.hypot(vx, vy, vz) || 1;
-                nx = vx / rLen;
-                ny = vy / rLen;
-                nz = vz / rLen;
-              }
-
-              const p3 = vCount * 3;
-              this.scratchPos[p3] = vx;
-              this.scratchPos[p3 + 1] = vy;
-              this.scratchPos[p3 + 2] = vz;
-              this.scratchNorm[p3] = nx;
-              this.scratchNorm[p3 + 1] = ny;
-              this.scratchNorm[p3 + 2] = nz;
-              vCount++;
+              this.sampleWaterFieldNormal(vx, vy, vz, this.tempNormal);
+              emitVertex(vx, vy, vz, this.tempNormal[0], this.tempNormal[1], this.tempNormal[2]);
             }
           }
         }
@@ -1749,6 +1961,12 @@ export class FluidSim {
       positions: this.scratchPos.slice(0, vCount * 3),
       normals: this.scratchNorm.slice(0, vCount * 3),
       vertexCount: vCount,
+      ...(isMetaball ? { colors: this.scratchCol.slice(0, vCount * 3) } : {}),
     };
   }
+}
+
+function smoothstep01(t: number): number {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
 }

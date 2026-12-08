@@ -22,6 +22,7 @@ import {
   attribute,
   clamp as tslClamp,
   color,
+  dot,
   exp,
   float,
   floor,
@@ -47,6 +48,7 @@ import {
 import type ComputeNode from 'three/src/nodes/gpgpu/ComputeNode.js';
 import { VoxelPlanet } from './voxelPlanet';
 import { GpuVoxelPipeline } from './gpuVoxelPipeline';
+import { DEFAULT_FLUID_RENDER_STYLE, FluidRenderStyle } from './renderStyle';
 
 export enum FluidPhase {
   Water = 0,
@@ -228,6 +230,10 @@ export class GpuMultiphaseFluidSolver {
   private readonly uRunWater = uniform(1.0);
   private readonly uRunMagma = uniform(1.0);
   private readonly uRunSteam = uniform(1.0);
+  private readonly uFluidRenderStyle = uniform(0.0); // 0=hybrid, 1=eulerian, 2=ssfr, 3=metaball, 4=spheres, 5=polyhedra
+  private readonly uFluidSmoothScale = uniform(1.0);
+  private readonly uHasWaterSurfaceMesh = uniform(0.0);
+  private readonly uSsfrActive = uniform(0.0);
 
   // Interactive GPU force & tool uniforms (xyz = pos/vel, w = radius/power/flag)
   private readonly uDrainCenterRad = uniform(new THREE.Vector4(0, 0, 0, -1));
@@ -244,9 +250,23 @@ export class GpuMultiphaseFluidSolver {
   private readonly g2pAdvectNode: ComputeNode;
   private readonly fluidToVoxelNode: ComputeNode | null = null;
 
-  // Zero-Readback Instanced Particle Mesh
+  // Zero-Readback Instanced Particle Mesh + SSFR Proxy Mesh
+  private readonly smoothSphereGeo: THREE.BufferGeometry;
+  private readonly polyGeo: THREE.BufferGeometry;
   public readonly particleMesh: THREE.InstancedMesh;
   public readonly particleMaterial: THREE.MeshStandardNodeMaterial;
+  public readonly ssfrProxyMesh: THREE.InstancedMesh;
+  public readonly ssfrProxyMaterial: THREE.MeshBasicNodeMaterial;
+  private currentRenderStyle: FluidRenderStyle = DEFAULT_FLUID_RENDER_STYLE;
+
+  // Throttled liquid surface readback snapshot for hybrid_surface / eulerian_mesh / metaball waterMesh
+  private readonly surfaceSnapshotPosPhase: Float32Array;
+  private readonly surfaceSnapshotVelTemp: Float32Array;
+  private surfaceSnapshotCount = 0;
+  private surfaceSnapshotVersion = 0;
+  private surfaceReadbackInFlight = false;
+  private lastSurfaceReadbackAtMs = -1000;
+  public readonly surfaceReadbackCooldownMs = 95;
 
   // Ring-buffer CPU write cursor for injecting bursts into GPU buffer cleanly
   private writeCursor = 0;
@@ -294,6 +314,8 @@ export class GpuMultiphaseFluidSolver {
     this.posPhaseAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxParticles * 4), 4);
     this.velTempAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxParticles * 4), 4);
     this.thermoAttr = new THREE.StorageInstancedBufferAttribute(new Float32Array(maxParticles * 4), 4);
+    this.surfaceSnapshotPosPhase = new Float32Array(maxParticles * 4);
+    this.surfaceSnapshotVelTemp = new Float32Array(maxParticles * 4);
 
     const N = this.gridTotal;
     this.gridAccumAttr = new THREE.StorageBufferAttribute(new Int32Array(N * FLUID_GRID_STRIDE), 1);
@@ -878,12 +900,14 @@ export class GpuMultiphaseFluidSolver {
     }
 
     // Zero-Readback GPU Instanced Multiphase Fluid Renderer
-    // Use detail=0 IcosahedronGeometry (20 tris instead of 80 -> 75% lower vertex cost)
-    // and MeshStandardNodeMaterial without shadow receiving to prevent mobile fill-rate collapse.
-    const sphereGeo = new THREE.IcosahedronGeometry(1.0, 0);
-    sphereGeo.setAttribute('aFluidPosPhase', this.posPhaseAttr);
-    sphereGeo.setAttribute('aFluidVelTemp', this.velTempAttr);
-    sphereGeo.setAttribute('aFluidThermo', this.thermoAttr);
+    // Provide both smooth spheres (default for splashes & smooth particle mode) and low-poly icosahedra (explicit polyhedra mode).
+    this.smoothSphereGeo = new THREE.SphereGeometry(1.0, 12, 8);
+    this.polyGeo = new THREE.IcosahedronGeometry(1.0, 0);
+    for (const g of [this.smoothSphereGeo, this.polyGeo]) {
+      g.setAttribute('aFluidPosPhase', this.posPhaseAttr);
+      g.setAttribute('aFluidVelTemp', this.velTempAttr);
+      g.setAttribute('aFluidThermo', this.thermoAttr);
+    }
 
     const posPhaseAttrNode = attribute('aFluidPosPhase', 'vec4');
     const velTempAttrNode = attribute('aFluidVelTemp', 'vec4');
@@ -897,22 +921,48 @@ export class GpuMultiphaseFluidSolver {
 
     mat.positionNode = Fn(() => {
       const posSt = posPhaseAttrNode;
+      const vt = velTempAttrNode;
       const state = posSt.w;
       const inCutaway = this.uCutawayActive.greaterThan(0.5)
         .and(posSt.x.greaterThan(0.0))
         .and(posSt.y.greaterThan(0.0))
         .and(posSt.z.greaterThan(0.0));
       const isWater = state.lessThan(1.5);
+      const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
+      const isSteam = state.greaterThanEqual(2.5);
+
       const keepHash = fract(sin(float(instanceIndex).mul(12.9898).add(78.233)).mul(43758.5453));
       const volFrac = tslClamp(this.uWaterVolumeScale, float(0.0), float(1.0));
       const volKeep = isWater.not().or(keepHash.lessThanEqual(volFrac.add(0.001)).and(volFrac.greaterThan(0.001)));
-      const active = state.greaterThan(0.5).and(inCutaway.not()).and(volKeep);
 
-      const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
-      const isSteam = state.greaterThanEqual(2.5);
+      const speedSq = dot(vt.xyz, vt.xyz);
+      const calmThreshSq = max(float(0.06), float(1.55).mul(this.uPlanetRadius.div(13.0)));
+      const isHybridOrEulerian = this.uFluidRenderStyle.lessThan(1.5);
+      const isSsfr = this.uFluidRenderStyle.greaterThanEqual(1.5).and(this.uFluidRenderStyle.lessThan(2.5)).and(this.uSsfrActive.greaterThan(0.5));
+      const isMetaball = this.uFluidRenderStyle.greaterThanEqual(2.5).and(this.uFluidRenderStyle.lessThan(3.5));
+
+      const suppressCalmWater = isHybridOrEulerian
+        .and(this.uHasWaterSurfaceMesh.greaterThan(0.5))
+        .and(isWater)
+        .and(speedSq.lessThan(calmThreshSq));
+      const suppressLiquidForSsfr = isSsfr.and(isSteam.not());
+      const suppressLiquidForMetaball = isMetaball
+        .and(this.uHasWaterSurfaceMesh.greaterThan(0.5))
+        .and(isSteam.not())
+        .and(speedSq.lessThan(calmThreshSq.mul(2.4)));
+
+      const active = state.greaterThan(0.5)
+        .and(inCutaway.not())
+        .and(volKeep)
+        .and(suppressCalmWater.not())
+        .and(suppressLiquidForSsfr.not())
+        .and(suppressLiquidForMetaball.not());
+
+      const smoothNorm = tslClamp(this.uFluidSmoothScale.sub(0.5).div(1.5), 0.0, 1.0);
+      const smoothSizeMult = mix(float(0.86), float(1.32), smoothNorm);
       const volScaleUp = mix(float(1.0), float(1.38), tslClamp(this.uWaterVolumeScale.sub(1.0), float(0.0), float(1.5)));
       const phaseScale = select(isMagma, float(1.24), select(isSteam, float(1.42), float(1.18).mul(volScaleUp)));
-      const rad = select(active, this.uParticleSize.mul(phaseScale), float(0.0));
+      const rad = select(active, this.uParticleSize.mul(phaseScale).mul(smoothSizeMult), float(0.0));
       return attribute('position', 'vec3').mul(rad).add(posSt.xyz);
     })();
 
@@ -973,7 +1023,7 @@ export class GpuMultiphaseFluidSolver {
     })();
 
     this.particleMaterial = mat;
-    this.particleMesh = new THREE.InstancedMesh(sphereGeo, mat, maxParticles);
+    this.particleMesh = new THREE.InstancedMesh(this.smoothSphereGeo, mat, maxParticles);
     const pmArr = this.particleMesh.instanceMatrix.array as Float32Array;
     for (let i = 0; i < maxParticles; i++) {
       const b = i * 16;
@@ -988,6 +1038,65 @@ export class GpuMultiphaseFluidSolver {
     this.particleMesh.receiveShadow = false;
     this.particleMesh.count = 0;
     this.particleMesh.visible = false;
+
+    // SSFR Screen-Space Fluid Rendering Depth + Phase Proxy InstancedMesh
+    // Renders water & magma particles as inflated smooth spheres into a dedicated screen pass for bilateral smoothing.
+    const ssfrMat = new THREE.MeshBasicNodeMaterial();
+    ssfrMat.transparent = false;
+    ssfrMat.depthWrite = true;
+    ssfrMat.depthTest = true;
+
+    ssfrMat.positionNode = Fn(() => {
+      const posSt = posPhaseAttrNode;
+      const state = posSt.w;
+      const inCutaway = this.uCutawayActive.greaterThan(0.5)
+        .and(posSt.x.greaterThan(0.0))
+        .and(posSt.y.greaterThan(0.0))
+        .and(posSt.z.greaterThan(0.0));
+      const isWater = state.lessThan(1.5);
+      const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
+      const isSteam = state.greaterThanEqual(2.5);
+      const keepHash = fract(sin(float(instanceIndex).mul(12.9898).add(78.233)).mul(43758.5453));
+      const volFrac = tslClamp(this.uWaterVolumeScale, float(0.0), float(1.0));
+      const volKeep = isWater.not().or(keepHash.lessThanEqual(volFrac.add(0.001)).and(volFrac.greaterThan(0.001)));
+      const active = state.greaterThan(0.5).and(isSteam.not()).and(inCutaway.not()).and(volKeep);
+
+      const smoothNorm = tslClamp(this.uFluidSmoothScale.sub(0.5).div(1.5), 0.0, 1.0);
+      const ssfrInflate = mix(float(1.22), float(2.05), smoothNorm);
+      const phaseScale = select(isMagma, float(1.32), float(1.25));
+      const rad = select(active, this.uParticleSize.mul(phaseScale).mul(ssfrInflate), float(0.0));
+      return attribute('position', 'vec3').mul(rad).add(posSt.xyz);
+    })();
+
+    ssfrMat.colorNode = Fn(() => {
+      const posSt = vPosPhase;
+      const vt = vVelTemp;
+      const state = posSt.w;
+      const tempK = vt.w;
+      const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
+      const tNorm = tslClamp(tempK.sub(780.0).div(980.0), 0.0, 1.0);
+      let magmaCol = mix(color(0x991b1b), color(0xf97316), smoothstep(0.0, 0.6, tNorm));
+      magmaCol = mix(magmaCol, color(0xfef08a), smoothstep(0.6, 1.0, tNorm));
+      const waterCol = color(0x0ea5e9);
+      return select(isMagma, magmaCol, waterCol);
+    })();
+
+    ssfrMat.opacityNode = Fn(() => {
+      const state = vPosPhase.w;
+      const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
+      return select(state.lessThan(0.5), float(0.0), select(isMagma, float(1.0), float(0.85)));
+    })();
+
+    this.ssfrProxyMaterial = ssfrMat;
+    this.ssfrProxyMesh = new THREE.InstancedMesh(this.smoothSphereGeo, ssfrMat, maxParticles);
+    const spArr = this.ssfrProxyMesh.instanceMatrix.array as Float32Array;
+    spArr.set(pmArr);
+    this.ssfrProxyMesh.instanceMatrix.needsUpdate = true;
+    this.ssfrProxyMesh.frustumCulled = false;
+    this.ssfrProxyMesh.castShadow = false;
+    this.ssfrProxyMesh.receiveShadow = false;
+    this.ssfrProxyMesh.count = 0;
+    this.ssfrProxyMesh.visible = false;
   }
 
   public syncTerrainFallbackIfNeeded(planet: VoxelPlanet): void {
@@ -1041,6 +1150,100 @@ export class GpuMultiphaseFluidSolver {
     return counts;
   }
 
+  public setFluidRenderStyle(style: FluidRenderStyle, smoothScale = 1.0): void {
+    this.currentRenderStyle = style;
+    const styleCode =
+      style === 'eulerian_mesh'
+        ? 1.0
+        : style === 'ssfr'
+          ? 2.0
+          : style === 'metaball'
+            ? 3.0
+            : style === 'spheres'
+              ? 4.0
+              : style === 'polyhedra'
+                ? 5.0
+                : 0.0;
+    this.uFluidRenderStyle.value = styleCode;
+    this.uFluidSmoothScale.value = Math.max(0.5, Math.min(2.0, smoothScale));
+    const targetGeo = style === 'polyhedra' ? this.polyGeo : this.smoothSphereGeo;
+    if (this.particleMesh.geometry !== targetGeo) {
+      this.particleMesh.geometry = targetGeo;
+    }
+  }
+
+  public getFluidRenderStyle(): FluidRenderStyle {
+    return this.currentRenderStyle;
+  }
+
+  public setSurfaceMeshActive(hasWaterMesh: boolean): void {
+    this.uHasWaterSurfaceMesh.value = hasWaterMesh ? 1.0 : 0.0;
+  }
+
+  public setSsfrPipelineActive(active: boolean): void {
+    this.uSsfrActive.value = active ? 1.0 : 0.0;
+  }
+
+  private syncLocalSurfaceSnapshotFromCpu(): void {
+    const ceiling = Math.min(this.activeSlotCeiling, this.maxParticles);
+    if (ceiling <= 0) {
+      this.surfaceSnapshotCount = 0;
+      this.surfaceSnapshotVersion++;
+      return;
+    }
+    const posArr = this.posPhaseAttr.array as Float32Array;
+    const vtArr = this.velTempAttr.array as Float32Array;
+    const len4 = ceiling * 4;
+    this.surfaceSnapshotPosPhase.set(posArr.subarray(0, len4));
+    this.surfaceSnapshotVelTemp.set(vtArr.subarray(0, len4));
+    this.surfaceSnapshotCount = ceiling;
+    this.surfaceSnapshotVersion++;
+  }
+
+  public getCachedSurfaceSnapshot(): {
+    activeCount: number;
+    posPhase: Float32Array;
+    velTemp: Float32Array;
+    version: number;
+  } {
+    return {
+      activeCount: this.surfaceSnapshotCount,
+      posPhase: this.surfaceSnapshotPosPhase,
+      velTemp: this.surfaceSnapshotVelTemp,
+      version: this.surfaceSnapshotVersion,
+    };
+  }
+
+  public scheduleSurfaceReadback(renderer: THREE.WebGPURenderer): void {
+    if (!this.gpuHealthy || this.surfaceReadbackInFlight || this.activeSlotCeiling <= 0) return;
+    const now = performance.now();
+    if (now - this.lastSurfaceReadbackAtMs < this.surfaceReadbackCooldownMs) return;
+    this.surfaceReadbackInFlight = true;
+    this.lastSurfaceReadbackAtMs = now;
+    const ceiling = Math.min(this.activeSlotCeiling, this.maxParticles);
+    const copyLen = ceiling * 4;
+
+    void Promise.all([
+      renderer.getArrayBufferAsync(this.posPhaseAttr),
+      renderer.getArrayBufferAsync(this.velTempAttr),
+    ])
+      .then(([posBuf, vtBuf]) => {
+        const pF = new Float32Array(posBuf);
+        const vF = new Float32Array(vtBuf);
+        const limit = Math.min(copyLen, pF.length, vF.length, this.surfaceSnapshotPosPhase.length);
+        this.surfaceSnapshotPosPhase.set(pF.subarray(0, limit));
+        this.surfaceSnapshotVelTemp.set(vF.subarray(0, limit));
+        this.surfaceSnapshotCount = Math.floor(limit / 4);
+        this.surfaceSnapshotVersion++;
+      })
+      .catch(() => {
+        // Ignore readback cancellations during device reset or dispose
+      })
+      .finally(() => {
+        this.surfaceReadbackInFlight = false;
+      });
+  }
+
   public clear(): void {
     this.prevActiveSlotCeiling = Math.max(this.prevActiveSlotCeiling, this.activeSlotCeiling);
     (this.posPhaseAttr.array as Float32Array).fill(0);
@@ -1057,6 +1260,10 @@ export class GpuMultiphaseFluidSolver {
     this.particleCountHint = 0;
     this.activeSlotCeiling = 0;
     this.particleMesh.count = 0;
+    this.ssfrProxyMesh.count = 0;
+    this.surfaceSnapshotCount = 0;
+    this.surfaceSnapshotVersion++;
+    this.uHasWaterSurfaceMesh.value = 0.0;
     this.liveTotalParticles = 0;
     this.liveWaterCount = 0;
     this.liveMagmaCount = 0;
@@ -1149,6 +1356,8 @@ export class GpuMultiphaseFluidSolver {
     }
 
     this.particleMesh.count = this.activeSlotCeiling;
+    this.ssfrProxyMesh.count = this.activeSlotCeiling;
+    this.syncLocalSurfaceSnapshotFromCpu();
     this.liveTotalParticles = Math.min(this.maxParticles, this.liveTotalParticles + spawned);
     if (phase === FluidPhase.Water) {
       this.liveWaterCount = Math.min(this.maxParticles, this.liveWaterCount + spawned);
@@ -1313,7 +1522,9 @@ export class GpuMultiphaseFluidSolver {
     );
     this.prevActiveSlotCeiling = 0;
     this.particleMesh.count = this.activeSlotCeiling;
+    this.ssfrProxyMesh.count = this.activeSlotCeiling;
     this.recordPendingRange(0, uploadMax);
+    this.syncLocalSurfaceSnapshotFromCpu();
     this.liveTotalParticles = this.activeSlotCeiling;
     this.liveWaterCount = this.activeSlotCeiling;
   }
@@ -1373,7 +1584,9 @@ export class GpuMultiphaseFluidSolver {
     );
     this.prevActiveSlotCeiling = 0;
     this.particleMesh.count = n;
+    this.ssfrProxyMesh.count = n;
     this.recordPendingRange(0, uploadMax);
+    this.syncLocalSurfaceSnapshotFromCpu();
     this.liveTotalParticles = n;
     this.liveWaterCount = wCnt;
     this.liveMagmaCount = mCnt;
@@ -1486,6 +1699,7 @@ export class GpuMultiphaseFluidSolver {
     this.uRunSteam.value = 0.0;
     (this.g2pAdvectNode as unknown as { count: number }).count = dispatchCount;
     this.particleMesh.count = this.activeSlotCeiling;
+    this.ssfrProxyMesh.count = this.activeSlotCeiling;
     try {
       renderer.compute([this.clearGridNode, this.g2pAdvectNode]);
       this.uDrainCenterRad.value.w = -1;
@@ -1508,6 +1722,7 @@ export class GpuMultiphaseFluidSolver {
   public dispatchStep(renderer: THREE.WebGPURenderer, dtSec: number, allowReadback = true): void {
     if (!this.gpuHealthy) {
       this.particleMesh.visible = false;
+      this.ssfrProxyMesh.visible = false;
       this.didCouplingDispatchLastStep = false;
       this.lastDispatchMs = 0;
       return;
@@ -1519,6 +1734,7 @@ export class GpuMultiphaseFluidSolver {
     const dispatchCount = computeAdaptiveFluidDispatchCount(this.activeSlotCeiling, this.maxParticles);
     if (dispatchCount === 0 || !anyPhaseEnabled) {
       this.particleMesh.count = this.activeSlotCeiling;
+      this.ssfrProxyMesh.count = this.activeSlotCeiling;
       if (dispatchCount > 0 && this.uDrainCenterRad.value.w > 0) {
         this.flushPendingToolMutations(renderer);
       }
@@ -1532,6 +1748,7 @@ export class GpuMultiphaseFluidSolver {
     (this.p2gNode as unknown as { count: number }).count = dispatchCount;
     (this.g2pAdvectNode as unknown as { count: number }).count = dispatchCount;
     this.particleMesh.count = this.activeSlotCeiling;
+    this.ssfrProxyMesh.count = this.activeSlotCeiling;
 
     const passes: ComputeNode[] = [
       this.clearGridNode,
@@ -1682,7 +1899,9 @@ export class GpuMultiphaseFluidSolver {
   }
 
   public dispose(): void {
-    this.particleMesh.geometry.dispose();
+    this.smoothSphereGeo.dispose();
+    this.polyGeo.dispose();
     this.particleMaterial.dispose();
+    this.ssfrProxyMaterial.dispose();
   }
 }

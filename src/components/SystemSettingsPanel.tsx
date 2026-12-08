@@ -1258,6 +1258,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   accent: 'accent-emerald-400',
                 },
                 {
+                  key: 'blockContextMenuOnSwipe',
+                  label: '疑似滑动屏蔽右键菜单',
+                  desc: '滚动列表、拖动画布或手指滑动超出阈值时直接拦截右键与长按菜单',
+                  accent: 'accent-amber-400',
+                },
+                {
                   key: 'disableBrowserGestures',
                   label: '禁用浏览器边缘/系统手势',
                   desc: '阻断侧滑返回、下拉刷新、拖拽幽灵图干扰游戏操控',
@@ -1282,7 +1288,15 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   accent: 'accent-cyan-400',
                 },
               ] as ReadonlyArray<{
-                key: keyof BrowserAdaptConfig;
+                key:
+                  | 'disableBrowserZoom'
+                  | 'disableTextSelection'
+                  | 'customContextMenu'
+                  | 'blockContextMenuOnSwipe'
+                  | 'disableBrowserGestures'
+                  | 'forceFullscreenFallback'
+                  | 'visualViewportLock'
+                  | 'fluidRadialDrag';
                 label: string;
                 desc: string;
                 accent: string;
@@ -1308,6 +1322,156 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 />
               </label>
             ))}
+          </div>
+
+          <div
+            data-testid="sys-context-trigger-settings"
+            className="rounded-xs border border-slate-800/90 bg-[#060911] p-2 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[10.5px] font-semibold text-cyan-200 block truncate">
+                  右键与长按分级触发阈值
+                </span>
+                <span className="text-[9px] text-slate-400 block">
+                  相机/运动/物理场/工具等特殊按钮保持高响应；其余按钮与空白界面自动拉长防误触门槛
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {(
+                  [
+                    {
+                      id: 'fast',
+                      label: '灵敏',
+                      patch: {
+                        specialButtonTriggerMs: 240,
+                        generalContextTriggerMs: 650,
+                        generalRightClickHoldMs: 180,
+                        swipeGuardDistancePx: 12,
+                      },
+                    },
+                    {
+                      id: 'std',
+                      label: '推荐',
+                      patch: {
+                        specialButtonTriggerMs: DEFAULT_BROWSER_ADAPT_CONFIG.specialButtonTriggerMs,
+                        generalContextTriggerMs: DEFAULT_BROWSER_ADAPT_CONFIG.generalContextTriggerMs,
+                        generalRightClickHoldMs: DEFAULT_BROWSER_ADAPT_CONFIG.generalRightClickHoldMs,
+                        swipeGuardDistancePx: DEFAULT_BROWSER_ADAPT_CONFIG.swipeGuardDistancePx,
+                      },
+                    },
+                    {
+                      id: 'strict',
+                      label: '强防误触',
+                      patch: {
+                        specialButtonTriggerMs: 420,
+                        generalContextTriggerMs: 1400,
+                        generalRightClickHoldMs: 560,
+                        swipeGuardDistancePx: 7,
+                      },
+                    },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => patchBrowserAdapt(preset.patch)}
+                    className="h-5 px-1.5 rounded-xs border border-slate-700 bg-[#0b101d] hover:border-cyan-400 text-[9px] text-slate-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
+              <div className="space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-300">滑动拦截判定距离</span>
+                  <span className="font-mono-tabular text-amber-300">
+                    {adaptCfg.swipeGuardDistancePx}px
+                  </span>
+                </div>
+                <SmartRangeSlider
+                  value={adaptCfg.swipeGuardDistancePx}
+                  min={4}
+                  max={28}
+                  step={1}
+                  title="滑动拦截判定距离"
+                  unit="px"
+                  accentColor="#fbbf24"
+                  presets={[{ value: 6 }, { value: 10 }, { value: 16 }, { value: 22 }]}
+                  onChangeValue={(v) => patchBrowserAdapt({ swipeGuardDistancePx: Math.round(v) })}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-300">特殊多功能按钮长按阈值</span>
+                  <span className="font-mono-tabular text-cyan-300">
+                    {adaptCfg.specialButtonTriggerMs}ms
+                  </span>
+                </div>
+                <SmartRangeSlider
+                  value={adaptCfg.specialButtonTriggerMs}
+                  min={160}
+                  max={700}
+                  step={20}
+                  title="特殊按钮（相机/工具等）长按阈值"
+                  unit="ms"
+                  accentColor="#22d3ee"
+                  presets={[{ value: 240 }, { value: 320 }, { value: 420 }, { value: 560 }]}
+                  onChangeValue={(v) =>
+                    patchBrowserAdapt({ specialButtonTriggerMs: Math.round(v) })
+                  }
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-300">普通按钮 / 空白区长按阈值</span>
+                  <span className="font-mono-tabular text-emerald-300">
+                    {adaptCfg.generalContextTriggerMs}ms
+                  </span>
+                </div>
+                <SmartRangeSlider
+                  value={adaptCfg.generalContextTriggerMs}
+                  min={450}
+                  max={2200}
+                  step={50}
+                  title="普通按钮与空白区长按阈值"
+                  unit="ms"
+                  accentColor="#34d399"
+                  presets={[{ value: 650 }, { value: 900 }, { value: 1300 }, { value: 1800 }]}
+                  onChangeValue={(v) =>
+                    patchBrowserAdapt({ generalContextTriggerMs: Math.round(v) })
+                  }
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-300">普通按钮 / 空白区右键按住阈值</span>
+                  <span className="font-mono-tabular text-sky-300">
+                    {adaptCfg.generalRightClickHoldMs}ms
+                  </span>
+                </div>
+                <SmartRangeSlider
+                  value={adaptCfg.generalRightClickHoldMs}
+                  min={0}
+                  max={1000}
+                  step={20}
+                  title="普通按钮与空白区右键按住阈值（特殊按钮保持0ms秒开）"
+                  unit="ms"
+                  accentColor="#38bdf8"
+                  presets={[{ value: 0 }, { value: 220 }, { value: 360 }, { value: 600 }]}
+                  onChangeValue={(v) =>
+                    patchBrowserAdapt({ generalRightClickHoldMs: Math.round(v) })
+                  }
+                />
+              </div>
+            </div>
           </div>
         </div>
 

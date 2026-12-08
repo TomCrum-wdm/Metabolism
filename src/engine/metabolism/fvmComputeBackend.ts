@@ -3,8 +3,19 @@
 // - Shares an identical topological grid descriptor & numeric hypergraph tables across CPU & GPU.
 // - Supports up to 6 chemical species (statePing: [c0,c1,c2,E] + state2Ping: [c3,c4,c5,0]) and 6 reactions.
 // - Fixed simulation sequence: Boundary Ports -> 6-Neighbor Symmetric Flux -> In-Cell Reaction -> Scalar Audit.
-// - WebGPU path uses Ping-Pong StorageBuffers + two-pass TSL compute shaders up to 128^3 (2,097,152 voxels)
+// - WebGPU path uses Ping-Pong StorageBuffers + compact <=8-buffer TSL compute passes up to 128^3 (2,097,152 voxels)
 //   with zero-readback GPU shader visualization and non-blocking 80-byte atomic reduction readback.
+
+export const FVM_FRAGMENT_STORAGE_BUFFER_COUNT = 7;
+export const FVM_COMPUTE_PASS_STORAGE_COUNTS = {
+  seedPlanet: 8,
+  resetReduce: 2,
+  fluxCore: 8,
+  fluxExtra: 8,
+  reactCore: 7,
+  syncPingState: 7,
+  syncPingAuxMacro: 7,
+} as const;
 
 import * as THREE from 'three/webgpu';
 import {
@@ -682,10 +693,13 @@ export class WebGpuFvmComputeSolver {
     reactionMs: 0,
   };
 
-  // TSL Compute Nodes
+  // TSL Compute Nodes (every pass strictly <= 8 storage buffers, zero read+write buffer aliasing)
   private readonly resetReduceNode: ComputeNode;
-  private readonly fluxPassNode: ComputeNode;
+  private readonly fluxCorePassNode: ComputeNode;
+  private readonly fluxExtraPassNode: ComputeNode;
   private readonly reactPassNode: ComputeNode;
+  private readonly syncPingStatePassNode: ComputeNode;
+  private readonly syncPingAuxMacroPassNode: ComputeNode;
   private readonly seedPlanetNode: ComputeNode;
 
   private readonly coarsePlanetAttr: THREE.StorageBufferAttribute;
@@ -703,9 +717,14 @@ export class WebGpuFvmComputeSolver {
   private readonly diagReadNode;
   private readonly kineticsReadNode;
 
+  public gpuHealthy = true;
   private readbackInFlight = false;
   public lastReadback: GpuScalarReadbackResult | null = null;
   public lastMacroBins: MacroFeedbackBin[] = [];
+
+  public getComputePassStorageBufferCounts(): Record<keyof typeof FVM_COMPUTE_PASS_STORAGE_COUNTS, number> {
+    return { ...FVM_COMPUTE_PASS_STORAGE_COUNTS };
+  }
 
   constructor(
     spec: FvmResolutionSpec,
@@ -927,16 +946,193 @@ export class WebGpuFvmComputeSolver {
       macroFeedbackWrite.element(instanceIndex).assign(vec4(0.0, 0.0, 0.0, 0.0));
     })().compute(this.macroFeedbackBins, [64]).setName('MetabolismResetAtomic');
 
-    // Compute Pass 1: Boundary Ports + Conservative 6-Face Symmetric Flux (Ping -> Pong)
-    this.fluxPassNode = Fn(() => {
+    // Compute Pass 1A: Boundary Ports + Conservative 6-Face Symmetric Flux for Core Species (c0..c2, E)
+    // Storage bindings (8 <= 8 WebGPU limit):
+    //   metaReadNode, velPorRead, kineticsReadNode, statePingReadNode, auxPingReadNode,
+    //   statePongWrite, auxPongWrite, reduceAtomic
+    this.fluxCorePassNode = Fn(() => {
       const idx = instanceIndex;
       const metaL = this.metaReadNode.element(idx);
       const isActL = metaL.x.greaterThanEqual(0.5);
 
       If(isActL.not(), () => {
         statePongWrite.element(idx).assign(vec4(0.0, 0.0, 0.0, 5000.0));
-        state2PongWrite.element(idx).assign(vec4(0.0, 0.0, 0.0, 0.0));
         auxPongWrite.element(idx).assign(vec4(0.0, 0.0, 0.0, 290.0));
+      }).Else(() => {
+        const kinMA = this.kineticsReadNode.element(uint(0));
+        const kinDA = this.kineticsReadNode.element(uint(2));
+        const kinCpA = this.kineticsReadNode.element(uint(4));
+        const kinCpB = this.kineticsReadNode.element(uint(5));
+
+        const stL = this.statePingReadNode.element(idx);
+        const auxL = this.auxPingReadNode.element(idx);
+        const vpL = velPorRead.element(idx);
+
+        const cL0 = max(float(0.0), stL.x).toVar('fcL0');
+        const cL1 = max(float(0.0), stL.y).toVar('fcL1');
+        const cL2 = max(float(0.0), stL.z).toVar('fcL2');
+        const eL = stL.w;
+        const tL = auxL.w;
+        const porL = vpL.w;
+
+        const mPreCoreKg = cL0.mul(kinMA.x)
+          .add(cL1.mul(kinMA.y))
+          .add(cL2.mul(kinMA.z))
+          .mul(volF);
+        atomicAdd(reduceAtomic.element(uint(2)), uint(max(float(0.0), mPreCoreKg.mul(this.uAtomicScale)).add(0.5)));
+
+        const outC0 = cL0.toVar('outFC0');
+        const outC1 = cL1.toVar('outFC1');
+        const outC2 = cL2.toVar('outFC2');
+        const outE = eL.toVar('outFE');
+        const outT = tL.toVar('outFT');
+        const jxOut = auxL.x.toVar('jxCoreOut');
+        const jyOut = auxL.y.toVar('jyCoreOut');
+        const jzOut = auxL.z.toVar('jzCoreOut');
+
+        If(this.uRunFlux.greaterThan(0.5), () => {
+          const dtOverH = this.uDt.mul(invH);
+
+          If(this.uBoundaryOpen.greaterThan(0.5), () => {
+            If(metaL.y.greaterThanEqual(0.5), () => {
+              const feedAmt = this.uFeedRate.mul(this.uFeedConc).mul(this.uDt);
+              cL0.addAssign(feedAmt);
+              const fMass = feedAmt.mul(kinMA.x).mul(volF);
+              atomicAdd(reduceAtomic.element(uint(4)), uint(max(float(0.0), fMass.mul(this.uAtomicScale)).add(0.5)));
+            });
+            If(metaL.z.greaterThanEqual(0.5), () => {
+              const frac = min(float(0.85), this.uExhaustRate.mul(this.uDt));
+              const ex0 = cL0.mul(frac);
+              const ex1 = cL1.mul(frac);
+              const ex2 = cL2.mul(frac);
+              cL0.subAssign(ex0);
+              cL1.subAssign(ex1);
+              cL2.subAssign(ex2);
+              const exCoreMass = ex0.mul(kinMA.x)
+                .add(ex1.mul(kinMA.y))
+                .add(ex2.mul(kinMA.z))
+                .mul(volF);
+              atomicAdd(reduceAtomic.element(uint(5)), uint(max(float(0.0), exCoreMass.mul(this.uAtomicScale)).add(0.5)));
+            });
+          });
+
+          const iz = idx.div(nSqU);
+          const rem = idx.sub(iz.mul(nSqU));
+          const iy = rem.div(nU);
+          const ix = rem.sub(iy.mul(nU));
+
+          const netF0 = float(0.0).toVar('netFC0');
+          const netF1 = float(0.0).toVar('netFC1');
+          const netF2 = float(0.0).toVar('netFC2');
+          const netFE = float(0.0).toVar('netFCE');
+          jxOut.assign(0.0);
+          jyOut.assign(0.0);
+          jzOut.assign(0.0);
+
+          const accumulateCoreFace = (
+            nIdx: Node<'uint'>,
+            axisCode: number,
+            isPositiveDir: boolean,
+          ) => {
+            const metaN = this.metaReadNode.element(nIdx);
+            If(metaN.x.greaterThanEqual(0.5), () => {
+              const stN = this.statePingReadNode.element(nIdx);
+              const auxN = this.auxPingReadNode.element(nIdx);
+              const vpN = velPorRead.element(nIdx);
+              const facePor = min(porL, vpN.w);
+
+              const vA = axisCode === 0 ? vpL.x : axisCode === 1 ? vpL.y : vpL.z;
+              const vB = axisCode === 0 ? vpN.x : axisCode === 1 ? vpN.y : vpN.z;
+              const vFace = vA.add(vB).mul(0.5).mul(facePor);
+
+              const evalSpFlux = (
+                sL: Node<'float'>,
+                sN: Node<'float'>,
+                diffCoeff: Node<'float'>,
+              ) => {
+                const lVal = isPositiveDir ? max(float(0.0), sL) : max(float(0.0), sN);
+                const rVal = isPositiveDir ? max(float(0.0), sN) : max(float(0.0), sL);
+                const raw = select(vFace.greaterThanEqual(0.0), vFace.mul(lVal), vFace.mul(rVal))
+                  .sub(diffCoeff.mul(facePor).mul(rVal.sub(lVal)).mul(invH));
+                const capPos = lVal.mul(0.14).div(dtOverH);
+                const capNeg = rVal.mul(-0.14).div(dtOverH);
+                return select(raw.greaterThan(0.0), min(raw, capPos), max(raw, capNeg));
+              };
+
+              const f0 = evalSpFlux(stL.x, stN.x, kinDA.x);
+              const f1 = evalSpFlux(stL.y, stN.y, kinDA.y);
+              const f2 = evalSpFlux(stL.z, stN.z, kinDA.z);
+
+              const eLeft = isPositiveDir ? eL : stN.w;
+              const eRight = isPositiveDir ? stN.w : eL;
+              const tLeft = isPositiveDir ? tL : auxN.w;
+              const tRight = isPositiveDir ? auxN.w : tL;
+              const fE = select(vFace.greaterThanEqual(0.0), vFace.mul(eLeft), vFace.mul(eRight))
+                .sub(float(176.0).mul(facePor).mul(tRight.sub(tLeft)).mul(invH));
+
+              if (isPositiveDir) {
+                netF0.subAssign(f0);
+                netF1.subAssign(f1);
+                netF2.subAssign(f2);
+                netFE.subAssign(fE);
+              } else {
+                netF0.addAssign(f0);
+                netF1.addAssign(f1);
+                netF2.addAssign(f2);
+                netFE.addAssign(fE);
+              }
+
+              const massF = f0.mul(kinMA.x)
+                .add(f1.mul(kinMA.y))
+                .add(f2.mul(kinMA.z))
+                .mul(0.5);
+              if (axisCode === 0) jxOut.addAssign(massF);
+              else if (axisCode === 1) jyOut.addAssign(massF);
+              else jzOut.addAssign(massF);
+            });
+          };
+
+          If(ix.add(uint(1)).lessThan(nU), () => accumulateCoreFace(idx.add(uint(1)), 0, true));
+          If(ix.greaterThan(uint(0)), () => accumulateCoreFace(idx.sub(uint(1)), 0, false));
+          If(iy.add(uint(1)).lessThan(nU), () => accumulateCoreFace(idx.add(nU), 1, true));
+          If(iy.greaterThan(uint(0)), () => accumulateCoreFace(idx.sub(nU), 1, false));
+          If(iz.add(uint(1)).lessThan(nU), () => accumulateCoreFace(idx.add(nSqU), 2, true));
+          If(iz.greaterThan(uint(0)), () => accumulateCoreFace(idx.sub(nSqU), 2, false));
+
+          outC0.assign(max(float(0.0), cL0.add(netF0.mul(dtOverH))));
+          outC1.assign(max(float(0.0), cL1.add(netF1.mul(dtOverH))));
+          outC2.assign(max(float(0.0), cL2.add(netF2.mul(dtOverH))));
+          outE.assign(max(float(5000.0), eL.add(netFE.mul(dtOverH))));
+
+          const cpVolCore = kinCpB.z
+            .add(outC0.mul(kinCpA.x))
+            .add(outC1.mul(kinCpA.y))
+            .add(outC2.mul(kinCpA.z));
+          outT.assign(tslClamp(outE.div(max(float(200.0), cpVolCore)), float(40.0), float(4500.0)));
+        });
+
+        const mFluxCoreKg = outC0.mul(kinMA.x)
+          .add(outC1.mul(kinMA.y))
+          .add(outC2.mul(kinMA.z))
+          .mul(volF);
+        atomicAdd(reduceAtomic.element(uint(3)), uint(max(float(0.0), mFluxCoreKg.mul(this.uAtomicScale)).add(0.5)));
+
+        statePongWrite.element(idx).assign(vec4(outC0, outC1, outC2, outE));
+        auxPongWrite.element(idx).assign(vec4(jxOut, jyOut, jzOut, outT));
+      });
+    })().compute(N, [64]).setName('MetabolismFluxCorePass');
+
+    // Compute Pass 1B: Boundary Exhaust + 6-Face Flux for Extra Species (c3..c5) + Full 6-Species Cp TempK
+    // Storage bindings (8 <= 8 WebGPU limit):
+    //   metaReadNode, velPorRead, kineticsReadNode, state2PingReadNode, statePongRead,
+    //   state2PongWrite, auxPongWrite, reduceAtomic
+    this.fluxExtraPassNode = Fn(() => {
+      const idx = instanceIndex;
+      const metaL = this.metaReadNode.element(idx);
+      const isActL = metaL.x.greaterThanEqual(0.5);
+
+      If(isActL.not(), () => {
+        state2PongWrite.element(idx).assign(vec4(0.0, 0.0, 0.0, 0.0));
       }).Else(() => {
         const kinMA = this.kineticsReadNode.element(uint(0));
         const kinMB = this.kineticsReadNode.element(uint(1));
@@ -945,221 +1141,170 @@ export class WebGpuFvmComputeSolver {
         const kinCpA = this.kineticsReadNode.element(uint(4));
         const kinCpB = this.kineticsReadNode.element(uint(5));
 
-        const stL = this.statePingReadNode.element(idx);
         const st2L = this.state2PingReadNode.element(idx);
-        const auxL = this.auxPingReadNode.element(idx);
         const vpL = velPorRead.element(idx);
-
-        const cL0 = max(float(0.0), stL.x).toVar('cL0');
-        const cL1 = max(float(0.0), stL.y).toVar('cL1');
-        const cL2 = max(float(0.0), stL.z).toVar('cL2');
-        const cL3 = max(float(0.0), st2L.x).toVar('cL3');
-        const cL4 = max(float(0.0), st2L.y).toVar('cL4');
-        const cL5 = max(float(0.0), st2L.z).toVar('cL5');
-        const eL = stL.w;
-        const tL = auxL.w;
         const porL = vpL.w;
 
-        const mPreKg = cL0.mul(kinMA.x)
-          .add(cL1.mul(kinMA.y))
-          .add(cL2.mul(kinMA.z))
-          .add(cL3.mul(kinMA.w))
+        const cL3 = max(float(0.0), st2L.x).toVar('fcL3');
+        const cL4 = max(float(0.0), st2L.y).toVar('fcL4');
+        const cL5 = max(float(0.0), st2L.z).toVar('fcL5');
+
+        const mPreExtraKg = cL3.mul(kinMA.w)
           .add(cL4.mul(kinMB.x))
           .add(cL5.mul(kinMB.y))
           .mul(volF);
-        atomicAdd(reduceAtomic.element(uint(2)), uint(max(float(0.0), mPreKg.mul(this.uAtomicScale)).add(0.5)));
+        If(mPreExtraKg.greaterThan(1e-9), () => {
+          atomicAdd(reduceAtomic.element(uint(2)), uint(mPreExtraKg.mul(this.uAtomicScale).add(0.5)));
+        });
 
-        const outC0 = cL0.toVar('outFC0');
-        const outC1 = cL1.toVar('outFC1');
-        const outC2 = cL2.toVar('outFC2');
         const outC3 = cL3.toVar('outFC3');
         const outC4 = cL4.toVar('outFC4');
         const outC5 = cL5.toVar('outFC5');
-        const outE = eL.toVar('outFE');
-        const outT = tL.toVar('outFT');
-        const jOut = vec3(auxL.x, auxL.y, auxL.z).toVar('jOut');
+        const jxExtra = float(0.0).toVar('jxExtra');
+        const jyExtra = float(0.0).toVar('jyExtra');
+        const jzExtra = float(0.0).toVar('jzExtra');
 
         If(this.uRunFlux.greaterThan(0.5), () => {
-        const dtOverH = this.uDt.mul(invH);
+          const dtOverH = this.uDt.mul(invH);
 
-        If(this.uBoundaryOpen.greaterThan(0.5), () => {
-          If(metaL.y.greaterThanEqual(0.5), () => {
-            const feedAmt = this.uFeedRate.mul(this.uFeedConc).mul(this.uDt);
-            cL0.addAssign(feedAmt);
-            const fMass = feedAmt.mul(kinMA.x).mul(volF);
-            atomicAdd(reduceAtomic.element(uint(4)), uint(max(float(0.0), fMass.mul(this.uAtomicScale)).add(0.5)));
-          });
-          If(metaL.z.greaterThanEqual(0.5), () => {
+          If(this.uBoundaryOpen.greaterThan(0.5).and(metaL.z.greaterThanEqual(0.5)), () => {
             const frac = min(float(0.85), this.uExhaustRate.mul(this.uDt));
-            const ex0 = cL0.mul(frac);
-            const ex1 = cL1.mul(frac);
-            const ex2 = cL2.mul(frac);
             const ex3 = cL3.mul(frac);
             const ex4 = cL4.mul(frac);
             const ex5 = cL5.mul(frac);
-            cL0.subAssign(ex0);
-            cL1.subAssign(ex1);
-            cL2.subAssign(ex2);
             cL3.subAssign(ex3);
             cL4.subAssign(ex4);
             cL5.subAssign(ex5);
-            const exMass = ex0.mul(kinMA.x)
-              .add(ex1.mul(kinMA.y))
-              .add(ex2.mul(kinMA.z))
-              .add(ex3.mul(kinMA.w))
+            const exExtraMass = ex3.mul(kinMA.w)
               .add(ex4.mul(kinMB.x))
               .add(ex5.mul(kinMB.y))
               .mul(volF);
-            atomicAdd(reduceAtomic.element(uint(5)), uint(max(float(0.0), exMass.mul(this.uAtomicScale)).add(0.5)));
+            If(exExtraMass.greaterThan(1e-9), () => {
+              atomicAdd(reduceAtomic.element(uint(5)), uint(exExtraMass.mul(this.uAtomicScale).add(0.5)));
+            });
           });
+
+          const iz = idx.div(nSqU);
+          const rem = idx.sub(iz.mul(nSqU));
+          const iy = rem.div(nU);
+          const ix = rem.sub(iy.mul(nU));
+
+          const netF3 = float(0.0).toVar('netFC3');
+          const netF4 = float(0.0).toVar('netFC4');
+          const netF5 = float(0.0).toVar('netFC5');
+
+          const accumulateExtraFace = (
+            nIdx: Node<'uint'>,
+            axisCode: number,
+            isPositiveDir: boolean,
+          ) => {
+            const metaN = this.metaReadNode.element(nIdx);
+            If(metaN.x.greaterThanEqual(0.5), () => {
+              const st2N = this.state2PingReadNode.element(nIdx);
+              const vpN = velPorRead.element(nIdx);
+              const facePor = min(porL, vpN.w);
+
+              const vA = axisCode === 0 ? vpL.x : axisCode === 1 ? vpL.y : vpL.z;
+              const vB = axisCode === 0 ? vpN.x : axisCode === 1 ? vpN.y : vpN.z;
+              const vFace = vA.add(vB).mul(0.5).mul(facePor);
+
+              const evalSpFlux = (
+                sL: Node<'float'>,
+                sN: Node<'float'>,
+                diffCoeff: Node<'float'>,
+              ) => {
+                const lVal = isPositiveDir ? max(float(0.0), sL) : max(float(0.0), sN);
+                const rVal = isPositiveDir ? max(float(0.0), sN) : max(float(0.0), sL);
+                const raw = select(vFace.greaterThanEqual(0.0), vFace.mul(lVal), vFace.mul(rVal))
+                  .sub(diffCoeff.mul(facePor).mul(rVal.sub(lVal)).mul(invH));
+                const capPos = lVal.mul(0.14).div(dtOverH);
+                const capNeg = rVal.mul(-0.14).div(dtOverH);
+                return select(raw.greaterThan(0.0), min(raw, capPos), max(raw, capNeg));
+              };
+
+              const f3 = evalSpFlux(st2L.x, st2N.x, kinDA.w);
+              const f4 = evalSpFlux(st2L.y, st2N.y, kinDB.x);
+              const f5 = evalSpFlux(st2L.z, st2N.z, kinDB.y);
+
+              if (isPositiveDir) {
+                netF3.subAssign(f3);
+                netF4.subAssign(f4);
+                netF5.subAssign(f5);
+              } else {
+                netF3.addAssign(f3);
+                netF4.addAssign(f4);
+                netF5.addAssign(f5);
+              }
+
+              const massF = f3.mul(kinMA.w)
+                .add(f4.mul(kinMB.x))
+                .add(f5.mul(kinMB.y))
+                .mul(0.5);
+              if (axisCode === 0) jxExtra.addAssign(massF);
+              else if (axisCode === 1) jyExtra.addAssign(massF);
+              else jzExtra.addAssign(massF);
+            });
+          };
+
+          If(ix.add(uint(1)).lessThan(nU), () => accumulateExtraFace(idx.add(uint(1)), 0, true));
+          If(ix.greaterThan(uint(0)), () => accumulateExtraFace(idx.sub(uint(1)), 0, false));
+          If(iy.add(uint(1)).lessThan(nU), () => accumulateExtraFace(idx.add(nU), 1, true));
+          If(iy.greaterThan(uint(0)), () => accumulateExtraFace(idx.sub(nU), 1, false));
+          If(iz.add(uint(1)).lessThan(nU), () => accumulateExtraFace(idx.add(nSqU), 2, true));
+          If(iz.greaterThan(uint(0)), () => accumulateExtraFace(idx.sub(nSqU), 2, false));
+
+          outC3.assign(max(float(0.0), cL3.add(netF3.mul(dtOverH))));
+          outC4.assign(max(float(0.0), cL4.add(netF4.mul(dtOverH))));
+          outC5.assign(max(float(0.0), cL5.add(netF5.mul(dtOverH))));
+
+          const stCoreP = statePongRead.element(idx);
+          const prevAux = auxPongWrite.element(idx);
+          const cpVolFull = kinCpB.z
+            .add(stCoreP.x.mul(kinCpA.x))
+            .add(stCoreP.y.mul(kinCpA.y))
+            .add(stCoreP.z.mul(kinCpA.z))
+            .add(outC3.mul(kinCpA.w))
+            .add(outC4.mul(kinCpB.x))
+            .add(outC5.mul(kinCpB.y));
+          const fullT = tslClamp(stCoreP.w.div(max(float(200.0), cpVolFull)), float(40.0), float(4500.0));
+          auxPongWrite.element(idx).assign(
+            vec4(
+              prevAux.x.add(jxExtra),
+              prevAux.y.add(jyExtra),
+              prevAux.z.add(jzExtra),
+              fullT,
+            ),
+          );
         });
 
-        const iz = idx.div(nSqU);
-        const rem = idx.sub(iz.mul(nSqU));
-        const iy = rem.div(nU);
-        const ix = rem.sub(iy.mul(nU));
-
-        const netF0 = float(0.0).toVar('netF0');
-        const netF1 = float(0.0).toVar('netF1');
-        const netF2 = float(0.0).toVar('netF2');
-        const netF3 = float(0.0).toVar('netF3');
-        const netF4 = float(0.0).toVar('netF4');
-        const netF5 = float(0.0).toVar('netF5');
-        const netFE = float(0.0).toVar('netFE');
-        jOut.assign(vec3(0.0, 0.0, 0.0));
-
-        const accumulateFace = (
-          nIdx: Node<'uint'>,
-          axisCode: number,
-          isPositiveDir: boolean,
-        ) => {
-          const metaN = this.metaReadNode.element(nIdx);
-          If(metaN.x.greaterThanEqual(0.5), () => {
-            const stN = this.statePingReadNode.element(nIdx);
-            const st2N = this.state2PingReadNode.element(nIdx);
-            const auxN = this.auxPingReadNode.element(nIdx);
-            const vpN = velPorRead.element(nIdx);
-            const facePor = min(porL, vpN.w);
-
-            const vA = axisCode === 0 ? vpL.x : axisCode === 1 ? vpL.y : vpL.z;
-            const vB = axisCode === 0 ? vpN.x : axisCode === 1 ? vpN.y : vpN.z;
-            const vFace = vA.add(vB).mul(0.5).mul(facePor);
-
-            const evalSpFlux = (
-              sL: Node<'float'>,
-              sN: Node<'float'>,
-              diffCoeff: Node<'float'>,
-            ) => {
-              const lVal = isPositiveDir ? max(float(0.0), sL) : max(float(0.0), sN);
-              const rVal = isPositiveDir ? max(float(0.0), sN) : max(float(0.0), sL);
-              const raw = select(vFace.greaterThanEqual(0.0), vFace.mul(lVal), vFace.mul(rVal))
-                .sub(diffCoeff.mul(facePor).mul(rVal.sub(lVal)).mul(invH));
-              const capPos = lVal.mul(0.14).div(dtOverH);
-              const capNeg = rVal.mul(-0.14).div(dtOverH);
-              return select(raw.greaterThan(0.0), min(raw, capPos), max(raw, capNeg));
-            };
-
-            const f0 = evalSpFlux(stL.x, stN.x, kinDA.x);
-            const f1 = evalSpFlux(stL.y, stN.y, kinDA.y);
-            const f2 = evalSpFlux(stL.z, stN.z, kinDA.z);
-            const f3 = evalSpFlux(st2L.x, st2N.x, kinDA.w);
-            const f4 = evalSpFlux(st2L.y, st2N.y, kinDB.x);
-            const f5 = evalSpFlux(st2L.z, st2N.z, kinDB.y);
-
-            const eLeft = isPositiveDir ? eL : stN.w;
-            const eRight = isPositiveDir ? stN.w : eL;
-            const tLeft = isPositiveDir ? tL : auxN.w;
-            const tRight = isPositiveDir ? auxN.w : tL;
-            const fE = select(vFace.greaterThanEqual(0.0), vFace.mul(eLeft), vFace.mul(eRight))
-              .sub(float(176.0).mul(facePor).mul(tRight.sub(tLeft)).mul(invH));
-
-            if (isPositiveDir) {
-              netF0.subAssign(f0);
-              netF1.subAssign(f1);
-              netF2.subAssign(f2);
-              netF3.subAssign(f3);
-              netF4.subAssign(f4);
-              netF5.subAssign(f5);
-              netFE.subAssign(fE);
-            } else {
-              netF0.addAssign(f0);
-              netF1.addAssign(f1);
-              netF2.addAssign(f2);
-              netF3.addAssign(f3);
-              netF4.addAssign(f4);
-              netF5.addAssign(f5);
-              netFE.addAssign(fE);
-            }
-
-            const massF = f0.mul(kinMA.x)
-              .add(f1.mul(kinMA.y))
-              .add(f2.mul(kinMA.z))
-              .add(f3.mul(kinMA.w))
-              .add(f4.mul(kinMB.x))
-              .add(f5.mul(kinMB.y))
-              .mul(0.5);
-            if (axisCode === 0) jOut.x.addAssign(massF);
-            else if (axisCode === 1) jOut.y.addAssign(massF);
-            else jOut.z.addAssign(massF);
-          });
-        };
-
-        If(ix.add(uint(1)).lessThan(nU), () => accumulateFace(idx.add(uint(1)), 0, true));
-        If(ix.greaterThan(uint(0)), () => accumulateFace(idx.sub(uint(1)), 0, false));
-        If(iy.add(uint(1)).lessThan(nU), () => accumulateFace(idx.add(nU), 1, true));
-        If(iy.greaterThan(uint(0)), () => accumulateFace(idx.sub(nU), 1, false));
-        If(iz.add(uint(1)).lessThan(nU), () => accumulateFace(idx.add(nSqU), 2, true));
-        If(iz.greaterThan(uint(0)), () => accumulateFace(idx.sub(nSqU), 2, false));
-
-        outC0.assign(max(float(0.0), cL0.add(netF0.mul(dtOverH))));
-        outC1.assign(max(float(0.0), cL1.add(netF1.mul(dtOverH))));
-        outC2.assign(max(float(0.0), cL2.add(netF2.mul(dtOverH))));
-        outC3.assign(max(float(0.0), cL3.add(netF3.mul(dtOverH))));
-        outC4.assign(max(float(0.0), cL4.add(netF4.mul(dtOverH))));
-        outC5.assign(max(float(0.0), cL5.add(netF5.mul(dtOverH))));
-        outE.assign(max(float(5000.0), eL.add(netFE.mul(dtOverH))));
-
-        const cpVol = kinCpB.z
-          .add(outC0.mul(kinCpA.x))
-          .add(outC1.mul(kinCpA.y))
-          .add(outC2.mul(kinCpA.z))
-          .add(outC3.mul(kinCpA.w))
-          .add(outC4.mul(kinCpB.x))
-          .add(outC5.mul(kinCpB.y));
-        outT.assign(tslClamp(outE.div(max(float(200.0), cpVol)), float(40.0), float(4500.0)));
-        });
-
-        const mFluxKg = outC0.mul(kinMA.x)
-          .add(outC1.mul(kinMA.y))
-          .add(outC2.mul(kinMA.z))
-          .add(outC3.mul(kinMA.w))
+        const mFluxExtraKg = outC3.mul(kinMA.w)
           .add(outC4.mul(kinMB.x))
           .add(outC5.mul(kinMB.y))
           .mul(volF);
-        atomicAdd(reduceAtomic.element(uint(3)), uint(max(float(0.0), mFluxKg.mul(this.uAtomicScale)).add(0.5)));
+        If(mFluxExtraKg.greaterThan(1e-9), () => {
+          atomicAdd(reduceAtomic.element(uint(3)), uint(mFluxExtraKg.mul(this.uAtomicScale).add(0.5)));
+        });
 
-        statePongWrite.element(idx).assign(vec4(outC0, outC1, outC2, outE));
         state2PongWrite.element(idx).assign(vec4(outC3, outC4, outC5, 0.0));
-        auxPongWrite.element(idx).assign(vec4(jOut.x, jOut.y, jOut.z, outT));
       });
-    })().compute(N, [64]).setName('MetabolismFluxPass');
+    })().compute(N, [64]).setName('MetabolismFluxExtraPass');
 
-    // Compute Pass 2: Local 6-Species Hypergraph Reaction + Enthalpy + Phase + Atomic Audit (Pong -> Ping)
+    // Compute Pass 2A: Local 6-Species Hypergraph Reaction + Enthalpy + Phase In-Place on Pong
+    // Storage bindings (7 <= 8 WebGPU limit, ZERO read+write buffer aliasing):
+    //   metaReadNode, kineticsReadNode, velPorRead, statePongWrite, state2PongWrite, auxPongWrite, diagWrite
     this.reactPassNode = Fn(() => {
       const idx = instanceIndex;
       const metaL = this.metaReadNode.element(idx);
       const isActL = metaL.x.greaterThanEqual(0.5);
 
       If(isActL, () => {
-        const kinMA = this.kineticsReadNode.element(uint(0));
-        const kinMB = this.kineticsReadNode.element(uint(1));
         const kinCpA = this.kineticsReadNode.element(uint(4));
         const kinCpB = this.kineticsReadNode.element(uint(5));
-        const stP = statePongRead.element(idx);
-        const st2P = state2PongRead.element(idx);
-        const auxP = auxPongRead.element(idx);
+        const stP = statePongWrite.element(idx);
+        const st2P = state2PongWrite.element(idx);
+        const auxP = auxPongWrite.element(idx);
         const vpL = velPorRead.element(idx);
-        const prevDiag = this.diagReadNode.element(idx);
+        const prevDiag = diagWrite.element(idx);
 
         const c0 = max(float(0.0), stP.x).toVar('rxC0');
         const c1 = max(float(0.0), stP.y).toVar('rxC1');
@@ -1177,134 +1322,134 @@ export class WebGpuFvmComputeSolver {
         const nextMineral = prevDiag.z.toVar('nextMin');
 
         If(this.uRunReaction.greaterThan(0.5), () => {
-        Loop({ start: 0, end: 2, type: 'int', condition: '<' }, ({ i: subIdx }) => {
-          const dc0 = float(0.0).toVar('dc0');
-          const dc1 = float(0.0).toVar('dc1');
-          const dc2 = float(0.0).toVar('dc2');
-          const dc3 = float(0.0).toVar('dc3');
-          const dc4 = float(0.0).toVar('dc4');
-          const dc5 = float(0.0).toVar('dc5');
-          const dHRate = float(0.0).toVar('dH');
-          const safeT = max(float(20.0), tempK);
+          Loop({ start: 0, end: 2, type: 'int', condition: '<' }, ({ i: subIdx }) => {
+            const dc0 = float(0.0).toVar('dc0');
+            const dc1 = float(0.0).toVar('dc1');
+            const dc2 = float(0.0).toVar('dc2');
+            const dc3 = float(0.0).toVar('dc3');
+            const dc4 = float(0.0).toVar('dc4');
+            const dc5 = float(0.0).toVar('dc5');
+            const dHRate = float(0.0).toVar('dH');
+            const safeT = max(float(20.0), tempK);
 
-          Loop({ start: 0, end: MAX_GPU_REACTIONS, type: 'int', condition: '<' }, ({ i: rIdx }) => {
-            const stRowA = this.kineticsReadNode.element(uint(12).add(uint(rIdx)));
-            const stRowB = this.kineticsReadNode.element(uint(18).add(uint(rIdx)));
-            const fOrdA = this.kineticsReadNode.element(uint(24).add(uint(rIdx)));
-            const fOrdB = this.kineticsReadNode.element(uint(30).add(uint(rIdx)));
-            const rOrdA = this.kineticsReadNode.element(uint(36).add(uint(rIdx)));
-            const rOrdB = this.kineticsReadNode.element(uint(42).add(uint(rIdx)));
-            const kinF = this.kineticsReadNode.element(uint(48).add(uint(rIdx)));
-            const kinR = this.kineticsReadNode.element(uint(54).add(uint(rIdx)));
-            const tpB = this.kineticsReadNode.element(uint(60).add(uint(rIdx)));
+            Loop({ start: 0, end: MAX_GPU_REACTIONS, type: 'int', condition: '<' }, ({ i: rIdx }) => {
+              const stRowA = this.kineticsReadNode.element(uint(12).add(uint(rIdx)));
+              const stRowB = this.kineticsReadNode.element(uint(18).add(uint(rIdx)));
+              const fOrdA = this.kineticsReadNode.element(uint(24).add(uint(rIdx)));
+              const fOrdB = this.kineticsReadNode.element(uint(30).add(uint(rIdx)));
+              const rOrdA = this.kineticsReadNode.element(uint(36).add(uint(rIdx)));
+              const rOrdB = this.kineticsReadNode.element(uint(42).add(uint(rIdx)));
+              const kinF = this.kineticsReadNode.element(uint(48).add(uint(rIdx)));
+              const kinR = this.kineticsReadNode.element(uint(54).add(uint(rIdx)));
+              const tpB = this.kineticsReadNode.element(uint(60).add(uint(rIdx)));
 
-            const activeSlot = tpB.w.greaterThan(0.5);
-            const inWindow = safeT.greaterThanEqual(kinR.z)
-              .and(safeT.lessThanEqual(kinR.w))
-              .and(press.greaterThanEqual(tpB.x))
-              .and(press.lessThanEqual(tpB.y))
-              .and(activeSlot);
+              const activeSlot = tpB.w.greaterThan(0.5);
+              const inWindow = safeT.greaterThanEqual(kinR.z)
+                .and(safeT.lessThanEqual(kinR.w))
+                .and(press.greaterThanEqual(tpB.x))
+                .and(press.lessThanEqual(tpB.y))
+                .and(activeSlot);
 
-            If(inWindow, () => {
-              const tSpan = max(float(0.001), kinR.w.sub(kinR.z));
-              const tPad = max(float(0.001), min(tSpan.mul(0.03), float(12.0)));
-              const pSpan = max(float(0.0001), tpB.y.sub(tpB.x));
-              const pPad = max(float(0.0001), min(pSpan.mul(0.03), max(float(0.02), tpB.x.mul(0.5))));
-              const gate = min(
-                min(tslClamp(safeT.sub(kinR.z).div(tPad), 0.0, 1.0), tslClamp(kinR.w.sub(safeT).div(tPad), 0.0, 1.0)),
-                min(tslClamp(press.sub(tpB.x).div(pPad), 0.0, 1.0), tslClamp(tpB.y.sub(press).div(pPad), 0.0, 1.0)),
-              );
-
-              const expF = tslClamp(kinF.y.negate().div(Rconst.mul(safeT)), -70.0, 20.0);
-              const kf = kinF.x.mul(exp(expF)).mul(gate);
-
-              const powSafe = (val: Node<'float'>, ord: Node<'float'>) =>
-                select(
-                  ord.lessThanEqual(0.0),
-                  float(1.0),
-                  select(
-                    abs(ord.sub(1.0)).lessThan(0.01),
-                    val,
-                    select(
-                      abs(ord.sub(2.0)).lessThan(0.01),
-                      val.mul(val),
-                      pow(max(val, 1e-6), ord),
-                    ),
-                  ),
+              If(inWindow, () => {
+                const tSpan = max(float(0.001), kinR.w.sub(kinR.z));
+                const tPad = max(float(0.001), min(tSpan.mul(0.03), float(12.0)));
+                const pSpan = max(float(0.0001), tpB.y.sub(tpB.x));
+                const pPad = max(float(0.0001), min(pSpan.mul(0.03), max(float(0.02), tpB.x.mul(0.5))));
+                const gate = min(
+                  min(tslClamp(safeT.sub(kinR.z).div(tPad), 0.0, 1.0), tslClamp(kinR.w.sub(safeT).div(tPad), 0.0, 1.0)),
+                  min(tslClamp(press.sub(tpB.x).div(pPad), 0.0, 1.0), tslClamp(tpB.y.sub(press).div(pPad), 0.0, 1.0)),
                 );
 
-              const fwdRate = kf
-                .mul(powSafe(c0, fOrdA.x))
-                .mul(powSafe(c1, fOrdA.y))
-                .mul(powSafe(c2, fOrdA.z))
-                .mul(powSafe(c3, fOrdA.w))
-                .mul(powSafe(c4, fOrdB.x))
-                .mul(powSafe(c5, fOrdB.y));
+                const expF = tslClamp(kinF.y.negate().div(Rconst.mul(safeT)), -70.0, 20.0);
+                const kf = kinF.x.mul(exp(expF)).mul(gate);
 
-              const isRev = tpB.z.greaterThan(0.5).and(kinR.x.greaterThan(0.0));
-              const expR = tslClamp(kinR.y.negate().div(Rconst.mul(safeT)), -70.0, 20.0);
-              const kr = select(isRev, kinR.x.mul(exp(expR)).mul(gate), float(0.0));
-              const revRate = kr
-                .mul(powSafe(c0, rOrdA.x))
-                .mul(powSafe(c1, rOrdA.y))
-                .mul(powSafe(c2, rOrdA.z))
-                .mul(powSafe(c3, rOrdA.w))
-                .mul(powSafe(c4, rOrdB.x))
-                .mul(powSafe(c5, rOrdB.y));
+                const powSafe = (val: Node<'float'>, ord: Node<'float'>) =>
+                  select(
+                    ord.lessThanEqual(0.0),
+                    float(1.0),
+                    select(
+                      abs(ord.sub(1.0)).lessThan(0.01),
+                      val,
+                      select(
+                        abs(ord.sub(2.0)).lessThan(0.01),
+                        val.mul(val),
+                        pow(max(val, 1e-6), ord),
+                      ),
+                    ),
+                  );
 
-              const netRate = fwdRate.sub(revRate);
-              dHRate.addAssign(netRate.mul(kinF.w));
+                const fwdRate = kf
+                  .mul(powSafe(c0, fOrdA.x))
+                  .mul(powSafe(c1, fOrdA.y))
+                  .mul(powSafe(c2, fOrdA.z))
+                  .mul(powSafe(c3, fOrdA.w))
+                  .mul(powSafe(c4, fOrdB.x))
+                  .mul(powSafe(c5, fOrdB.y));
 
-              If(subIdx.equal(int(0)), () => {
-                If(fwdRate.greaterThan(1e-12).and(revRate.greaterThan(1e-12)), () => {
-                  const ratioSafe = tslClamp(fwdRate.div(max(revRate, 1e-12)), 1e-6, 1e6);
-                  sigmaTotal.addAssign(Rconst.mul(netRate).mul(log(ratioSafe)));
-                }).ElseIf(abs(netRate).greaterThan(1e-12), () => {
-                  sigmaTotal.addAssign(Rconst.mul(abs(netRate)).mul(4.5));
+                const isRev = tpB.z.greaterThan(0.5).and(kinR.x.greaterThan(0.0));
+                const expR = tslClamp(kinR.y.negate().div(Rconst.mul(safeT)), -70.0, 20.0);
+                const kr = select(isRev, kinR.x.mul(exp(expR)).mul(gate), float(0.0));
+                const revRate = kr
+                  .mul(powSafe(c0, rOrdA.x))
+                  .mul(powSafe(c1, rOrdA.y))
+                  .mul(powSafe(c2, rOrdA.z))
+                  .mul(powSafe(c3, rOrdA.w))
+                  .mul(powSafe(c4, rOrdB.x))
+                  .mul(powSafe(c5, rOrdB.y));
+
+                const netRate = fwdRate.sub(revRate);
+                dHRate.addAssign(netRate.mul(kinF.w));
+
+                If(subIdx.equal(int(0)), () => {
+                  If(fwdRate.greaterThan(1e-12).and(revRate.greaterThan(1e-12)), () => {
+                    const ratioSafe = tslClamp(fwdRate.div(max(revRate, 1e-12)), 1e-6, 1e6);
+                    sigmaTotal.addAssign(Rconst.mul(netRate).mul(log(ratioSafe)));
+                  }).ElseIf(abs(netRate).greaterThan(1e-12), () => {
+                    sigmaTotal.addAssign(Rconst.mul(abs(netRate)).mul(4.5));
+                  });
                 });
+
+                dc0.addAssign(stRowA.x.mul(netRate));
+                dc1.addAssign(stRowA.y.mul(netRate));
+                dc2.addAssign(stRowA.z.mul(netRate));
+                dc3.addAssign(stRowA.w.mul(netRate));
+                dc4.addAssign(stRowB.x.mul(netRate));
+                dc5.addAssign(stRowB.y.mul(netRate));
               });
-
-              dc0.addAssign(stRowA.x.mul(netRate));
-              dc1.addAssign(stRowA.y.mul(netRate));
-              dc2.addAssign(stRowA.z.mul(netRate));
-              dc3.addAssign(stRowA.w.mul(netRate));
-              dc4.addAssign(stRowB.x.mul(netRate));
-              dc5.addAssign(stRowB.y.mul(netRate));
             });
+
+            const scale = float(1.0).toVar('rxScale');
+            const clampScale = (cCur: Node<'float'>, dCur: Node<'float'>) => {
+              If(dCur.mul(subDt).add(cCur).lessThan(0.0).and(dCur.lessThan(-1e-12)), () => {
+                scale.assign(min(scale, max(float(0.0), cCur.div(dCur.negate().mul(subDt)))));
+              });
+            };
+            clampScale(c0, dc0);
+            clampScale(c1, dc1);
+            clampScale(c2, dc2);
+            clampScale(c3, dc3);
+            clampScale(c4, dc4);
+            clampScale(c5, dc5);
+
+            const effDt = subDt.mul(scale);
+            c0.assign(max(float(0.0), c0.add(dc0.mul(effDt))));
+            c1.assign(max(float(0.0), c1.add(dc1.mul(effDt))));
+            c2.assign(max(float(0.0), c2.add(dc2.mul(effDt))));
+            c3.assign(max(float(0.0), c3.add(dc3.mul(effDt))));
+            c4.assign(max(float(0.0), c4.add(dc4.mul(effDt))));
+            c5.assign(max(float(0.0), c5.add(dc5.mul(effDt))));
+            eVal.assign(max(float(5000.0), eVal.sub(dHRate.mul(effDt))));
+            const cpStep = kinCpB.z
+              .add(c0.mul(kinCpA.x))
+              .add(c1.mul(kinCpA.y))
+              .add(c2.mul(kinCpA.z))
+              .add(c3.mul(kinCpA.w))
+              .add(c4.mul(kinCpB.x))
+              .add(c5.mul(kinCpB.y));
+            tempK.assign(tslClamp(eVal.div(max(float(200.0), cpStep)), float(40.0), float(4500.0)));
           });
-
-          const scale = float(1.0).toVar('rxScale');
-          const clampScale = (cCur: Node<'float'>, dCur: Node<'float'>) => {
-            If(dCur.mul(subDt).add(cCur).lessThan(0.0).and(dCur.lessThan(-1e-12)), () => {
-              scale.assign(min(scale, max(float(0.0), cCur.div(dCur.negate().mul(subDt)))));
-            });
-          };
-          clampScale(c0, dc0);
-          clampScale(c1, dc1);
-          clampScale(c2, dc2);
-          clampScale(c3, dc3);
-          clampScale(c4, dc4);
-          clampScale(c5, dc5);
-
-          const effDt = subDt.mul(scale);
-          c0.assign(max(float(0.0), c0.add(dc0.mul(effDt))));
-          c1.assign(max(float(0.0), c1.add(dc1.mul(effDt))));
-          c2.assign(max(float(0.0), c2.add(dc2.mul(effDt))));
-          c3.assign(max(float(0.0), c3.add(dc3.mul(effDt))));
-          c4.assign(max(float(0.0), c4.add(dc4.mul(effDt))));
-          c5.assign(max(float(0.0), c5.add(dc5.mul(effDt))));
-          eVal.assign(max(float(5000.0), eVal.sub(dHRate.mul(effDt))));
-          const cpStep = kinCpB.z
-            .add(c0.mul(kinCpA.x))
-            .add(c1.mul(kinCpA.y))
-            .add(c2.mul(kinCpA.z))
-            .add(c3.mul(kinCpA.w))
-            .add(c4.mul(kinCpB.x))
-            .add(c5.mul(kinCpB.y));
-          tempK.assign(tslClamp(eVal.div(max(float(200.0), cpStep)), float(40.0), float(4500.0)));
-        });
-        const bioDriverRx = max(c1, c3);
-        nextMineral.assign(max(float(0.0), prevDiag.z.add(max(float(0.0), bioDriverRx.sub(0.72)).mul(this.uDt))));
+          const bioDriverRx = max(c1, c3);
+          nextMineral.assign(max(float(0.0), prevDiag.z.add(max(float(0.0), bioDriverRx.sub(0.72)).mul(this.uDt))));
         });
 
         const ph = select(
@@ -1322,12 +1467,35 @@ export class WebGpuFvmComputeSolver {
         );
 
         const bioDriver = max(c1, c3);
-        statePingWrite.element(idx).assign(vec4(c0, c1, c2, eVal));
-        state2PingWrite.element(idx).assign(vec4(c3, c4, c5, 0.0));
-        auxPingWrite.element(idx).assign(vec4(auxP.x, auxP.y, auxP.z, tempK));
+        statePongWrite.element(idx).assign(vec4(c0, c1, c2, eVal));
+        state2PongWrite.element(idx).assign(vec4(c3, c4, c5, bioDriver));
+        auxPongWrite.element(idx).assign(vec4(auxP.x, auxP.y, auxP.z, tempK));
         diagWrite.element(idx).assign(vec4(ph, sigmaTotal, nextMineral, tempK.sub(300.0)));
+      });
+    })().compute(N, [64]).setName('MetabolismReactionCorePass');
 
-        // Compact 80-byte atomic scalar telemetry reduction covering all 6 species
+    // Compute Pass 2B: Sync State Pong -> Ping + Species & Mass Atomic Reductions
+    // Storage bindings (7 <= 8 WebGPU limit):
+    //   metaReadNode, kineticsReadNode, statePongRead, state2PongRead, statePingWrite, state2PingWrite, reduceAtomic
+    this.syncPingStatePassNode = Fn(() => {
+      const idx = instanceIndex;
+      const metaL = this.metaReadNode.element(idx);
+      const stP = statePongRead.element(idx);
+      const st2P = state2PongRead.element(idx);
+
+      statePingWrite.element(idx).assign(stP);
+      state2PingWrite.element(idx).assign(vec4(st2P.x, st2P.y, st2P.z, 0.0));
+
+      If(metaL.x.greaterThanEqual(0.5), () => {
+        const kinMA = this.kineticsReadNode.element(uint(0));
+        const kinMB = this.kineticsReadNode.element(uint(1));
+        const c0 = max(float(0.0), stP.x);
+        const c1 = max(float(0.0), stP.y);
+        const c2 = max(float(0.0), stP.z);
+        const c3 = max(float(0.0), st2P.x);
+        const c4 = max(float(0.0), st2P.y);
+        const c5 = max(float(0.0), st2P.z);
+
         const mReactKg = c0.mul(kinMA.x)
           .add(c1.mul(kinMA.y))
           .add(c2.mul(kinMA.z))
@@ -1339,12 +1507,31 @@ export class WebGpuFvmComputeSolver {
         atomicAdd(reduceAtomic.element(uint(6)), uint(max(float(0.0), c0.mul(100.0)).add(0.5)));
         atomicAdd(reduceAtomic.element(uint(7)), uint(max(float(0.0), c1.mul(100.0)).add(0.5)));
         atomicAdd(reduceAtomic.element(uint(8)), uint(max(float(0.0), c2.mul(100.0)).add(0.5)));
-        atomicAdd(reduceAtomic.element(uint(9)), uint(max(float(0.0), sigmaTotal.mul(volF).mul(100.0)).add(0.5)));
         atomicAdd(reduceAtomic.element(uint(10)), uint(1));
-        atomicAdd(reduceAtomic.element(uint(11)), uint(max(float(0.0), tempK).add(0.5)));
         atomicAdd(reduceAtomic.element(uint(12)), uint(max(float(0.0), c3.mul(100.0)).add(0.5)));
         atomicAdd(reduceAtomic.element(uint(13)), uint(max(float(0.0), c4.mul(100.0)).add(0.5)));
         atomicAdd(reduceAtomic.element(uint(14)), uint(max(float(0.0), c5.mul(100.0)).add(0.5)));
+      });
+    })().compute(N, [64]).setName('MetabolismSyncPingStatePass');
+
+    // Compute Pass 2C: Sync Aux Pong -> Ping + Thermal/Entropy Atomics + 8x8x8 Macro Feedback Bins
+    // Storage bindings (7 <= 8 WebGPU limit):
+    //   metaReadNode, auxPongRead, state2PongRead, diagReadNode, auxPingWrite, reduceAtomic, macroFeedbackWrite
+    this.syncPingAuxMacroPassNode = Fn(() => {
+      const idx = instanceIndex;
+      const metaL = this.metaReadNode.element(idx);
+      const auxP = auxPongRead.element(idx);
+      auxPingWrite.element(idx).assign(auxP);
+
+      If(metaL.x.greaterThanEqual(0.5), () => {
+        const d = this.diagReadNode.element(idx);
+        const bioDriver = state2PongRead.element(idx).w;
+        const tempK = auxP.w;
+        const sigmaTotal = d.y;
+        const nextMineral = d.z;
+
+        atomicAdd(reduceAtomic.element(uint(9)), uint(max(float(0.0), sigmaTotal.mul(volF).mul(100.0)).add(0.5)));
+        atomicAdd(reduceAtomic.element(uint(11)), uint(max(float(0.0), tempK).add(0.5)));
 
         const iz = idx.div(nSqU);
         const rem = idx.sub(iz.mul(nSqU));
@@ -1364,7 +1551,7 @@ export class WebGpuFvmComputeSolver {
           macroFeedbackWrite.element(bIdx).assign(vec4(tempK, bioDriver, nextMineral, sigmaTotal));
         });
       });
-    })().compute(N, [64]).setName('MetabolismReactionPass');
+    })().compute(N, [64]).setName('MetabolismSyncPingAuxMacroPass');
   }
 
   public updateHypergraphKinetics(hypergraph: CompiledReactionHypergraph): void {
@@ -1415,14 +1602,23 @@ export class WebGpuFvmComputeSolver {
     }
     this.uSeedModeCode.value = modeCode;
     this.uBoundaryOpen.value = isOpen ? 1.0 : 0.0;
+    if (!this.gpuHealthy) return;
 
-    renderer.compute(this.seedPlanetNode);
+    try {
+      renderer.compute(this.seedPlanetNode);
+    } catch {
+      this.gpuHealthy = false;
+    }
   }
 
   public dispatchStep(renderer: THREE.WebGPURenderer, params: GpuStepParams): void {
     const runFlux = params.runFlux ?? true;
     const runReaction = params.runReaction ?? true;
     if (!runFlux && !runReaction) {
+      this.lastPassTimingsMs = { fluxMs: 0, reactionMs: 0 };
+      return;
+    }
+    if (!this.gpuHealthy) {
       this.lastPassTimingsMs = { fluxMs: 0, reactionMs: 0 };
       return;
     }
@@ -1435,16 +1631,28 @@ export class WebGpuFvmComputeSolver {
     this.uRunReaction.value = runReaction ? 1.0 : 0.0;
 
     const t0 = performance.now();
-    renderer.compute([this.resetReduceNode, this.fluxPassNode, this.reactPassNode]);
-    const elapsed = performance.now() - t0;
-    this.lastPassTimingsMs = {
-      fluxMs: runFlux ? (runReaction ? elapsed * 0.38 : elapsed) : 0,
-      reactionMs: runReaction ? (runFlux ? elapsed * 0.62 : elapsed) : 0,
-    };
+    try {
+      renderer.compute([
+        this.resetReduceNode,
+        this.fluxCorePassNode,
+        this.fluxExtraPassNode,
+        this.reactPassNode,
+        this.syncPingStatePassNode,
+        this.syncPingAuxMacroPassNode,
+      ]);
+      const elapsed = performance.now() - t0;
+      this.lastPassTimingsMs = {
+        fluxMs: runFlux ? (runReaction ? elapsed * 0.38 : elapsed) : 0,
+        reactionMs: runReaction ? (runFlux ? elapsed * 0.62 : elapsed) : 0,
+      };
+    } catch {
+      this.gpuHealthy = false;
+      this.lastPassTimingsMs = { fluxMs: 0, reactionMs: 0 };
+    }
   }
 
   public scheduleAsyncReadback(renderer: THREE.WebGPURenderer): void {
-    if (this.readbackInFlight) return;
+    if (!this.gpuHealthy || this.readbackInFlight) return;
     this.readbackInFlight = true;
 
     const fpScale = Number(this.uAtomicScale.value) || 1500.0;

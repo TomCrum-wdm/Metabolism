@@ -116,6 +116,10 @@ export const TitleHelpView: React.FC = () => {
                 启用后按住界面按钮即可无缝拖出径向圆环，手指或鼠标直接滑向目标扇区松手即生效，无需二次点击。
               </li>
               <li>
+                <span className="text-white font-medium">防滑干扰与分级阈值：</span>
+                疑似滑动/滚动操作会直接屏蔽右键菜单；除相机等特殊多功能按钮保持秒开外，普通按钮与空白区均拉长触发阈值（可在设置或浏览器适配中自由调节）。
+              </li>
+              <li>
                 <span className="text-white font-medium">单次浏览器菜单：</span>
                 径向菜单与自定义右键中均内置「单次显示原生浏览器菜单」入口，随时按需调用系统原生选项。
               </li>

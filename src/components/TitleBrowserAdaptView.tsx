@@ -35,8 +35,18 @@ interface TitleBrowserAdaptViewProps {
   onOpenShare?: () => void;
 }
 
+type BooleanBrowserAdaptKey =
+  | 'disableBrowserZoom'
+  | 'disableTextSelection'
+  | 'customContextMenu'
+  | 'blockContextMenuOnSwipe'
+  | 'fluidRadialDrag'
+  | 'disableBrowserGestures'
+  | 'forceFullscreenFallback'
+  | 'visualViewportLock';
+
 const ADAPT_ITEMS: ReadonlyArray<{
-  key: keyof BrowserAdaptConfig;
+  key: BooleanBrowserAdaptKey;
   title: string;
   desc: string;
 }> = [
@@ -54,6 +64,11 @@ const ADAPT_ITEMS: ReadonlyArray<{
     key: 'customContextMenu',
     title: '精密右键 / 径向菜单',
     desc: '接管浏览器默认右键弹窗，按点击位置智能呼出全局或专属径向圆盘',
+  },
+  {
+    key: 'blockContextMenuOnSwipe',
+    title: '疑似滑动屏蔽右键菜单',
+    desc: '页面滚动、拖动画布或滑动超出防误触距离时直接屏蔽右键与长按菜单',
   },
   {
     key: 'fluidRadialDrag',
@@ -324,6 +339,146 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
               </label>
             );
           })}
+        </div>
+        <div className="rounded-xs border border-slate-800 bg-[#070b14] p-3 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+            <div>
+              <span className="text-xs font-semibold text-cyan-200 block">
+                右键与长按分级触发阈值
+              </span>
+              <span className="text-[11px] text-slate-400 block mt-0.5">
+                相机 / 运动 / 物理场 / 工具等多功能按钮保持秒开；普通按钮与空白界面拉长阈值防止误触
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {(
+                [
+                  {
+                    label: '灵敏',
+                    patch: {
+                      specialButtonTriggerMs: 240,
+                      generalContextTriggerMs: 650,
+                      generalRightClickHoldMs: 180,
+                      swipeGuardDistancePx: 12,
+                    },
+                  },
+                  {
+                    label: '推荐默认',
+                    patch: {
+                      specialButtonTriggerMs: DEFAULT_BROWSER_ADAPT_CONFIG.specialButtonTriggerMs,
+                      generalContextTriggerMs: DEFAULT_BROWSER_ADAPT_CONFIG.generalContextTriggerMs,
+                      generalRightClickHoldMs: DEFAULT_BROWSER_ADAPT_CONFIG.generalRightClickHoldMs,
+                      swipeGuardDistancePx: DEFAULT_BROWSER_ADAPT_CONFIG.swipeGuardDistancePx,
+                    },
+                  },
+                  {
+                    label: '强防误触',
+                    patch: {
+                      specialButtonTriggerMs: 420,
+                      generalContextTriggerMs: 1400,
+                      generalRightClickHoldMs: 560,
+                      swipeGuardDistancePx: 7,
+                    },
+                  },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => onPatchBrowserAdapt(preset.patch)}
+                  className="h-6 px-2 rounded-xs border border-slate-700 bg-[#0b111e] hover:border-cyan-400 text-[10.5px] text-slate-200 cursor-pointer whitespace-nowrap"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <label className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-300">滑动拦截判定距离</span>
+                <span className="font-mono-tabular text-amber-300">
+                  {adaptCfg.swipeGuardDistancePx} px
+                </span>
+              </div>
+              <input
+                type="range"
+                data-testid="title-browser-swipeGuardDistancePx"
+                min={4}
+                max={28}
+                step={1}
+                value={adaptCfg.swipeGuardDistancePx}
+                onChange={(e) =>
+                  onPatchBrowserAdapt({ swipeGuardDistancePx: Number(e.target.value) })
+                }
+                className="studio-slider"
+              />
+            </label>
+
+            <label className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-300">特殊多功能按钮长按阈值</span>
+                <span className="font-mono-tabular text-cyan-300">
+                  {adaptCfg.specialButtonTriggerMs} ms
+                </span>
+              </div>
+              <input
+                type="range"
+                data-testid="title-browser-specialButtonTriggerMs"
+                min={160}
+                max={700}
+                step={20}
+                value={adaptCfg.specialButtonTriggerMs}
+                onChange={(e) =>
+                  onPatchBrowserAdapt({ specialButtonTriggerMs: Number(e.target.value) })
+                }
+                className="studio-slider"
+              />
+            </label>
+
+            <label className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-300">普通按钮 / 空白区长按阈值</span>
+                <span className="font-mono-tabular text-emerald-300">
+                  {adaptCfg.generalContextTriggerMs} ms
+                </span>
+              </div>
+              <input
+                type="range"
+                data-testid="title-browser-generalContextTriggerMs"
+                min={450}
+                max={2200}
+                step={50}
+                value={adaptCfg.generalContextTriggerMs}
+                onChange={(e) =>
+                  onPatchBrowserAdapt({ generalContextTriggerMs: Number(e.target.value) })
+                }
+                className="studio-slider"
+              />
+            </label>
+
+            <label className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-300">普通按钮 / 空白区右键按住阈值</span>
+                <span className="font-mono-tabular text-sky-300">
+                  {adaptCfg.generalRightClickHoldMs} ms
+                </span>
+              </div>
+              <input
+                type="range"
+                data-testid="title-browser-generalRightClickHoldMs"
+                min={0}
+                max={1000}
+                step={20}
+                value={adaptCfg.generalRightClickHoldMs}
+                onChange={(e) =>
+                  onPatchBrowserAdapt({ generalRightClickHoldMs: Number(e.target.value) })
+                }
+                className="studio-slider"
+              />
+            </label>
+          </div>
         </div>
       </div>
     </div>

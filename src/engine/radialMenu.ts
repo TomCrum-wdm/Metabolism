@@ -1,3 +1,11 @@
+import {
+  BlockyRenderAlgorithm,
+  FluidRenderStyle,
+  FLUID_RENDER_STYLE_OPTIONS,
+  getBlockyRenderMeta,
+  getSmoothMeshMeta,
+  SmoothMeshAlgorithm,
+} from './renderStyle';
 import { PlayerLocomotionMode } from './locomotion';
 import { TerrainOverlayMode } from './voxelPlanet';
 import { CameraMode } from './webgpuScene';
@@ -7,6 +15,7 @@ export type RadialMenuGroup =
   | 'locomotion'
   | 'overlay'
   | 'tools'
+  | 'render_style'
   | 'ui_hub';
 
 export interface RadialSectorItem {
@@ -173,6 +182,14 @@ function inferRadialGroupFromTestId(testId: string): RadialMenuGroup | null {
   ) {
     return 'tools';
   }
+  if (
+    id.startsWith('render-style') ||
+    id.startsWith('left-action-render-style') ||
+    id.startsWith('hud-render-style') ||
+    id.startsWith('sys-render-')
+  ) {
+    return 'render_style';
+  }
   return null;
 }
 
@@ -198,6 +215,7 @@ export function resolveRadialGroupFromTarget(target: EventTarget | null): Radial
         raw === 'locomotion' ||
         raw === 'overlay' ||
         raw === 'tools' ||
+        raw === 'render_style' ||
         raw === 'ui_hub'
       ) {
         return raw;
@@ -214,6 +232,7 @@ export function resolveRadialGroupFromTarget(target: EventTarget | null): Radial
         explicit === 'locomotion' ||
         explicit === 'overlay' ||
         explicit === 'tools' ||
+        explicit === 'render_style' ||
         explicit === 'ui_hub'
       ) {
         return explicit;
@@ -229,6 +248,22 @@ export function resolveRadialGroupFromTarget(target: EventTarget | null): Radial
   }
 
   return null;
+}
+
+/**
+ * Returns true only for specialized multi-function module buttons
+ * (camera, locomotion, overlay, tools, render_style) where context/radial menus should
+ * trigger rapidly; ordinary buttons and blank UI use lengthened thresholds.
+ */
+export function isSpecialContextTriggerTarget(target: EventTarget | null): boolean {
+  const group = resolveRadialGroupFromTarget(target);
+  return (
+    group === 'camera' ||
+    group === 'locomotion' ||
+    group === 'overlay' ||
+    group === 'tools' ||
+    group === 'render_style'
+  );
 }
 
 /**
@@ -442,6 +477,13 @@ export function buildUiHubRadialSectors(opts: {
       accentHex: '#a78bfa',
     },
     {
+      id: 'sub:render_style',
+      label: '渲染风格圆环',
+      shortLabel: '渲染风格',
+      desc: '地形算法 / 流体表面模态',
+      accentHex: '#0ea5e9',
+    },
+    {
       id: 'action:share',
       label: '智能分享中心',
       shortLabel: '智能分享',
@@ -469,6 +511,42 @@ export function buildUiHubRadialSectors(opts: {
       shortLabel: '原生菜单',
       desc: '直接展开原生菜单并放行右键',
       accentHex: '#fbbf24',
+    },
+  ];
+}
+
+export function buildRenderStyleRadialSectors(opts: {
+  terrainRenderMode: 'smooth' | 'blocky';
+  smoothMeshAlgorithm: SmoothMeshAlgorithm;
+  blockyRenderAlgorithm: BlockyRenderAlgorithm;
+  fluidRenderStyle: FluidRenderStyle;
+}): RadialSectorItem[] {
+  const smoothMeta = getSmoothMeshMeta(opts.smoothMeshAlgorithm);
+  const blockyMeta = getBlockyRenderMeta(opts.blockyRenderAlgorithm);
+  return [
+    {
+      id: 'terrain_algo:smooth_cycle',
+      label: `平滑等值面：${smoothMeta.label}`,
+      shortLabel: `平滑·${smoothMeta.shortLabel}`,
+      desc: '点击切换平滑地形并在 MC / Surface Nets / MT 间轮换',
+      accentHex: smoothMeta.accentHex,
+      active: opts.terrainRenderMode === 'smooth',
+    },
+    ...FLUID_RENDER_STYLE_OPTIONS.map((f) => ({
+      id: `fluid:${f.id}`,
+      label: f.label,
+      shortLabel: f.shortLabel,
+      desc: f.desc,
+      accentHex: f.accentHex,
+      active: opts.fluidRenderStyle === f.id,
+    })),
+    {
+      id: 'terrain_algo:blocky_cycle',
+      label: `方块体素：${blockyMeta.label}`,
+      shortLabel: `方块·${blockyMeta.shortLabel}`,
+      desc: '点击切换方块体素并在 三角面 / GPU实例化 / DDA 间轮换',
+      accentHex: blockyMeta.accentHex,
+      active: opts.terrainRenderMode === 'blocky',
     },
   ];
 }

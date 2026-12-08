@@ -9,6 +9,16 @@ export interface BrowserAdaptConfig {
   forceFullscreenFallback: boolean;
   visualViewportLock: boolean;
   fluidRadialDrag: boolean;
+  /** Directly block context/radial triggers when pointer swiping, dragging, or scrolling is detected */
+  blockContextMenuOnSwipe: boolean;
+  /** Movement threshold in px that classifies a pointer gesture as a swipe/drag and cancels context triggers */
+  swipeGuardDistancePx: number;
+  /** Long-press delay (ms) for specialized multi-function module buttons (camera/locomotion/overlay/tools) */
+  specialButtonTriggerMs: number;
+  /** Lengthened long-press delay (ms) for non-special buttons and blank UI surfaces */
+  generalContextTriggerMs: number;
+  /** Desktop right-click hold threshold (ms) for non-special buttons and blank surfaces (special buttons stay 0ms) */
+  generalRightClickHoldMs: number;
 }
 
 export const DEFAULT_BROWSER_ADAPT_CONFIG: BrowserAdaptConfig = {
@@ -19,6 +29,11 @@ export const DEFAULT_BROWSER_ADAPT_CONFIG: BrowserAdaptConfig = {
   forceFullscreenFallback: true,
   visualViewportLock: true,
   fluidRadialDrag: true,
+  blockContextMenuOnSwipe: true,
+  swipeGuardDistancePx: 10,
+  specialButtonTriggerMs: 320,
+  generalContextTriggerMs: 900,
+  generalRightClickHoldMs: 360,
 };
 
 export type FullscreenRuntimeMode = 'off' | 'native' | 'software';
@@ -57,9 +72,26 @@ export interface BrowserCapabilityProbeEnv {
   viewportHeight?: number;
 }
 
+function clampFiniteInt(raw: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Math.round(Math.min(max, Math.max(min, raw)));
+}
+
 export function resolveBrowserAdaptConfig(
   partial?: Partial<BrowserAdaptConfig> | null,
 ): BrowserAdaptConfig {
+  const specialMs = clampFiniteInt(
+    partial?.specialButtonTriggerMs,
+    DEFAULT_BROWSER_ADAPT_CONFIG.specialButtonTriggerMs,
+    150,
+    800,
+  );
+  const generalMs = clampFiniteInt(
+    partial?.generalContextTriggerMs,
+    DEFAULT_BROWSER_ADAPT_CONFIG.generalContextTriggerMs,
+    400,
+    2500,
+  );
   return {
     disableBrowserZoom:
       partial?.disableBrowserZoom ?? DEFAULT_BROWSER_ADAPT_CONFIG.disableBrowserZoom,
@@ -77,7 +109,89 @@ export function resolveBrowserAdaptConfig(
       partial?.visualViewportLock ?? DEFAULT_BROWSER_ADAPT_CONFIG.visualViewportLock,
     fluidRadialDrag:
       partial?.fluidRadialDrag ?? DEFAULT_BROWSER_ADAPT_CONFIG.fluidRadialDrag,
+    blockContextMenuOnSwipe:
+      partial?.blockContextMenuOnSwipe ??
+      DEFAULT_BROWSER_ADAPT_CONFIG.blockContextMenuOnSwipe,
+    swipeGuardDistancePx: clampFiniteInt(
+      partial?.swipeGuardDistancePx,
+      DEFAULT_BROWSER_ADAPT_CONFIG.swipeGuardDistancePx,
+      4,
+      32,
+    ),
+    specialButtonTriggerMs: specialMs,
+    generalContextTriggerMs: Math.max(specialMs + 80, generalMs),
+    generalRightClickHoldMs: clampFiniteInt(
+      partial?.generalRightClickHoldMs,
+      DEFAULT_BROWSER_ADAPT_CONFIG.generalRightClickHoldMs,
+      0,
+      1200,
+    ),
   };
+}
+
+export function resolveContextMenuTriggerTiming(opts: {
+  isSpecialTarget: boolean;
+  adaptConfig: Pick<
+    BrowserAdaptConfig,
+    'specialButtonTriggerMs' | 'generalContextTriggerMs' | 'generalRightClickHoldMs'
+  >;
+}): { longPressMs: number; rightClickHoldMs: number } {
+  if (opts.isSpecialTarget) {
+    return {
+      longPressMs: opts.adaptConfig.specialButtonTriggerMs,
+      rightClickHoldMs: 0,
+    };
+  }
+  return {
+    longPressMs: opts.adaptConfig.generalContextTriggerMs,
+    rightClickHoldMs: opts.adaptConfig.generalRightClickHoldMs,
+  };
+}
+
+export function shouldSuppressContextMenuForSwipe(opts: {
+  blockOnSwipe: boolean;
+  movedDistancePx: number;
+  swipeGuardDistancePx: number;
+  onCanvas: boolean;
+  nowMs: number;
+  lastSwipeOrScrollAtMs: number;
+  swipeCooldownMs?: number;
+}): boolean {
+  // Always protect 3D canvas orbit right-drag regardless of swipe guard setting
+  if (opts.onCanvas && opts.movedDistancePx >= Math.min(5, opts.swipeGuardDistancePx)) {
+    return true;
+  }
+  if (!opts.blockOnSwipe) {
+    return false;
+  }
+  if (opts.movedDistancePx >= opts.swipeGuardDistancePx) {
+    return true;
+  }
+  const cooldown = opts.swipeCooldownMs ?? 450;
+  if (opts.lastSwipeOrScrollAtMs > 0 && opts.nowMs - opts.lastSwipeOrScrollAtMs < cooldown) {
+    return true;
+  }
+  return false;
+}
+
+export function shouldAllowRightClickContextTrigger(opts: {
+  isSpecialTarget: boolean;
+  requiredHoldMs: number;
+  heldDurationMs: number;
+  buttonStillDown: boolean;
+  holdConfirmed: boolean;
+  fromKeyboardShortcut?: boolean;
+}): 'open_now' | 'defer_until_hold' | 'suppress' {
+  if (opts.fromKeyboardShortcut) {
+    return 'open_now';
+  }
+  if (opts.isSpecialTarget || opts.requiredHoldMs <= 0) {
+    return 'open_now';
+  }
+  if (opts.buttonStillDown) {
+    return opts.holdConfirmed ? 'open_now' : 'defer_until_hold';
+  }
+  return opts.heldDurationMs >= opts.requiredHoldMs ? 'open_now' : 'suppress';
 }
 
 export function detectBrowserCapabilities(

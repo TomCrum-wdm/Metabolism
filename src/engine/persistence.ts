@@ -3,6 +3,11 @@ import { CoordSystemId } from './coordinates';
 import { FluidSnapshot } from './fluidSim';
 import { PlayerLocomotionMode, UiLayoutMode } from './locomotion';
 import { SimulationSubsystemsConfig } from './perfMonitor';
+import {
+  BlockyRenderAlgorithm,
+  FluidRenderStyle,
+  SmoothMeshAlgorithm,
+} from './renderStyle';
 import { encodeSeedCode, PlanetSeedConfig, VoxelPlanetSnapshot } from './voxelPlanet';
 
 const DB_NAME = 'TerraSphereDB';
@@ -110,6 +115,11 @@ export interface StoredUserPrefs {
   showGyroscopeHud?: boolean;
   simSubsystems?: Partial<SimulationSubsystemsConfig>;
   browserAdapt?: Partial<BrowserAdaptConfig>;
+  terrainRenderMode?: 'smooth' | 'blocky';
+  smoothMeshAlgorithm?: SmoothMeshAlgorithm;
+  blockyRenderAlgorithm?: BlockyRenderAlgorithm;
+  fluidRenderStyle?: FluidRenderStyle;
+  fluidSmoothScale?: number;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -285,6 +295,11 @@ export function loadStoredPrefs(): StoredUserPrefs {
       showGyroscopeHud: parsed.showGyroscopeHud,
       simSubsystems: parsed.simSubsystems,
       browserAdapt: parsed.browserAdapt,
+      terrainRenderMode: parsed.terrainRenderMode,
+      smoothMeshAlgorithm: parsed.smoothMeshAlgorithm,
+      blockyRenderAlgorithm: parsed.blockyRenderAlgorithm,
+      fluidRenderStyle: parsed.fluidRenderStyle,
+      fluidSmoothScale: parsed.fluidSmoothScale,
     };
   } catch {
     return { autoSaveEnabled: true };

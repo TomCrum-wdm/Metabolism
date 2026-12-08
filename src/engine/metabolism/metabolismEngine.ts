@@ -387,6 +387,10 @@ export class MetabolismSimRunner {
       this.mode,
       this.gpuRendererRef,
     );
+    if (!this.gpuSolver.gpuHealthy) {
+      this.configureComputeBackend(false, 24, 'cpu', null);
+      return;
+    }
     // Run 1 immediate step + readback so UI telemetry populates smoothly
     this.gpuSolver.dispatchStep(this.gpuRendererRef, {
       dtSec: 0.02,
@@ -396,6 +400,10 @@ export class MetabolismSimRunner {
       feedConcentrationMolM3: this.grid.feedConcentrationMolM3,
       ambientTempK: this.grid.ambientTempK,
     });
+    if (!this.gpuSolver.gpuHealthy) {
+      this.configureComputeBackend(false, 24, 'cpu', null);
+      return;
+    }
     this.gpuSolver.scheduleAsyncReadback(this.gpuRendererRef);
     this.gpuShaderRevision++;
   }
@@ -1011,6 +1019,10 @@ export class MetabolismSimRunner {
     }
 
     if (this.computeBackend === 'webgpu' && this.gpuSolver && this.gpuRendererRef) {
+      if (!this.gpuSolver.gpuHealthy) {
+        this.configureComputeBackend(false, 24, 'cpu', null);
+        return this.stepCpuOnce(dtSec, opts);
+      }
       this.gpuSolver.dispatchStep(this.gpuRendererRef, {
         dtSec,
         boundaryMode: this.grid.boundaryMode,
@@ -1021,6 +1033,10 @@ export class MetabolismSimRunner {
         runFlux,
         runReaction,
       });
+      if (!this.gpuSolver.gpuHealthy) {
+        this.configureComputeBackend(false, 24, 'cpu', null);
+        return this.stepCpuOnce(dtSec, opts);
+      }
       this.lastStepBreakdownMs = { ...this.gpuSolver.lastPassTimingsMs };
       this.gpuStepCounter++;
       this.gpuSimTimeSec += dtSec;

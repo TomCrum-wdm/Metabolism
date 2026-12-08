@@ -102,6 +102,10 @@ import {
 import { SoundEngine } from './audio';
 import { PlanetSavePayload } from './persistence';
 import {
+  shouldBlockViewportMove,
+  shouldBlockViewportStartOrWheel,
+} from './browserAdapt';
+import {
   AtmosphereConfig,
   computeGreenhouseBoostC,
   DEFAULT_ATMOS_CONFIG,
@@ -120,10 +124,13 @@ import {
 } from './toolRegistry';
 import { dirToLonLat, lonLatToDir } from './cartography';
 import {
+  clampDetailJoystickSensitivity,
   clampPlayerScale,
   computeCameraGyroscopeAttitude,
   computeCharacterScaleMetrics,
   computeDetailCameraOptics,
+  computeDetailPanSpeed,
+  computeDetailZoomViewDist,
   computeFirstPersonEyePose,
   computeSafeClipPlanes,
   computeSmartCameraSpringDistance,
@@ -441,6 +448,7 @@ export interface SandboxConfig {
   magmaInjectionTempK?: number;
   fluidPressureScale?: number;
   mouseSensitivity?: number;
+  detailJoystickSensitivity?: number;
   cameraDamping?: number;
   fpsSpeedMult?: number;
   horizonStreamBudget?: number;
@@ -1093,6 +1101,7 @@ export class PlanetarySandboxEngine {
     magmaInjectionTempK: 1450,
     fluidPressureScale: 1.0,
     mouseSensitivity: 1.0,
+    detailJoystickSensitivity: 1.0,
     cameraDamping: 1.0,
     fpsSpeedMult: 1.0,
     horizonStreamBudget: 1.0,
@@ -6759,7 +6768,7 @@ export class PlanetarySandboxEngine {
       if (this.config.cameraMode === 'fps') {
         this.syncFpsPoseFromActiveCamera();
       } else if (this.config.cameraMode === 'detail') {
-        this.initDetailCamera(this.pointerActive);
+        this.initDetailCamera(false);
       } else if (this.config.cameraMode === 'landing') {
         this.initLandingCamera();
       } else if (this.config.cameraMode === 'perspective') {
@@ -7443,6 +7452,46 @@ export class PlanetarySandboxEngine {
       this.emitTelemetrySnapshot();
     }
   };
+
+  private isDomViewportBlocked(): boolean {
+    if (typeof document === 'undefined') return false;
+    const ds = document.documentElement.dataset;
+    return (
+      ds.tsViewportBlocked === 'true' ||
+      ds.tsMenuOpen === 'true' ||
+      ds.tsRadialActive === 'true'
+    );
+  }
+
+  private isCanvasInputTarget(target: EventTarget | null): boolean {
+    const dom = this.renderer?.domElement;
+    if (!dom || !target || typeof target !== 'object') return false;
+    return typeof Node !== 'undefined' && target instanceof Node
+      ? target === dom || dom.contains(target)
+      : target === dom;
+  }
+
+  public cancelActiveViewportInteractions(): void {
+    this.keys.clear();
+    this.jumpQueued = false;
+    this.landingJumpQueued = false;
+    const wasSculpting = this.isSculpting;
+    this.isSculpting = false;
+    this.isDraggingOrbit = false;
+    this.isPanningCamera = false;
+    this.pendingLmbLook = null;
+    this.pointerActive = false;
+    this.activeTouches.clear();
+    this.prevPinchDist = 0;
+    if (this.brushPreview) {
+      this.brushPreview.visible = false;
+    }
+    if (wasSculpting) {
+      this.planet.commitHistoryStroke();
+    }
+    this.releaseTractorBeam();
+    this.syncToolActiveDomFlag();
+  }
 
   public isToolInteractionActive(): boolean {
     const activeTouchSculpt = this.activeTouches.size > 0 && this.touchActionMode === 'sculpt';
@@ -10719,6 +10768,16 @@ export class PlanetarySandboxEngine {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (this.phase !== 'playing') return;
+    if (this.isDomViewportBlocked()) {
+      this.keys.clear();
+      return;
+    }
+    if (
+      e.target instanceof Element &&
+      e.target.closest('[data-ui-viewport-shield="true"]')
+    ) {
+      return;
+    }
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
@@ -10793,22 +10852,12 @@ export class PlanetarySandboxEngine {
       );
       this.orbitDistance = floorR + nextClearance;
     } else if (this.config.cameraMode === 'detail') {
-      // Cursor-ray re-centering on zoom-in so user magnifies whichever voxel region the ray hits
-      if (delta < 0 && this.pointerActive) {
-        const hit = this.raycastFromPointer();
-        if (hit.hit) {
-          const blend = clamp(0.42 + Math.abs(delta) * 0.25, 0.35, 0.85);
-          this._v1.set(hit.x, hit.y, hit.z);
-          this.detailTarget.lerp(this._v1, blend);
-          this._v2.set(hit.nx, hit.ny, hit.nz).normalize();
-          this.detailNormal.lerp(this._v2, blend).normalize();
-        }
-      }
-      const minDetail = Math.max(this.planet.nativeVoxelSize * 0.45, 1e-8);
-      this.detailViewDist = clamp(
-        this.detailViewDist * Math.exp(delta * 0.13),
-        minDetail,
-        this.planet.baseRadius * 6.0,
+      // Keep detailTarget & detailNormal strictly locked at the inspected spot while zooming
+      this.detailViewDist = computeDetailZoomViewDist(
+        this.detailViewDist,
+        delta,
+        this.planet.baseRadius,
+        this.planet.nativeVoxelSize,
       );
     } else if (this.config.cameraMode === 'landing') {
       if (this.landingStage === 'selecting') {
@@ -11245,6 +11294,13 @@ export class PlanetarySandboxEngine {
 
   private handlePointerDown = (e: PointerEvent): void => {
     if (this.phase !== 'playing') return;
+    const blockedUi = this.isDomViewportBlocked();
+    if (shouldBlockViewportStartOrWheel(this.isCanvasInputTarget(e.target), blockedUi)) {
+      if (blockedUi) {
+        this.cancelActiveViewportInteractions();
+      }
+      return;
+    }
     if (this.isPointerLocked) {
       this.pointerNDC.set(0, 0);
       this.pointerActive = true;
@@ -11412,6 +11468,32 @@ export class PlanetarySandboxEngine {
 
   private handlePointerMove = (e: PointerEvent): void => {
     if (this.phase !== 'playing') return;
+    const blockedUi = this.isDomViewportBlocked();
+    if (blockedUi) {
+      this.cancelActiveViewportInteractions();
+      return;
+    }
+    const hasActiveCanvasDrag =
+      this.isDraggingOrbit ||
+      this.isSculpting ||
+      this.isPanningCamera ||
+      this.isTractorDragging ||
+      this.pendingLmbLook !== null ||
+      this.activeTouches.size > 0 ||
+      this.isPointerLocked;
+    if (
+      shouldBlockViewportMove(
+        this.isCanvasInputTarget(e.target),
+        blockedUi,
+        hasActiveCanvasDrag,
+      )
+    ) {
+      this.pointerActive = false;
+      if (this.brushPreview) {
+        this.brushPreview.visible = false;
+      }
+      return;
+    }
     if (this.isPointerLocked) {
       this.pointerNDC.set(0, 0);
       this.pointerActive = true;
@@ -11515,6 +11597,9 @@ export class PlanetarySandboxEngine {
 
   private handleWheel = (e: WheelEvent): void => {
     if (this.phase !== 'playing') return;
+    if (shouldBlockViewportStartOrWheel(this.isCanvasInputTarget(e.target), this.isDomViewportBlocked())) {
+      return;
+    }
     e.preventDefault();
     if (this.isTractorDragging) {
       const scale = this.getPlanetScale();
@@ -13345,7 +13430,11 @@ export class PlanetarySandboxEngine {
     this.detailBasisFwd.set(basis.forward[0], basis.forward[1], basis.forward[2]);
 
     if (Math.abs(moveF) > 0.02 || Math.abs(moveR) > 0.02) {
-      const panSpeed = Math.max(this.detailViewDist * 0.65, this.planet.nativeVoxelSize * 8);
+      const panSpeed = computeDetailPanSpeed(
+        this.detailViewDist,
+        this.planet.nativeVoxelSize,
+        clampDetailJoystickSensitivity(this.config.detailJoystickSensitivity),
+      );
       const fwdDir = this._v3.set(basis.forward[0], basis.forward[1], basis.forward[2]);
       const rightDir = this._v4.set(basis.right[0], basis.right[1], basis.right[2]);
       this.detailTarget

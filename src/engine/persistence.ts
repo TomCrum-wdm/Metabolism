@@ -89,6 +89,7 @@ export interface StoredUserPrefs {
   playerScale?: number;
   coordSystem?: CoordSystemId;
   mouseSensitivity?: number;
+  detailJoystickSensitivity?: number;
   cameraDamping?: number;
   fpsSpeedMult?: number;
   horizonStreamBudget?: number;
@@ -261,6 +262,7 @@ export function loadStoredPrefs(): StoredUserPrefs {
       playerScale: parsed.playerScale,
       coordSystem: parsed.coordSystem,
       mouseSensitivity: parsed.mouseSensitivity,
+      detailJoystickSensitivity: parsed.detailJoystickSensitivity,
       cameraDamping: parsed.cameraDamping,
       fpsSpeedMult: parsed.fpsSpeedMult,
       horizonStreamBudget: parsed.horizonStreamBudget,

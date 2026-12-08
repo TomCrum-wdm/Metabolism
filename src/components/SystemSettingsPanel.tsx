@@ -1275,6 +1275,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   desc: '实时追踪移动端地址栏/输入法高度，消除底部遮挡',
                   accent: 'accent-cyan-400',
                 },
+                {
+                  key: 'fluidRadialDrag',
+                  label: '流畅模式径向菜单',
+                  desc: '按住 UI 按钮直接拉出圆环，迅速拖向目标松手即生效',
+                  accent: 'accent-cyan-400',
+                },
               ] as ReadonlyArray<{
                 key: keyof BrowserAdaptConfig;
                 label: string;

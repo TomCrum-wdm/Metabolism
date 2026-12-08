@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -17,6 +17,14 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { PlayerLocomotionMode, UiLayoutMode } from '../engine/locomotion';
+import {
+  computeTapDragAxisValue,
+  computeZoomSliderDelta,
+  normToSensitivity,
+  resolveJoystickStyleProfile,
+  sensitivityToNorm,
+  stepDetailSensitivity,
+} from '../engine/touchWidgets';
 import { CameraMode } from '../engine/webgpuScene';
 
 interface TouchControlsOverlayProps {
@@ -30,6 +38,8 @@ interface TouchControlsOverlayProps {
   touchActionMode: 'sculpt' | 'look';
   dockOpen: boolean;
   orbitCameraUnlocked?: boolean;
+  detailJoystickSensitivity?: number;
+  onChangeDetailJoystickSensitivity?: (value: number) => void;
   onChangeTouchActionMode: (mode: 'sculpt' | 'look') => void;
   onJoystickMove: (x: number, y: number) => void;
   onLookDelta?: (dxPx: number, dyPx: number) => void;
@@ -43,6 +53,604 @@ interface TouchControlsOverlayProps {
 }
 
 const JOYSTICK_RADIUS = 40;
+const DRAG_ACTIVATION_PX = 6;
+
+const suppressContextMenu = (e: React.SyntheticEvent) => {
+  e.preventDefault();
+  e.stopPropagation();
+};
+
+interface HybridZoomSliderProps {
+  onZoomDelta: (delta: number) => void;
+  compact?: boolean;
+}
+
+const HybridZoomSlider: React.FC<HybridZoomSliderProps> = ({ onZoomDelta, compact = false }) => {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const pointerIdRef = useRef<number | null>(null);
+  const startXRef = useRef(0);
+  const lastXRef = useRef(0);
+  const maxMovedRef = useRef(0);
+  const tapSideRef = useRef<'out' | 'in' | 'center'>('center');
+  const normRef = useRef(0);
+  const rafRef = useRef<number | null>(null);
+  const handledPointerTapAtRef = useRef(0);
+  const onZoomRef = useRef(onZoomDelta);
+  onZoomRef.current = onZoomDelta;
+
+  const [thumbNorm, setThumbNorm] = useState(0);
+  const [dragging, setDragging] = useState(false);
+
+  const stopAutoRate = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopAutoRate(), [stopAutoRate]);
+
+  const startAutoRateIfNeeded = useCallback(() => {
+    if (rafRef.current !== null) return;
+    let lastTs = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
+      lastTs = now;
+      const n = normRef.current;
+      if (Math.abs(n) > 0.52) {
+        const edgeForce = ((Math.abs(n) - 0.52) / 0.48) * Math.sign(n);
+        // Right (+) = zoom in (negative delta), Left (-) = zoom out (positive delta)
+        onZoomRef.current(-edgeForce * 10.5 * dt);
+      }
+      if (pointerIdRef.current !== null) {
+        rafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        rafRef.current = null;
+      }
+    };
+    rafRef.current = window.requestAnimationFrame(tick);
+  }, []);
+
+  const resetSlider = useCallback(() => {
+    pointerIdRef.current = null;
+    normRef.current = 0;
+    setThumbNorm(0);
+    setDragging(false);
+    stopAutoRate();
+  }, [stopAutoRate]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (e.button === 2) {
+      e.preventDefault();
+      return;
+    }
+    if (pointerIdRef.current !== null) return;
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const rel = (e.clientX - rect.left) / Math.max(1, rect.width);
+    tapSideRef.current = rel < 0.36 ? 'out' : rel > 0.64 ? 'in' : 'center';
+    pointerIdRef.current = e.pointerId;
+    startXRef.current = e.clientX;
+    lastXRef.current = e.clientX;
+    maxMovedRef.current = 0;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic pointer capture failure
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const dxStep = e.clientX - lastXRef.current;
+    lastXRef.current = e.clientX;
+    const totalDx = e.clientX - startXRef.current;
+    maxMovedRef.current = Math.max(maxMovedRef.current, Math.abs(totalDx));
+
+    if (maxMovedRef.current >= DRAG_ACTIVATION_PX) {
+      if (!dragging) setDragging(true);
+      const halfTravel = Math.max(20, rect.width * 0.42);
+      const norm = computeTapDragAxisValue(totalDx, halfTravel, 2);
+      normRef.current = norm;
+      setThumbNorm(norm);
+      const delta = computeZoomSliderDelta(dxStep, 0.14);
+      if (delta !== 0) onZoomDelta(delta);
+      startAutoRateIfNeeded();
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    const wasTap = maxMovedRef.current < DRAG_ACTIVATION_PX;
+    const side = tapSideRef.current;
+    resetSlider();
+    if (wasTap) {
+      handledPointerTapAtRef.current = performance.now();
+      if (side === 'out') onZoomDelta(2.2);
+      else if (side === 'in') onZoomDelta(-2.2);
+    }
+  };
+
+  const thumbShiftPx = thumbNorm * (compact ? 30 : 38);
+
+  return (
+    <div
+      ref={trackRef}
+      data-testid="touch-zoom-slider"
+      data-no-context-menu="true"
+      data-radial-ignore="true"
+      onContextMenu={suppressContextMenu}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={(e) => {
+        if (pointerIdRef.current !== e.pointerId) return;
+        resetSlider();
+      }}
+      title="点按 - / + 步进缩放，或按住左右拖动连续缩放"
+      style={{ touchAction: 'none' }}
+      className={`relative h-10 rounded-sm border flex items-center justify-between px-1 select-none cursor-ew-resize transition-colors ${
+        compact ? 'w-28' : 'w-32'
+      } ${
+        dragging
+          ? 'border-cyan-400 bg-cyan-950/75 shadow-[0_0_12px_rgba(34,211,238,0.25)]'
+          : 'border-slate-700/85 bg-[#090d18]/88 hover:border-cyan-400/70'
+      }`}
+    >
+      {/* Subtle center guide track */}
+      <div className="absolute left-3 right-3 h-1 rounded-full bg-slate-800/90 pointer-events-none" />
+
+      <button
+        type="button"
+        tabIndex={-1}
+        data-testid="touch-zoom-out-btn"
+        data-no-context-menu="true"
+        data-radial-ignore="true"
+        aria-label="拉远视角"
+        onContextMenu={suppressContextMenu}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          e.currentTarget.blur();
+          if (performance.now() - handledPointerTapAtRef.current > 200) {
+            onZoomDelta(2.2);
+          }
+        }}
+        className="relative z-10 w-7 h-7 rounded-xs flex items-center justify-center text-slate-200 hover:text-cyan-300 cursor-pointer"
+      >
+        <ZoomOut className="w-3.5 h-3.5" />
+      </button>
+
+      {/* Movable Shuttle Thumb */}
+      <div
+        style={{ transform: `translateX(${thumbShiftPx}px)` }}
+        className={`relative z-10 w-7 h-6 rounded-xs border flex items-center justify-center pointer-events-none transition-transform duration-75 ${
+          dragging
+            ? 'border-cyan-200 bg-cyan-500/45 text-white'
+            : 'border-cyan-500/60 bg-slate-900/95 text-cyan-300'
+        }`}
+      >
+        <span className="text-[9px] font-mono-tabular font-semibold leading-none">
+          {dragging ? (thumbNorm > 0.05 ? '+' : thumbNorm < -0.05 ? '-' : '•') : 'Z'}
+        </span>
+      </div>
+
+      <button
+        type="button"
+        tabIndex={-1}
+        data-testid="touch-zoom-in-btn"
+        data-no-context-menu="true"
+        data-radial-ignore="true"
+        aria-label="放大视角"
+        onContextMenu={suppressContextMenu}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          e.currentTarget.blur();
+          if (performance.now() - handledPointerTapAtRef.current > 200) {
+            onZoomDelta(-2.2);
+          }
+        }}
+        className="relative z-10 w-7 h-7 rounded-xs flex items-center justify-center text-cyan-300 cursor-pointer"
+      >
+        <ZoomIn className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+};
+
+interface HybridAxisSliderProps {
+  axis: 'X' | 'Y' | 'Z';
+  colorScheme: 'rose' | 'emerald' | 'sky';
+  onAxisChange: (value: number) => void;
+  compact?: boolean;
+}
+
+const AXIS_THEME = {
+  rose: {
+    border: 'border-rose-500/55',
+    activeBorder: 'border-rose-400 bg-rose-950/70',
+    text: 'text-rose-200',
+    thumb: 'border-rose-300 bg-rose-500/50 text-white',
+    idleThumb: 'border-rose-500/60 bg-slate-900/95 text-rose-200',
+  },
+  emerald: {
+    border: 'border-emerald-500/55',
+    activeBorder: 'border-emerald-400 bg-emerald-950/70',
+    text: 'text-emerald-200',
+    thumb: 'border-emerald-300 bg-emerald-500/50 text-white',
+    idleThumb: 'border-emerald-500/60 bg-slate-900/95 text-emerald-200',
+  },
+  sky: {
+    border: 'border-sky-500/55',
+    activeBorder: 'border-sky-400 bg-sky-950/70',
+    text: 'text-sky-200',
+    thumb: 'border-sky-300 bg-sky-500/50 text-white',
+    idleThumb: 'border-sky-500/60 bg-slate-900/95 text-sky-200',
+  },
+} as const;
+
+const HybridOrthoAxisSlider: React.FC<HybridAxisSliderProps> = ({
+  axis,
+  colorScheme,
+  onAxisChange,
+  compact = false,
+}) => {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const pointerIdRef = useRef<number | null>(null);
+  const startXRef = useRef(0);
+  const maxMovedRef = useRef(0);
+  const holdTimerRef = useRef<number | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+  const sideRef = useRef<-1 | 0 | 1>(0);
+  const [val, setVal] = useState(0);
+  const [active, setActive] = useState(false);
+
+  const theme = AXIS_THEME[colorScheme];
+
+  const clearTimers = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (pulseTimerRef.current !== null) {
+      window.clearTimeout(pulseTimerRef.current);
+      pulseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearTimers(), [clearTimers]);
+
+  const stopAxis = useCallback(() => {
+    clearTimers();
+    pointerIdRef.current = null;
+    sideRef.current = 0;
+    setVal(0);
+    setActive(false);
+    onAxisChange(0);
+  }, [clearTimers, onAxisChange]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (e.button === 2) {
+      e.preventDefault();
+      return;
+    }
+    if (pointerIdRef.current !== null) return;
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    clearTimers();
+    pointerIdRef.current = e.pointerId;
+    startXRef.current = e.clientX;
+    maxMovedRef.current = 0;
+    const rel = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const side: -1 | 0 | 1 = rel < 0.36 ? -1 : rel > 0.64 ? 1 : 0;
+    sideRef.current = side;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic pointer capture failure
+    }
+
+    if (side !== 0) {
+      // Long-hold or immediate press on -X / +X cap smoothly activates that direction while held
+      holdTimerRef.current = window.setTimeout(() => {
+        if (pointerIdRef.current === e.pointerId && maxMovedRef.current < DRAG_ACTIVATION_PX) {
+          setVal(side);
+          setActive(true);
+          onAxisChange(side);
+        }
+      }, 95);
+    } else {
+      setActive(true);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const dx = e.clientX - startXRef.current;
+    maxMovedRef.current = Math.max(maxMovedRef.current, Math.abs(dx));
+
+    if (maxMovedRef.current >= DRAG_ACTIVATION_PX) {
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      const halfTravel = Math.max(18, rect.width * 0.42);
+      const next = computeTapDragAxisValue(dx, halfTravel, 2);
+      setVal(next);
+      setActive(true);
+      onAxisChange(next);
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    const wasTap = maxMovedRef.current < DRAG_ACTIVATION_PX;
+    const side = sideRef.current;
+    if (wasTap && side !== 0) {
+      // Quick tap step pulse so single-clicking -X/+X reliably steps
+      clearTimers();
+      pointerIdRef.current = null;
+      setVal(side);
+      setActive(true);
+      onAxisChange(side);
+      pulseTimerRef.current = window.setTimeout(() => {
+        setVal(0);
+        setActive(false);
+        onAxisChange(0);
+      }, 150);
+    } else {
+      stopAxis();
+    }
+  };
+
+  const thumbShiftPx = val * (compact ? 28 : 34);
+
+  return (
+    <div
+      ref={trackRef}
+      data-testid={`touch-xyz-axis-${axis}`}
+      data-no-context-menu="true"
+      data-radial-ignore="true"
+      onContextMenu={suppressContextMenu}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={(e) => {
+        if (pointerIdRef.current !== e.pointerId) return;
+        stopAxis();
+      }}
+      title={`点击 -${axis}/+${axis} 步进，或按住滑块左右拖动连续微调`}
+      style={{ touchAction: 'none' }}
+      className={`relative h-8 rounded-sm border flex items-center justify-between px-1 select-none cursor-ew-resize transition-colors ${
+        compact ? 'w-28' : 'w-32'
+      } ${active ? theme.activeBorder : `bg-[#090d18]/88 ${theme.border}`}`}
+    >
+      <div className="absolute left-3 right-3 h-0.5 rounded-full bg-slate-800 pointer-events-none" />
+
+      <span
+        data-testid={`touch-xyz-minus-${axis}`}
+        className={`relative z-10 px-1 font-mono-tabular text-[10px] font-semibold pointer-events-none ${theme.text}`}
+      >
+        -{axis}
+      </span>
+
+      <div
+        style={{ transform: `translateX(${thumbShiftPx}px)` }}
+        className={`relative z-10 min-w-[28px] h-5 px-1 rounded-xs border flex items-center justify-center font-mono-tabular text-[9.5px] font-semibold pointer-events-none transition-transform duration-75 ${
+          active && Math.abs(val) > 0.02 ? theme.thumb : theme.idleThumb
+        }`}
+      >
+        {active && Math.abs(val) > 0.02
+          ? `${val > 0 ? '+' : ''}${val.toFixed(1)}`
+          : axis}
+      </div>
+
+      <span
+        data-testid={`touch-xyz-plus-${axis}`}
+        className={`relative z-10 px-1 font-mono-tabular text-[10px] font-semibold pointer-events-none ${theme.text}`}
+      >
+        +{axis}
+      </span>
+    </div>
+  );
+};
+
+interface DetailSensitivityControlProps {
+  value: number;
+  onChange: (value: number) => void;
+  compact?: boolean;
+  leftPositionClass: string;
+  bottomPositionClass: string;
+}
+
+const DetailSensitivityControl: React.FC<DetailSensitivityControlProps> = ({
+  value,
+  onChange,
+  compact = false,
+  leftPositionClass,
+  bottomPositionClass,
+}) => {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const pointerIdRef = useRef<number | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const norm = sensitivityToNorm(value);
+  const pct = Math.round(norm * 100);
+
+  const applyFromClientX = useCallback(
+    (clientX: number) => {
+      const rect = trackRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const rel = (clientX - rect.left) / Math.max(1, rect.width);
+      onChange(normToSensitivity(rel));
+    },
+    [onChange],
+  );
+
+  return (
+    <div
+      data-testid="touch-detail-sensitivity"
+      data-no-context-menu="true"
+      data-radial-ignore="true"
+      onContextMenu={suppressContextMenu}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if (e.button === 2) e.preventDefault();
+      }}
+      style={{ touchAction: 'none' }}
+      className={`pointer-events-auto absolute ${leftPositionClass} ${bottomPositionClass} ${
+        compact ? 'w-[100px] px-1.5 py-1' : 'w-[116px] px-2 py-1.5'
+      } rounded-lg border border-cyan-400/60 bg-[#06121a]/90 shadow-[0_0_14px_rgba(34,211,238,0.16)] flex flex-col gap-1 select-none`}
+    >
+      <div className="flex items-center justify-between gap-1">
+        <span className="text-[9px] font-medium text-cyan-200/85 whitespace-nowrap">
+          摇杆灵敏度
+        </span>
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="touch-detail-sens-reset"
+          data-no-context-menu="true"
+          data-radial-ignore="true"
+          title="点按恢复 1.00x 默认灵敏度"
+          onContextMenu={suppressContextMenu}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (e.button === 2) e.preventDefault();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.blur();
+            onChange(1.0);
+          }}
+          className="text-[9.5px] font-mono-tabular font-semibold text-cyan-300 hover:text-white cursor-pointer"
+        >
+          {value.toFixed(2)}x
+        </button>
+      </div>
+
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="touch-detail-sens-dec"
+          data-no-context-menu="true"
+          data-radial-ignore="true"
+          aria-label="降低摇杆灵敏度"
+          title="降低微距摇杆灵敏度"
+          onContextMenu={suppressContextMenu}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (e.button === 2) e.preventDefault();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.blur();
+            onChange(stepDetailSensitivity(value, -1));
+          }}
+          className="w-5 h-5 shrink-0 rounded-xs border border-cyan-500/45 bg-slate-900/90 hover:border-cyan-300 text-cyan-200 text-xs font-mono-tabular leading-none flex items-center justify-center cursor-pointer"
+        >
+          -
+        </button>
+
+        <div
+          ref={trackRef}
+          data-testid="touch-detail-sens-slider"
+          data-no-context-menu="true"
+          data-radial-ignore="true"
+          title="按住左右拖动精细调节微距摇杆灵敏度 (0.05x - 3.00x)"
+          onContextMenu={suppressContextMenu}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (e.button === 2) {
+              e.preventDefault();
+              return;
+            }
+            if (pointerIdRef.current !== null) return;
+            pointerIdRef.current = e.pointerId;
+            setDragging(true);
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            applyFromClientX(e.clientX);
+          }}
+          onPointerMove={(e) => {
+            if (pointerIdRef.current !== e.pointerId) return;
+            e.stopPropagation();
+            applyFromClientX(e.clientX);
+          }}
+          onPointerUp={(e) => {
+            if (pointerIdRef.current !== e.pointerId) return;
+            e.stopPropagation();
+            pointerIdRef.current = null;
+            setDragging(false);
+          }}
+          onPointerCancel={(e) => {
+            if (pointerIdRef.current !== e.pointerId) return;
+            pointerIdRef.current = null;
+            setDragging(false);
+          }}
+          style={{ touchAction: 'none' }}
+          className="relative flex-1 h-5 flex items-center cursor-ew-resize"
+        >
+          <div className="w-full h-1.5 rounded-full bg-slate-800/95 overflow-hidden pointer-events-none">
+            <div
+              style={{ width: `${pct}%` }}
+              className="h-full bg-cyan-400/80 transition-[width] duration-75"
+            />
+          </div>
+          <div
+            style={{ left: `calc(${pct}% - 5px)` }}
+            className={`absolute w-2.5 h-3.5 rounded-xs border pointer-events-none ${
+              dragging
+                ? 'border-white bg-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.8)]'
+                : 'border-cyan-200 bg-cyan-500'
+            }`}
+          />
+        </div>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="touch-detail-sens-inc"
+          data-no-context-menu="true"
+          data-radial-ignore="true"
+          aria-label="提高摇杆灵敏度"
+          title="提高微距摇杆灵敏度"
+          onContextMenu={suppressContextMenu}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (e.button === 2) e.preventDefault();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.blur();
+            onChange(stepDetailSensitivity(value, 1));
+          }}
+          className="w-5 h-5 shrink-0 rounded-xs border border-cyan-500/45 bg-slate-900/90 hover:border-cyan-300 text-cyan-200 text-xs font-mono-tabular leading-none flex items-center justify-center cursor-pointer"
+        >
+          +
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   cameraMode,
@@ -54,6 +662,8 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   touchActionMode,
   dockOpen,
   orbitCameraUnlocked = false,
+  detailJoystickSensitivity = 1.0,
+  onChangeDetailJoystickSensitivity,
   onChangeTouchActionMode,
   onJoystickMove,
   onLookDelta,
@@ -69,6 +679,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   const activePointerId = useRef<number | null>(null);
   const lookPointerId = useRef<number | null>(null);
   const lookLastPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const orthoVecRef = useRef<{ x: number; y: number; z: number }>({ x: 0, y: 0, z: 0 });
   const [lookNub, setLookNub] = useState<{ x: number; y: number; active: boolean }>({
     x: 0,
     y: 0,
@@ -80,7 +691,11 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   });
   const [upHeld, setUpHeld] = useState(false);
   const [downHeld, setDownHeld] = useState(false);
-  const [activeOrtho, setActiveOrtho] = useState<string | null>(null);
+
+  const stickProfile = useMemo(
+    () => resolveJoystickStyleProfile(cameraMode, locomotionMode),
+    [cameraMode, locomotionMode],
+  );
 
   const updateStickFromClient = useCallback(
     (clientX: number, clientY: number) => {
@@ -98,7 +713,6 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
         dy *= s;
       }
       setKnobOffset({ x: dx, y: dy });
-      // Screen +Y is down, so forward movement is -dy / JOYSTICK_RADIUS
       onJoystickMove(dx / JOYSTICK_RADIUS, -dy / JOYSTICK_RADIUS);
     },
     [onJoystickMove],
@@ -114,6 +728,15 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     lookPointerId.current = null;
     setLookNub({ x: 0, y: 0, active: false });
   }, []);
+
+  const updateOrthoAxis = useCallback(
+    (axis: 'x' | 'y' | 'z', value: number) => {
+      orthoVecRef.current = { ...orthoVecRef.current, [axis]: value };
+      const { x, y, z } = orthoVecRef.current;
+      onOrthoMove?.(x, y, z);
+    },
+    [onOrthoMove],
+  );
 
   const isLandscapeInset = leftInsetPx > 0;
   const bottomOffset = isLandscapeInset
@@ -131,32 +754,38 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     locomotionMode === 'vector_flight' ||
     locomotionMode === 'xyz_ortho';
 
-  const triggerOrtho = (label: string, x: number, y: number, z: number) => {
-    setActiveOrtho(label);
-    onOrthoMove?.(x, y, z);
-  };
-  const clearOrtho = () => {
-    setActiveOrtho(null);
-    onOrthoMove?.(0, 0, 0);
-  };
-
   const stickSizeClass = isCompactMobile ? 'w-24 h-24 left-3' : 'w-28 h-28 left-4';
 
   return (
     <div
       data-testid="touch-controls-overlay"
+      data-no-context-menu="true"
+      data-radial-ignore="true"
+      onContextMenu={suppressContextMenu}
       style={isLandscapeInset ? { left: `${leftInsetPx}px` } : undefined}
       className="fixed top-0 right-0 bottom-0 left-0 z-[15] pointer-events-none select-none"
     >
-      {/* Bottom-Left: Virtual Analog Joystick */}
+      {/* Bottom-Left: Camera-Adaptive Virtual Analog Joystick */}
       <div
         ref={padRef}
         data-testid="touch-joystick"
+        data-joystick-variant={stickProfile.variant}
+        data-no-context-menu="true"
+        data-radial-ignore="true"
+        onContextMenu={suppressContextMenu}
         onPointerDown={(e) => {
           e.stopPropagation();
+          if (e.button === 2) {
+            e.preventDefault();
+            return;
+          }
           if (activePointerId.current !== null) return;
           activePointerId.current = e.pointerId;
-          e.currentTarget.setPointerCapture(e.pointerId);
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore capture failure
+          }
           updateStickFromClient(e.clientX, e.clientY);
         }}
         onPointerMove={(e) => {
@@ -175,41 +804,123 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
         }}
         style={{
           touchAction: 'none',
-          backgroundColor: 'rgba(9, 13, 24, 0.72)',
+          backgroundColor: stickProfile.bgRgba,
         }}
-        className={`pointer-events-auto absolute ${stickSizeClass} ${bottomOffset} rounded-full border border-sky-400/50 flex items-center justify-center transition-all`}
-        aria-label="虚拟摇杆移动"
+        className={`pointer-events-auto absolute ${stickSizeClass} ${bottomOffset} ${stickProfile.shellShapeClass} border ${stickProfile.borderClass} flex items-center justify-center transition-all`}
+        aria-label={`虚拟摇杆 (${stickProfile.shortTag})`}
       >
-        {/* Crosshair guides */}
-        <div className="absolute inset-3 rounded-full border border-slate-700/60 pointer-events-none" />
-        <div className="w-px h-full bg-slate-700/40 absolute pointer-events-none" />
-        <div className="h-px w-full bg-slate-700/40 absolute pointer-events-none" />
+        {/* Camera-Specific Guide Geometry */}
+        {stickProfile.guidePattern === 'compass' && (
+          <>
+            <div className="absolute inset-2.5 rounded-full border border-sky-400/25 pointer-events-none" />
+            <div className="w-px h-full bg-sky-500/20 absolute pointer-events-none" />
+            <div className="h-px w-full bg-sky-500/20 absolute pointer-events-none" />
+          </>
+        )}
+        {stickProfile.guidePattern === 'cross_wasd' && (
+          <>
+            <div className="absolute inset-3 rounded-full border border-dashed border-emerald-400/30 pointer-events-none" />
+            <div className="w-0.5 h-3/4 bg-emerald-400/30 absolute pointer-events-none" />
+            <div className="h-0.5 w-3/4 bg-emerald-400/30 absolute pointer-events-none" />
+          </>
+        )}
+        {stickProfile.guidePattern === 'meridian' && (
+          <>
+            <div className="absolute inset-2 rounded-full border border-indigo-400/35 pointer-events-none" />
+            <div className="absolute inset-x-4 inset-y-1.5 rounded-full border border-indigo-400/25 pointer-events-none" />
+            <div className="absolute inset-y-4 inset-x-1.5 rounded-full border border-indigo-400/25 pointer-events-none" />
+          </>
+        )}
+        {stickProfile.guidePattern === 'micro_grid' && (
+          <>
+            <div className="absolute inset-2.5 rounded-lg border border-cyan-400/35 pointer-events-none" />
+            <div className="absolute inset-6 rounded-sm border border-cyan-300/25 pointer-events-none" />
+            <div className="w-px h-full bg-cyan-400/25 absolute pointer-events-none" />
+            <div className="h-px w-full bg-cyan-400/25 absolute pointer-events-none" />
+          </>
+        )}
+        {stickProfile.guidePattern === 'thruster' && (
+          <>
+            <div className="absolute inset-2 rounded-xl border border-amber-400/35 rotate-45 pointer-events-none" />
+            <div className="w-px h-full bg-amber-400/25 absolute pointer-events-none" />
+            <div className="h-px w-full bg-amber-400/25 absolute pointer-events-none" />
+          </>
+        )}
+        {stickProfile.guidePattern === 'radar' && (
+          <>
+            <div className="absolute inset-2 rounded-full border border-pink-400/35 pointer-events-none" />
+            <div className="absolute inset-6 rounded-full border border-pink-400/30 pointer-events-none" />
+            <div className="w-px h-full bg-pink-400/25 absolute pointer-events-none" />
+            <div className="h-px w-full bg-pink-400/25 absolute pointer-events-none" />
+          </>
+        )}
+        {stickProfile.guidePattern === 'cinema' && (
+          <>
+            <div className="absolute inset-2.5 rounded-md border border-violet-400/35 pointer-events-none" />
+            <div className="w-px h-2/3 bg-violet-400/25 absolute pointer-events-none" />
+            <div className="h-px w-2/3 bg-violet-400/25 absolute pointer-events-none" />
+          </>
+        )}
+
+        {/* Camera Mode Badge Above Stick */}
+        <div
+          data-testid="touch-joystick-mode-badge"
+          style={{ borderColor: `${stickProfile.accentHex}66`, color: stickProfile.accentHex }}
+          className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.25 rounded-xs border bg-[#080d18]/90 text-[9px] font-mono-tabular whitespace-nowrap pointer-events-none shadow-sm"
+        >
+          {iconOnlyMode ? stickProfile.shortTag : `${stickProfile.shortTag} · ${stickProfile.axisHint}`}
+        </div>
+
         {/* Thumb knob */}
         <div
-          className="w-10 h-10 rounded-full border border-sky-300 bg-sky-500/45 pointer-events-none"
+          className={`w-10 h-10 ${stickProfile.knobShapeClass} border ${stickProfile.knobClass} pointer-events-none transition-colors`}
           style={{
             transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
           }}
         />
       </div>
 
+      {/* Beside Left Joystick (Detail Precision Camera Only): Joystick Pan Sensitivity Control */}
+      {cameraMode === 'detail' && onChangeDetailJoystickSensitivity && (
+        <DetailSensitivityControl
+          value={detailJoystickSensitivity}
+          onChange={onChangeDetailJoystickSensitivity}
+          compact={isCompactMobile}
+          leftPositionClass={isCompactMobile ? 'left-[116px]' : 'left-[138px]'}
+          bottomPositionClass={bottomOffset}
+        />
+      )}
+
       {/* Bottom-Right: Compact High-Density Touch Cluster */}
       <div
-        className={`pointer-events-auto absolute ${isCompactMobile ? 'right-3' : 'right-4'} ${bottomOffset} flex flex-col items-end gap-1.5 transition-all`}
+        data-no-context-menu="true"
+        onContextMenu={suppressContextMenu}
+        className={`pointer-events-auto absolute ${isCompactMobile ? 'right-3' : 'right-4'} ${bottomOffset} flex flex-col items-end gap-1.5 max-w-[calc(100%-7.5rem)] transition-all`}
         style={{ touchAction: 'none' }}
       >
-        {/* Dedicated Right-Thumb Look Trackpad (always active regardless of sculpt/look toggle) */}
+        {/* Dedicated Right-Thumb Look Trackpad */}
         {onLookDelta && (
           <div
             data-testid="touch-look-pad"
+            data-no-context-menu="true"
+            data-radial-ignore="true"
             aria-label="右拇指视角转向触控盘"
             title="拖动此区域自由上下抬头/低头并左右转向"
+            onContextMenu={suppressContextMenu}
             onPointerDown={(e) => {
               e.stopPropagation();
+              if (e.button === 2) {
+                e.preventDefault();
+                return;
+              }
               if (lookPointerId.current !== null) return;
               lookPointerId.current = e.pointerId;
               lookLastPos.current = { x: e.clientX, y: e.clientY };
-              e.currentTarget.setPointerCapture(e.pointerId);
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
               setLookNub({ x: 0, y: 0, active: true });
             }}
             onPointerMove={(e) => {
@@ -235,7 +946,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
               releaseLookPad();
             }}
             style={{ touchAction: 'none' }}
-            className={`relative w-24 h-16 rounded-sm border flex flex-col items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
+            className={`relative w-24 h-14 rounded-sm border flex flex-col items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
               lookNub.active
                 ? 'border-cyan-400 bg-cyan-950/75'
                 : 'border-slate-700/80 bg-[#090d18]/78'
@@ -255,16 +966,22 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
           </div>
         )}
 
-        {/* Top Micro Row: Quick Orbit Unlock + Horizon Level + Planet Zoom + Locomotion + Action Mode */}
-        <div className="flex items-center gap-1">
+        {/* Top Micro Row: Quick Orbit Unlock + Horizon Level + Tap/Drag Zoom Slider + Locomotion + Action Mode */}
+        <div className="flex flex-wrap items-center justify-end gap-1">
           {onLevelHorizon && (
             <button
               type="button"
               tabIndex={-1}
               data-testid="touch-level-horizon-btn"
+              data-no-context-menu="true"
+              data-radial-ignore="true"
               title="一键平视归正"
               aria-label="平视归正"
-              onPointerDown={(e) => e.stopPropagation()}
+              onContextMenu={suppressContextMenu}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button === 2) e.preventDefault();
+              }}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onLevelHorizon();
@@ -280,6 +997,8 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
               type="button"
               tabIndex={-1}
               data-testid="touch-orbit-unlock-btn"
+              data-no-context-menu="true"
+              data-radial-ignore="true"
               aria-pressed={orbitCameraUnlocked}
               title={
                 orbitCameraUnlocked
@@ -287,7 +1006,11 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                   : '解锁环绕极点限制 (允许360°无限越极环绕)'
               }
               aria-label="环绕极点解锁"
-              onPointerDown={(e) => e.stopPropagation()}
+              onContextMenu={suppressContextMenu}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button === 2) e.preventDefault();
+              }}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onToggleOrbitUnlock();
@@ -307,38 +1030,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
           )}
 
           {onZoomDelta && (
-            <>
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="touch-zoom-out-btn"
-                title="拉远星球视角"
-                aria-label="拉远视角"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onZoomDelta(2.2);
-                }}
-                className="w-10 h-10 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-cyan-400 text-slate-200 flex items-center justify-center cursor-pointer"
-              >
-                <ZoomOut className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="touch-zoom-in-btn"
-                title="拉近放大星球"
-                aria-label="放大视角"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onZoomDelta(-2.2);
-                }}
-                className="w-10 h-10 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-cyan-400 text-cyan-300 flex items-center justify-center cursor-pointer"
-              >
-                <ZoomIn className="w-4 h-4" />
-              </button>
-            </>
+            <HybridZoomSlider onZoomDelta={onZoomDelta} compact={isCompactMobile} />
           )}
 
           {onCycleLocomotion && (
@@ -346,9 +1038,15 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
               type="button"
               tabIndex={-1}
               data-testid="touch-locomotion-btn"
+              data-no-context-menu="true"
+              data-radial-ignore="true"
               title={`切换机动模式：${locomotionMode}`}
               aria-label="切换机动模式"
-              onPointerDown={(e) => e.stopPropagation()}
+              onContextMenu={suppressContextMenu}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button === 2) e.preventDefault();
+              }}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onCycleLocomotion();
@@ -369,9 +1067,19 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
             type="button"
             tabIndex={-1}
             data-testid="touch-action-mode-btn"
-            title={touchActionMode === 'sculpt' ? '当前触屏模式：雕刻/注水 (点击切换旋转)' : '当前触屏模式：旋转视角 (点击切换雕刻)'}
+            data-no-context-menu="true"
+            data-radial-ignore="true"
+            title={
+              touchActionMode === 'sculpt'
+                ? '当前触屏模式：雕刻/注水 (点击切换旋转)'
+                : '当前触屏模式：旋转视角 (点击切换雕刻)'
+            }
             aria-label={touchActionMode === 'sculpt' ? '触屏雕刻模式' : '触屏旋转视角模式'}
-            onPointerDown={(e) => e.stopPropagation()}
+            onContextMenu={suppressContextMenu}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (e.button === 2) e.preventDefault();
+            }}
             onClick={(e) => {
               e.currentTarget.blur();
               onChangeTouchActionMode(
@@ -400,59 +1108,65 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
           </button>
         </div>
 
+        {/* Bottom Action Row: Tap+Drag XYZ Ortho Sliders OR Ascend/Descend/Jetpack/Jump */}
         {locomotionMode === 'xyz_ortho' && cameraMode !== 'fps' ? (
-          <div className="grid grid-cols-3 gap-1" data-testid="touch-xyz-ortho-pad">
-            {[
-              { id: '+X', x: 1, y: 0, z: 0, color: 'text-rose-200 border-rose-500/50' },
-              { id: '+Y', x: 0, y: 1, z: 0, color: 'text-emerald-200 border-emerald-500/50' },
-              { id: '+Z', x: 0, y: 0, z: 1, color: 'text-sky-200 border-sky-500/50' },
-              { id: '-X', x: -1, y: 0, z: 0, color: 'text-rose-200 border-rose-500/50' },
-              { id: '-Y', x: 0, y: -1, z: 0, color: 'text-emerald-200 border-emerald-500/50' },
-              { id: '-Z', x: 0, y: 0, z: -1, color: 'text-sky-200 border-sky-500/50' },
-            ].map((axis) => (
-              <button
-                key={axis.id}
-                type="button"
-                tabIndex={-1}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  triggerOrtho(axis.id, axis.x, axis.y, axis.z);
-                }}
-                onPointerUp={(e) => {
-                  e.stopPropagation();
-                  clearOrtho();
-                }}
-                onPointerCancel={clearOrtho}
-                onPointerLeave={() => {
-                  if (activeOrtho === axis.id) clearOrtho();
-                }}
-                className={`w-10 h-9 rounded-sm border font-mono-tabular text-xs font-semibold cursor-pointer ${
-                  activeOrtho === axis.id
-                    ? 'bg-amber-600/80 text-white border-amber-300'
-                    : `bg-[#090d18]/85 ${axis.color}`
-                }`}
-              >
-                {axis.id}
-              </button>
-            ))}
+          <div
+            className="flex flex-col items-end gap-1"
+            data-testid="touch-xyz-ortho-pad"
+            data-no-context-menu="true"
+            onContextMenu={suppressContextMenu}
+          >
+            <HybridOrthoAxisSlider
+              axis="X"
+              colorScheme="rose"
+              compact={isCompactMobile}
+              onAxisChange={(v) => updateOrthoAxis('x', v)}
+            />
+            <HybridOrthoAxisSlider
+              axis="Y"
+              colorScheme="emerald"
+              compact={isCompactMobile}
+              onAxisChange={(v) => updateOrthoAxis('y', v)}
+            />
+            <HybridOrthoAxisSlider
+              axis="Z"
+              colorScheme="sky"
+              compact={isCompactMobile}
+              onAxisChange={(v) => updateOrthoAxis('z', v)}
+            />
           </div>
         ) : (
-          <div className="flex items-center gap-1.5">
+          <div
+            className="flex items-center gap-1.5"
+            data-no-context-menu="true"
+            onContextMenu={suppressContextMenu}
+          >
             {isFreeFlight ? (
               <>
                 <button
                   type="button"
                   tabIndex={-1}
                   data-testid="touch-descend-btn"
+                  data-no-context-menu="true"
+                  data-radial-ignore="true"
                   title={locomotionMode === 'vector_flight' ? '俯冲下降' : '下降'}
                   aria-label="下降"
+                  onContextMenu={suppressContextMenu}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (e.button === 2) {
+                      e.preventDefault();
+                      return;
+                    }
                     setDownHeld(true);
                     onVerticalChange(upHeld, true);
                   }}
                   onPointerUp={(e) => {
                     e.stopPropagation();
+                    setDownHeld(false);
+                    onVerticalChange(upHeld, false);
+                  }}
+                  onPointerCancel={() => {
                     setDownHeld(false);
                     onVerticalChange(upHeld, false);
                   }}
@@ -479,15 +1193,26 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                   type="button"
                   tabIndex={-1}
                   data-testid="touch-ascend-btn"
+                  data-no-context-menu="true"
+                  data-radial-ignore="true"
                   title={locomotionMode === 'vector_flight' ? '矢量爬升' : '上升'}
                   aria-label="上升"
+                  onContextMenu={suppressContextMenu}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (e.button === 2) {
+                      e.preventDefault();
+                      return;
+                    }
                     setUpHeld(true);
                     onVerticalChange(true, downHeld);
                   }}
                   onPointerUp={(e) => {
                     e.stopPropagation();
+                    setUpHeld(false);
+                    onVerticalChange(false, downHeld);
+                  }}
+                  onPointerCancel={() => {
                     setUpHeld(false);
                     onVerticalChange(false, downHeld);
                   }}
@@ -517,15 +1242,26 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                   type="button"
                   tabIndex={-1}
                   data-testid="touch-jetpack-btn"
+                  data-no-context-menu="true"
+                  data-radial-ignore="true"
                   title="长按喷气推进"
                   aria-label="喷气"
+                  onContextMenu={suppressContextMenu}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (e.button === 2) {
+                      e.preventDefault();
+                      return;
+                    }
                     setUpHeld(true);
                     onVerticalChange(true, false);
                   }}
                   onPointerUp={(e) => {
                     e.stopPropagation();
+                    setUpHeld(false);
+                    onVerticalChange(false, false);
+                  }}
+                  onPointerCancel={() => {
                     setUpHeld(false);
                     onVerticalChange(false, false);
                   }}
@@ -550,10 +1286,17 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                   type="button"
                   tabIndex={-1}
                   data-testid="touch-jump-btn"
+                  data-no-context-menu="true"
+                  data-radial-ignore="true"
                   title="跳跃"
                   aria-label="跳跃"
+                  onContextMenu={suppressContextMenu}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (e.button === 2) {
+                      e.preventDefault();
+                      return;
+                    }
                     onJump();
                   }}
                   className={`rounded-sm border border-sky-500/70 bg-sky-950/80 active:bg-sky-800/80 text-sky-100 flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer ${
@@ -571,4 +1314,3 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     </div>
   );
 };
-

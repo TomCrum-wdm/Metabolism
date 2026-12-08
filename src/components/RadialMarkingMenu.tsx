@@ -44,7 +44,10 @@ import {
 } from '../engine/radialMenu';
 import { TerrainOverlayMode } from '../engine/voxelPlanet';
 import { CameraMode } from '../engine/webgpuScene';
-import { RadialMenuState } from '../hooks/useBrowserPrecisionAdapt';
+import {
+  RadialGestureCallbacks,
+  RadialMenuState,
+} from '../hooks/useBrowserPrecisionAdapt';
 
 interface RadialMarkingMenuProps {
   state: RadialMenuState | null;
@@ -55,6 +58,7 @@ interface RadialMarkingMenuProps {
   simPaused: boolean;
   isFullscreen: boolean;
   iconOnlyMode: boolean;
+  fluidRadialDrag: boolean;
   onSelectCameraMode: (mode: CameraMode) => void;
   onSelectLocomotionMode: (mode: PlayerLocomotionMode) => void;
   onSelectTerrainOverlay: (mode: TerrainOverlayMode) => void;
@@ -65,7 +69,12 @@ interface RadialMarkingMenuProps {
   onToggleFullscreen: () => void;
   onToggleSimPause: () => void;
   onShowNativeBrowserMenu: (x: number, y: number) => void;
-  onSwitchGroup: (group: RadialMenuGroup) => void;
+  onToggleFluidRadialDrag: () => void;
+  onSwitchGroup: (
+    group: RadialMenuGroup,
+    opts?: { keepGestureActive?: boolean; recenterAtPointer?: boolean },
+  ) => void;
+  onRegisterGestureCallbacks?: (cbs: RadialGestureCallbacks | null) => void;
   onReleaseGesturePin: () => void;
   onClose: () => void;
 }
@@ -79,9 +88,10 @@ const GROUP_TITLE: Record<RadialMenuGroup, string> = {
 };
 
 const OUTER_R = 134;
-const INNER_R = 40;
-const LABEL_R = 90;
-const DEADZONE_R = 26;
+const INNER_R = 36;
+const LABEL_R = 88;
+const DEADZONE_R = 22;
+const FLUID_DEADZONE_R = 14;
 
 function renderSectorIcon(id: string) {
   switch (id) {
@@ -163,6 +173,7 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
   simPaused,
   isFullscreen,
   iconOnlyMode,
+  fluidRadialDrag,
   onSelectCameraMode,
   onSelectLocomotionMode,
   onSelectTerrainOverlay,
@@ -173,15 +184,18 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
   onToggleFullscreen,
   onToggleSimPause,
   onShowNativeBrowserMenu,
+  onToggleFluidRadialDrag,
   onSwitchGroup,
+  onRegisterGestureCallbacks,
   onReleaseGesturePin,
   onClose,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const groupKey = state?.group ?? null;
 
   const sectors = useMemo<RadialSectorItem[]>(() => {
-    if (!state) return [];
-    switch (state.group) {
+    if (!groupKey) return [];
+    switch (groupKey) {
       case 'camera':
         return buildCameraRadialSectors(cameraMode);
       case 'locomotion':
@@ -201,13 +215,15 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
   }, [
     activeToolId,
     cameraMode,
+    groupKey,
     iconOnlyMode,
     isFullscreen,
     locomotionMode,
     simPaused,
-    state,
     terrainOverlay,
   ]);
+
+  const activeDeadzone = state?.trigger === 'fluid_drag' ? FLUID_DEADZONE_R : DEADZONE_R;
 
   const selection = useMemo(() => {
     if (!state) {
@@ -219,9 +235,9 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
       state.centerX,
       state.centerY,
       sectors.length,
-      DEADZONE_R,
+      activeDeadzone,
     );
-  }, [sectors.length, state]);
+  }, [activeDeadzone, sectors.length, state]);
 
   const executeSectorRef = useRef<(item: RadialSectorItem) => void>(() => {});
   executeSectorRef.current = (item: RadialSectorItem) => {
@@ -266,54 +282,75 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
     }
   };
 
-  // Gesture release selection (slide-and-release during touch/mouse long-press)
+  const latestRef = useRef({
+    state,
+    sectors,
+    onReleaseGesturePin,
+    activeDeadzone,
+  });
+  latestRef.current = {
+    state,
+    sectors,
+    onReleaseGesturePin,
+    activeDeadzone,
+  };
+
+  // Register synchronous window-capture release callback once so even 1ms flick-and-release never misses pointerup
   useEffect(() => {
-    if (!state || !state.gestureActive) return;
+    if (!onRegisterGestureCallbacks) return;
+    onRegisterGestureCallbacks({
+      onRelease: (clientX, clientY, pointerId) => {
+        const { state: s, sectors: list, onReleaseGesturePin: pin, activeDeadzone: dz } =
+          latestRef.current;
+        if (!s || !s.gestureActive) return;
+        if (s.activePointerId !== null && pointerId !== s.activePointerId) return;
+        const res = resolveRadialSelection(
+          clientX,
+          clientY,
+          s.centerX,
+          s.centerY,
+          list.length,
+          dz,
+        );
+        if (res.index >= 0 && list[res.index]) {
+          executeSectorRef.current(list[res.index]);
+        } else {
+          pin();
+        }
+      },
+      onCancel: (pointerId) => {
+        const { state: s, onReleaseGesturePin: pin } = latestRef.current;
+        if (!s || !s.gestureActive) return;
+        if (s.activePointerId !== null && pointerId !== s.activePointerId) return;
+        pin();
+      },
+    });
+    return () => onRegisterGestureCallbacks(null);
+  }, [onRegisterGestureCallbacks]);
 
-    const handleGestureRelease = (e: PointerEvent) => {
-      if (
-        state.activePointerId !== null &&
-        e.pointerId !== state.activePointerId
-      ) {
-        return;
-      }
-      const res = resolveRadialSelection(
-        e.clientX,
-        e.clientY,
-        state.centerX,
-        state.centerY,
-        sectors.length,
-        DEADZONE_R,
-      );
-      if (res.index >= 0 && sectors[res.index]) {
-        executeSectorRef.current(sectors[res.index]);
-      } else {
-        // Released in center dead-zone: keep the radial wheel pinned so the user can tap any sector
-        onReleaseGesturePin();
-      }
-    };
-
-    const handleGestureCancel = (e: PointerEvent) => {
-      if (
-        state.activePointerId !== null &&
-        e.pointerId !== state.activePointerId
-      ) {
-        return;
-      }
-      onReleaseGesturePin();
-    };
-
-    window.addEventListener('pointerup', handleGestureRelease, { capture: true });
-    window.addEventListener('pointercancel', handleGestureCancel, { capture: true });
-    return () => {
-      window.removeEventListener('pointerup', handleGestureRelease, true);
-      window.removeEventListener('pointercancel', handleGestureCancel, true);
-    };
-  }, [onReleaseGesturePin, sectors, state]);
-
-  // Dismiss on outside pointerdown
+  // Continuous fluid sub-ring drill-down: sweep across outer rim or dwell 220ms on a `sub:*` sector without releasing
+  const hoveredSectorId = selection.index >= 0 ? sectors[selection.index]?.id ?? null : null;
+  const isGestureActive = Boolean(state?.gestureActive);
+  const isOuterRimCross = selection.dist >= OUTER_R - 6;
   useEffect(() => {
-    if (!state || state.gestureActive) return;
+    if (!isGestureActive || !hoveredSectorId || !hoveredSectorId.startsWith('sub:')) {
+      return;
+    }
+    const subGroup = hoveredSectorId.split(':')[1] as RadialMenuGroup;
+    if (isOuterRimCross) {
+      onSwitchGroup(subGroup, { keepGestureActive: true, recenterAtPointer: true });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      onSwitchGroup(subGroup, { keepGestureActive: true, recenterAtPointer: true });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [hoveredSectorId, isGestureActive, isOuterRimCross, onSwitchGroup]);
+
+  // Dismiss on outside pointerdown when pinned/open without active drag
+  const shouldListenOutsideDismiss = Boolean(state && !state.gestureActive);
+  useEffect(() => {
+    if (!shouldListenOutsideDismiss) return;
     const handleOutside = (e: PointerEvent) => {
       if (hostRef.current && !hostRef.current.contains(e.target as Node)) {
         onClose();
@@ -321,7 +358,7 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
     };
     window.addEventListener('pointerdown', handleOutside, { capture: true });
     return () => window.removeEventListener('pointerdown', handleOutside, true);
-  }, [onClose, state]);
+  }, [onClose, shouldListenOutsideDismiss]);
 
   if (!state || sectors.length === 0) return null;
 
@@ -333,31 +370,72 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
   const rayEndY = svgCenter + Math.sin(selection.angleRad) * rayClampedDist;
 
   return (
-    <div
-      ref={hostRef}
-      data-testid="radial-marking-menu"
-      data-radial-group-open={state.group}
-      onContextMenu={(e) => {
-        if (
-          e.target instanceof Element &&
-          e.target.closest('[data-native-context-target="true"]')
-        ) {
-          return;
-        }
-        e.preventDefault();
-      }}
-      style={{
-        left: `${state.centerX - size * 0.5}px`,
-        top: `${state.centerY - size * 0.5}px`,
-        width: `${size}px`,
-        height: `${size}px`,
-      }}
-      className="fixed z-50 select-none touch-none pointer-events-auto"
-    >
-      {/* Concentric CAD Radial Ring SVG */}
-      <svg
-        width={size}
-        height={size}
+    <>
+      <div
+        data-testid="radial-backdrop"
+        data-ui-viewport-shield="true"
+        onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!state.gestureActive) {
+            onClose();
+          }
+        }}
+        onPointerMove={(e) => {
+          e.stopPropagation();
+        }}
+        onPointerUp={(e) => {
+          e.stopPropagation();
+        }}
+        onWheel={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        className="fixed inset-0 z-[49] bg-slate-950/15 touch-none pointer-events-auto select-none"
+      />
+      <div
+        ref={hostRef}
+        data-testid="radial-marking-menu"
+        data-ui-viewport-shield="true"
+        data-radial-group-open={state.group}
+        onContextMenu={(e) => {
+          if (
+            e.target instanceof Element &&
+            e.target.closest('[data-native-context-target="true"]')
+          ) {
+            return;
+          }
+          e.preventDefault();
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerMove={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onWheel={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onTouchMove={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        style={{
+          left: `${state.centerX - size * 0.5}px`,
+          top: `${state.centerY - size * 0.5}px`,
+          width: `${size}px`,
+          height: `${size}px`,
+        }}
+        className="fixed z-50 select-none touch-none pointer-events-auto"
+      >
+        {/* Concentric CAD Radial Ring SVG */}
+        <svg
+          width={size}
+          height={size}
         viewBox={`0 0 ${size} ${size}`}
         className="absolute inset-0 overflow-visible drop-shadow-[0_12px_32px_rgba(0,0,0,0.85)]"
       >
@@ -548,19 +626,43 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
         )}
       </div>
 
-      {/* Floating Group Header Caption */}
+      {/* Floating Group Header Caption + Optional Fluid Mode Quick Toggle */}
       <div
         style={{
           left: `${svgCenter}px`,
-          top: `-22px`,
+          top: `-24px`,
           transform: 'translateX(-50%)',
         }}
-        className="absolute px-2 py-0.5 rounded-xs border border-cyan-500/45 bg-[#080d18]/95 text-[10px] font-mono-tabular text-cyan-200 whitespace-nowrap pointer-events-none shadow-md"
+        className={`absolute px-2 py-0.5 rounded-xs border border-cyan-500/45 bg-[#080d18]/95 text-[10px] font-mono-tabular text-cyan-200 whitespace-nowrap shadow-md flex items-center gap-1.5 ${
+          state.gestureActive ? 'pointer-events-none' : 'pointer-events-auto'
+        }`}
       >
-        {activeSector
-          ? `${GROUP_TITLE[state.group]} · ${activeSector.label}`
-          : `${GROUP_TITLE[state.group]}（滑动松手或点选）`}
+        <span>
+          {activeSector
+            ? `${GROUP_TITLE[state.group]} · ${activeSector.label}`
+            : state.trigger === 'fluid_drag'
+              ? `${GROUP_TITLE[state.group]} · 流畅拖向目标松手即生效`
+              : `${GROUP_TITLE[state.group]}（滑动松手或点选）`}
+        </span>
+        {!state.gestureActive && (
+          <button
+            type="button"
+            data-testid="radial-fluid-toggle-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFluidRadialDrag();
+            }}
+            className={`px-1 py-0.25 rounded-xs border text-[9px] cursor-pointer ${
+              fluidRadialDrag
+                ? 'border-cyan-400/70 bg-cyan-950/70 text-cyan-200'
+                : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {fluidRadialDrag ? '流畅拖出:开' : '流畅拖出:关'}
+          </button>
+        )}
       </div>
-    </div>
+      </div>
+    </>
   );
 };

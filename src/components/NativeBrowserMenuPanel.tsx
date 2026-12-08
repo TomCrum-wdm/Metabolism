@@ -72,14 +72,43 @@ export const NativeBrowserMenuPanel: React.FC<NativeBrowserMenuPanelProps> = ({
   };
 
   return (
-    <div
-      ref={panelRef}
-      data-testid="native-browser-menu-panel"
-      data-native-context-target="true"
-      data-allow-select="true"
-      style={{ left: `${position.x}px`, top: `${position.y}px` }}
-      className="fixed z-50 w-[276px] rounded-sm border border-amber-400/65 bg-[#0a0f1d]/97 backdrop-blur-md shadow-2xl text-slate-100 overflow-hidden"
-    >
+    <>
+      <div
+        data-testid="native-menu-backdrop"
+        data-ui-viewport-shield="true"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        onPointerMove={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onWheel={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        className="fixed inset-0 z-[49] bg-transparent touch-none pointer-events-auto"
+      />
+      <div
+        ref={panelRef}
+        data-testid="native-browser-menu-panel"
+        data-ui-viewport-shield="true"
+        data-native-context-target="true"
+        data-allow-select="true"
+        style={{ left: `${position.x}px`, top: `${position.y}px` }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerMove={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onWheel={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        className="fixed z-50 w-[276px] rounded-sm border border-amber-400/65 bg-[#0a0f1d]/97 backdrop-blur-md shadow-2xl text-slate-100 overflow-hidden"
+      >
       <div className="px-2.5 py-1.5 border-b border-slate-800 bg-[#11182b] flex items-center justify-between gap-2">
         <span className="font-display text-[11px] font-semibold text-amber-200 truncate">
           浏览器原生菜单
@@ -193,6 +222,7 @@ export const NativeBrowserMenuPanel: React.FC<NativeBrowserMenuPanelProps> = ({
           </span>
         </a>
       </div>
-    </div>
+      </div>
+    </>
   );
 };

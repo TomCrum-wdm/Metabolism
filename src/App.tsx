@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Minimize2 } from 'lucide-react';
 import {
   DEFAULT_BROWSER_ADAPT_CONFIG,
+  resolveBrowserAdaptConfig,
 } from './engine/browserAdapt';
 import { useBrowserPrecisionAdapt } from './hooks/useBrowserPrecisionAdapt';
 import { SmartShareModal } from './components/SmartShareModal';
@@ -236,6 +237,7 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     magmaInjectionTempK: 1480,
     fluidPressureScale: 1.0,
     mouseSensitivity: prefs.mouseSensitivity ?? 1.0,
+    detailJoystickSensitivity: prefs.detailJoystickSensitivity ?? 1.0,
     cameraDamping: prefs.cameraDamping ?? 1.0,
     fpsSpeedMult: prefs.fpsSpeedMult ?? 1.0,
     horizonStreamBudget: prefs.horizonStreamBudget ?? 1.0,
@@ -773,6 +775,7 @@ export default function App() {
       playerScale: config.playerScale,
       coordSystem: config.coordSystem,
       mouseSensitivity: config.mouseSensitivity,
+      detailJoystickSensitivity: config.detailJoystickSensitivity,
       cameraDamping: config.cameraDamping,
       fpsSpeedMult: config.fpsSpeedMult,
       horizonStreamBudget: config.horizonStreamBudget,
@@ -810,6 +813,7 @@ export default function App() {
     config.playerScale,
     config.coordSystem,
     config.mouseSensitivity,
+    config.detailJoystickSensitivity,
     config.cameraDamping,
     config.fpsSpeedMult,
     config.horizonStreamBudget,
@@ -824,6 +828,35 @@ export default function App() {
     config.simSubsystems,
     browserAdapt.adaptConfig,
   ]);
+
+  // Block 3D viewport interactions whenever UI menus, radial wheels, or modals are open
+  const uiBlocksViewport =
+    phase !== 'playing' ||
+    Boolean(browserAdapt.radialMenu) ||
+    Boolean(browserAdapt.contextMenu) ||
+    Boolean(browserAdapt.nativeMenuPanel) ||
+    shareModalOpen ||
+    seedModalOpen ||
+    mapsOpen ||
+    Boolean(mobileSheet);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      if (uiBlocksViewport) {
+        document.documentElement.dataset.tsViewportBlocked = 'true';
+      } else {
+        delete document.documentElement.dataset.tsViewportBlocked;
+      }
+    }
+    if (uiBlocksViewport) {
+      engineRef.current?.cancelActiveViewportInteractions();
+    }
+    return () => {
+      if (typeof document !== 'undefined') {
+        delete document.documentElement.dataset.tsViewportBlocked;
+      }
+    };
+  }, [uiBlocksViewport]);
 
   // Sync 3D surveying pins/transect/borehole/clinometer overlays to engine
   useEffect(() => {
@@ -2655,6 +2688,10 @@ export default function App() {
           touchActionMode={touchActionMode}
           dockOpen={dockOpen}
           orbitCameraUnlocked={Boolean(config.orbitCameraUnlocked)}
+          detailJoystickSensitivity={config.detailJoystickSensitivity ?? 1.0}
+          onChangeDetailJoystickSensitivity={(sens) =>
+            handleUpdateConfig({ detailJoystickSensitivity: sens })
+          }
           onChangeTouchActionMode={setTouchActionMode}
           onJoystickMove={(x, y) =>
             engineRef.current?.setVirtualJoystick(x, y)
@@ -2782,6 +2819,7 @@ export default function App() {
         simPaused={config.simPaused}
         fullscreenMode={browserAdapt.fullscreenMode}
         iconOnlyMode={effectiveIconOnlyMode}
+        fluidRadialDrag={browserAdapt.adaptConfig.fluidRadialDrag}
         onFocusHere={() => engineRef.current?.focusCameraAtPointer()}
         onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
         onNextCameraMode={() =>
@@ -2802,6 +2840,16 @@ export default function App() {
         onOpenSmartShare={() => setShareModalOpen(true)}
         onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
         onToggleIconOnly={handleToggleIconOnlyMode}
+        onToggleFluidRadialDrag={() => {
+          const current = resolveBrowserAdaptConfig(configRef.current.browserAdapt);
+          const nextVal = !current.fluidRadialDrag;
+          handleUpdateConfig({ browserAdapt: { ...current, fluidRadialDrag: nextVal } });
+          notifyPrecisionToast(
+            nextVal
+              ? '已开启流畅模式径向菜单：从按钮直接拉出并松手即可触发'
+              : '已切换为经典长按/右键圆环模式',
+          );
+        }}
         onOpenBrowserSettings={() => {
           if (phaseRef.current !== 'playing') {
             setPhase('playing');
@@ -2832,6 +2880,7 @@ export default function App() {
         simPaused={config.simPaused}
         isFullscreen={browserAdapt.fullscreenMode !== 'off'}
         iconOnlyMode={effectiveIconOnlyMode}
+        fluidRadialDrag={browserAdapt.adaptConfig.fluidRadialDrag}
         onSelectCameraMode={(mode) => handleUpdateConfig({ cameraMode: mode })}
         onSelectLocomotionMode={handleChangeLocomotionMode}
         onSelectTerrainOverlay={(mode) => handleUpdateConfig({ terrainOverlay: mode })}
@@ -2846,7 +2895,18 @@ export default function App() {
           handleUpdateConfig({ simPaused: !configRef.current.simPaused })
         }
         onShowNativeBrowserMenu={(x, y) => browserAdapt.openNativeBrowserMenuPanel(x, y)}
+        onToggleFluidRadialDrag={() => {
+          const current = resolveBrowserAdaptConfig(configRef.current.browserAdapt);
+          const nextVal = !current.fluidRadialDrag;
+          handleUpdateConfig({ browserAdapt: { ...current, fluidRadialDrag: nextVal } });
+          notifyPrecisionToast(
+            nextVal
+              ? '已开启流畅模式径向菜单：从按钮直接拉出并松手即可触发'
+              : '已切换为经典长按/右键圆环模式',
+          );
+        }}
         onSwitchGroup={browserAdapt.switchRadialGroup}
+        onRegisterGestureCallbacks={browserAdapt.registerRadialGestureCallbacks}
         onReleaseGesturePin={browserAdapt.releaseRadialGesturePin}
         onClose={browserAdapt.closeRadialMenu}
       />

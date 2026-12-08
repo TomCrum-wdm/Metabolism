@@ -8,6 +8,7 @@ export interface BrowserAdaptConfig {
   disableBrowserGestures: boolean;
   forceFullscreenFallback: boolean;
   visualViewportLock: boolean;
+  fluidRadialDrag: boolean;
 }
 
 export const DEFAULT_BROWSER_ADAPT_CONFIG: BrowserAdaptConfig = {
@@ -17,6 +18,7 @@ export const DEFAULT_BROWSER_ADAPT_CONFIG: BrowserAdaptConfig = {
   disableBrowserGestures: true,
   forceFullscreenFallback: true,
   visualViewportLock: true,
+  fluidRadialDrag: true,
 };
 
 export type FullscreenRuntimeMode = 'off' | 'native' | 'software';
@@ -73,6 +75,8 @@ export function resolveBrowserAdaptConfig(
       DEFAULT_BROWSER_ADAPT_CONFIG.forceFullscreenFallback,
     visualViewportLock:
       partial?.visualViewportLock ?? DEFAULT_BROWSER_ADAPT_CONFIG.visualViewportLock,
+    fluidRadialDrag:
+      partial?.fluidRadialDrag ?? DEFAULT_BROWSER_ADAPT_CONFIG.fluidRadialDrag,
   };
 }
 
@@ -225,6 +229,34 @@ export function isEditableOrSelectableTarget(target: EventTarget | null): boolea
       return true;
     }
   }
+  return false;
+}
+
+export function isNoContextMenuTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as HTMLElement & { nodeType?: number; parentElement?: HTMLElement | null };
+  const element: HTMLElement | null =
+    el.nodeType === 3 ? el.parentElement ?? null : (el as HTMLElement);
+  if (!element || typeof element.closest !== 'function') return false;
+  return Boolean(
+    element.closest('[data-no-context-menu="true"], [data-testid="touch-controls-overlay"]'),
+  );
+}
+
+export function shouldBlockViewportStartOrWheel(
+  targetIsCanvas: boolean,
+  viewportBlockedByUi: boolean,
+): boolean {
+  return viewportBlockedByUi || !targetIsCanvas;
+}
+
+export function shouldBlockViewportMove(
+  targetIsCanvas: boolean,
+  viewportBlockedByUi: boolean,
+  hasActiveCanvasDrag: boolean,
+): boolean {
+  if (viewportBlockedByUi) return true;
+  if (!hasActiveCanvasDrag && !targetIsCanvas) return true;
   return false;
 }
 
@@ -461,6 +493,7 @@ export function applyBrowserAdaptToDocument(
   root.setAttribute('data-ts-no-zoom', cfg.disableBrowserZoom ? 'true' : 'false');
   root.setAttribute('data-ts-no-select', cfg.disableTextSelection ? 'true' : 'false');
   root.setAttribute('data-ts-no-gestures', cfg.disableBrowserGestures ? 'true' : 'false');
+  root.setAttribute('data-ts-fluid-radial', cfg.fluidRadialDrag ? 'true' : 'false');
   root.setAttribute(
     'data-ts-forced-fullscreen',
     fullscreenMode === 'software' || fullscreenMode === 'native' ? 'true' : 'false',

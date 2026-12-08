@@ -10,16 +10,19 @@ import {
   FullscreenRuntimeMode,
   getActiveFullscreenElement,
   isEditableOrSelectableTarget,
+  isNoContextMenuTarget,
   resolveBrowserAdaptConfig,
   resolveFullscreenStrategy,
   shouldBlockEdgeSwipeStart,
   syncVisualViewportCssVar,
 } from '../engine/browserAdapt';
 import {
+  canFluidPullRadialFromTarget,
   clampRadialHubCenter,
   isRadialLongPressExemptTarget,
   RadialMenuGroup,
   resolveRadialGroupFromTarget,
+  shouldAllowUiRadialGestureStart,
 } from '../engine/radialMenu';
 
 export interface CustomContextMenuState {
@@ -36,7 +39,12 @@ export interface RadialMenuState {
   pointerY: number;
   gestureActive: boolean;
   activePointerId: number | null;
-  trigger: 'longpress' | 'rightclick' | 'menu';
+  trigger: 'longpress' | 'rightclick' | 'menu' | 'fluid_drag';
+}
+
+export interface RadialGestureCallbacks {
+  onRelease: (clientX: number, clientY: number, pointerId: number) => void;
+  onCancel: (pointerId: number) => void;
 }
 
 export interface BrowserPrecisionAdaptState {
@@ -53,9 +61,13 @@ export interface BrowserPrecisionAdaptState {
     group: RadialMenuGroup,
     rawX?: number,
     rawY?: number,
-    trigger?: 'longpress' | 'rightclick' | 'menu',
+    trigger?: 'longpress' | 'rightclick' | 'menu' | 'fluid_drag',
   ) => void;
-  switchRadialGroup: (group: RadialMenuGroup) => void;
+  switchRadialGroup: (
+    group: RadialMenuGroup,
+    opts?: { keepGestureActive?: boolean; recenterAtPointer?: boolean },
+  ) => void;
+  registerRadialGestureCallbacks: (cbs: RadialGestureCallbacks | null) => void;
   releaseRadialGesturePin: () => void;
   closeRadialMenu: () => void;
   openNativeBrowserMenuPanel: (rawX?: number, rawY?: number) => void;
@@ -72,6 +84,7 @@ const CONTEXT_MENU_EST_WIDTH = 276;
 const CONTEXT_MENU_EST_HEIGHT = 360;
 const RADIAL_OUTER_CLAMP_RADIUS = 148;
 const LONG_PRESS_DELAY_MS = 380;
+const FLUID_PULL_THRESHOLD_PX = 14;
 
 export function useBrowserPrecisionAdapt(
   partialConfig: Partial<BrowserAdaptConfig> | undefined,
@@ -101,6 +114,7 @@ export function useBrowserPrecisionAdapt(
 
   const radialMenuRef = useRef<RadialMenuState | null>(null);
   radialMenuRef.current = radialMenu;
+  const radialGestureCallbacksRef = useRef<RadialGestureCallbacks | null>(null);
 
   const nativeContextArmedRef = useRef(false);
   const nativeContextArmTimerRef = useRef<number | null>(null);
@@ -131,6 +145,7 @@ export function useBrowserPrecisionAdapt(
     startY: number;
     pointerType: string;
     target: EventTarget | null;
+    fluidEligible: boolean;
   }>({
     timerId: null,
     pointerId: null,
@@ -138,6 +153,7 @@ export function useBrowserPrecisionAdapt(
     startY: 0,
     pointerType: 'mouse',
     target: null,
+    fluidEligible: false,
   });
 
   const clearPendingLongPress = useCallback(() => {
@@ -147,6 +163,7 @@ export function useBrowserPrecisionAdapt(
     }
     longPressRef.current.pointerId = null;
     longPressRef.current.target = null;
+    longPressRef.current.fluidEligible = false;
   }, []);
 
   const clearNativeContextArm = useCallback(() => {
@@ -190,6 +207,9 @@ export function useBrowserPrecisionAdapt(
         vw,
         vh,
       );
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.tsMenuOpen = 'true';
+      }
       armNativeContextMenuOnce();
       setNativeMenuPanel({ x: pos.x, y: pos.y });
     },
@@ -205,7 +225,7 @@ export function useBrowserPrecisionAdapt(
       group: RadialMenuGroup,
       rawX?: number,
       rawY?: number,
-      trigger: 'longpress' | 'rightclick' | 'menu' = 'menu',
+      trigger: 'longpress' | 'rightclick' | 'menu' | 'fluid_drag' = 'menu',
     ) => {
       const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
       const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
@@ -218,47 +238,87 @@ export function useBrowserPrecisionAdapt(
         vw,
         vh,
       );
-      setContextMenu(null);
-      setRadialMenu({
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.tsMenuOpen = 'true';
+        if (trigger === 'longpress' || trigger === 'fluid_drag') {
+          document.documentElement.dataset.tsRadialActive = 'true';
+        }
+      }
+      const nextRadial: RadialMenuState = {
         group,
         centerX: center.x,
         centerY: center.y,
         pointerX: targetX,
         pointerY: targetY,
-        gestureActive: trigger === 'longpress',
+        gestureActive: trigger === 'longpress' || trigger === 'fluid_drag',
         activePointerId: null,
         trigger,
-      });
+      };
+      radialMenuRef.current = nextRadial;
+      setContextMenu(null);
+      setRadialMenu(nextRadial);
     },
     [],
   );
 
-  const switchRadialGroup = useCallback((group: RadialMenuGroup) => {
-    setRadialMenu((prev) =>
-      prev
-        ? {
-            ...prev,
-            group,
-            pointerX: prev.centerX,
-            pointerY: prev.centerY,
-          }
-        : null,
-    );
+  const switchRadialGroup = useCallback(
+    (
+      group: RadialMenuGroup,
+      opts?: { keepGestureActive?: boolean; recenterAtPointer?: boolean },
+    ) => {
+      const cur = radialMenuRef.current;
+      if (!cur) return;
+      const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+      const nextCenter = opts?.recenterAtPointer
+        ? clampRadialHubCenter(cur.pointerX, cur.pointerY, RADIAL_OUTER_CLAMP_RADIUS, vw, vh)
+        : { x: cur.centerX, y: cur.centerY };
+      const keep = Boolean(opts?.keepGestureActive && cur.gestureActive);
+      const next: RadialMenuState = {
+        ...cur,
+        group,
+        centerX: nextCenter.x,
+        centerY: nextCenter.y,
+        pointerX: opts?.recenterAtPointer ? cur.pointerX : nextCenter.x,
+        pointerY: opts?.recenterAtPointer ? cur.pointerY : nextCenter.y,
+        gestureActive: keep,
+        activePointerId: keep ? cur.activePointerId : null,
+      };
+      radialMenuRef.current = next;
+      if (!keep && typeof document !== 'undefined') {
+        delete document.documentElement.dataset.tsRadialActive;
+      }
+      setRadialMenu(next);
+    },
+    [],
+  );
+
+  const registerRadialGestureCallbacks = useCallback((cbs: RadialGestureCallbacks | null) => {
+    radialGestureCallbacksRef.current = cbs;
   }, []);
 
   const releaseRadialGesturePin = useCallback(() => {
-    setRadialMenu((prev) =>
-      prev
-        ? {
-            ...prev,
-            gestureActive: false,
-            activePointerId: null,
-          }
-        : null,
-    );
+    const cur = radialMenuRef.current;
+    if (!cur) return;
+    const next: RadialMenuState = {
+      ...cur,
+      gestureActive: false,
+      activePointerId: null,
+    };
+    radialMenuRef.current = next;
+    if (typeof document !== 'undefined') {
+      delete document.documentElement.dataset.tsRadialActive;
+    }
+    setRadialMenu(next);
   }, []);
 
-  const closeRadialMenu = useCallback(() => setRadialMenu(null), []);
+  const closeRadialMenu = useCallback(() => {
+    radialMenuRef.current = null;
+    if (typeof document !== 'undefined') {
+      delete document.documentElement.dataset.tsRadialActive;
+    }
+    setRadialMenu(null);
+  }, []);
 
   // Apply root attributes, viewport meta, and VisualViewport dimensions
   useEffect(() => {
@@ -270,6 +330,18 @@ export function useBrowserPrecisionAdapt(
       viewportHeight: dims.height,
     });
   }, [adaptConfig, fullscreenMode]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (radialMenu || contextMenu || nativeMenuPanel) {
+      document.documentElement.dataset.tsMenuOpen = 'true';
+    } else {
+      delete document.documentElement.dataset.tsMenuOpen;
+    }
+    return () => {
+      delete document.documentElement.dataset.tsMenuOpen;
+    };
+  }, [contextMenu, nativeMenuPanel, radialMenu]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -332,11 +404,14 @@ export function useBrowserPrecisionAdapt(
       );
     };
 
-    const isInsideRadialMenu = (target: EventTarget | null): boolean => {
+    const isInsideFloatingMenu = (target: EventTarget | null): boolean => {
       if (!target || typeof target !== 'object') return false;
       const el = target as HTMLElement;
       return Boolean(
-        typeof el.closest === 'function' && el.closest('[data-testid="radial-marking-menu"]'),
+        typeof el.closest === 'function' &&
+          el.closest(
+            '[data-testid="radial-marking-menu"], [data-testid="custom-context-menu"], [data-testid="native-browser-menu-panel"]',
+          ),
       );
     };
 
@@ -404,6 +479,10 @@ export function useBrowserPrecisionAdapt(
     };
 
     const handleDragStart = (e: DragEvent) => {
+      if (radialMenuRef.current?.gestureActive || longPressRef.current.fluidEligible) {
+        e.preventDefault();
+        return;
+      }
       if (!adaptRef.current.disableBrowserGestures) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.draggable || target.closest('[draggable="true"]'))) {
@@ -439,6 +518,7 @@ export function useBrowserPrecisionAdapt(
       ) {
         activeCanvasPrimaryPointersRef.current.add(e.pointerId);
         clearPendingLongPress();
+        radialMenuRef.current = null;
         setContextMenu(null);
         setRadialMenu(null);
         setNativeMenuPanel(null);
@@ -446,8 +526,19 @@ export function useBrowserPrecisionAdapt(
 
       if (e.button === 2) {
         clearPendingLongPress();
+        if (isNoContextMenuTarget(e.target)) {
+          e.preventDefault();
+          e.stopPropagation();
+          rightButtonGestureRef.current.active = false;
+          radialMenuRef.current = null;
+          setContextMenu(null);
+          setRadialMenu(null);
+          setNativeMenuPanel(null);
+          return;
+        }
         if (isToolUsageActive(e.buttons)) {
           rightButtonGestureRef.current.active = false;
+          radialMenuRef.current = null;
           setContextMenu(null);
           setRadialMenu(null);
           setNativeMenuPanel(null);
@@ -463,15 +554,21 @@ export function useBrowserPrecisionAdapt(
         return;
       }
 
-      // Long-press on UI triggers Radial Marking Menu ("多功能圆盘") for touch & mouse
+      // Long-press or immediate fluid pull-out on UI triggers Radial Marking Menu ("多功能圆盘")
       if (
-        !nativeContextArmedRef.current &&
-        !isToolUsageActive(e.buttons) &&
-        (e.button === 0 || e.pointerType === 'touch' || e.pointerType === 'pen') &&
-        e.isPrimary &&
-        !isInsideRadialMenu(e.target) &&
-        !isRadialLongPressExemptTarget(e.target) &&
-        !onCanvas
+        shouldAllowUiRadialGestureStart({
+          nativeContextArmed: nativeContextArmedRef.current,
+          activeCanvasToolPointers: activeCanvasPrimaryPointersRef.current.size,
+          domToolActive:
+            typeof document !== 'undefined' &&
+            document.documentElement.dataset.tsToolActive === 'true',
+          button: e.button,
+          pointerType: e.pointerType,
+          isPrimary: e.isPrimary,
+          insideFloatingMenu: isInsideFloatingMenu(e.target),
+          exemptTarget: isRadialLongPressExemptTarget(e.target),
+          onCanvas,
+        })
       ) {
         clearPendingLongPress();
         const startX = e.clientX;
@@ -479,6 +576,10 @@ export function useBrowserPrecisionAdapt(
         const pointerId = e.pointerId;
         const pointerType = e.pointerType;
         const target = e.target;
+        const fluidEligible = Boolean(
+          adaptRef.current.fluidRadialDrag &&
+            canFluidPullRadialFromTarget(target, pointerType),
+        );
         const timerId = window.setTimeout(() => {
           if (longPressRef.current.pointerId !== pointerId) return;
           longPressRef.current.timerId = null;
@@ -494,8 +595,11 @@ export function useBrowserPrecisionAdapt(
           );
           suppressNextClickUntilRef.current = performance.now() + 650;
           lastLongPressOpenAtRef.current = performance.now();
-          setContextMenu(null);
-          setRadialMenu({
+          if (typeof document !== 'undefined') {
+            document.documentElement.dataset.tsMenuOpen = 'true';
+            document.documentElement.dataset.tsRadialActive = 'true';
+          }
+          const nextRadial: RadialMenuState = {
             group,
             centerX: center.x,
             centerY: center.y,
@@ -504,7 +608,10 @@ export function useBrowserPrecisionAdapt(
             gestureActive: true,
             activePointerId: pointerId,
             trigger: 'longpress',
-          });
+          };
+          radialMenuRef.current = nextRadial;
+          setContextMenu(null);
+          setRadialMenu(nextRadial);
         }, LONG_PRESS_DELAY_MS);
 
         longPressRef.current = {
@@ -514,6 +621,7 @@ export function useBrowserPrecisionAdapt(
           startY,
           pointerType,
           target,
+          fluidEligible,
         };
       }
     };
@@ -528,7 +636,46 @@ export function useBrowserPrecisionAdapt(
 
       const lp = longPressRef.current;
       if (lp.timerId !== null && lp.pointerId === e.pointerId) {
-        if (Math.hypot(e.clientX - lp.startX, e.clientY - lp.startY) >= 10) {
+        const moved = Math.hypot(e.clientX - lp.startX, e.clientY - lp.startY);
+        if (lp.fluidEligible && adaptRef.current.fluidRadialDrag) {
+          if (moved >= FLUID_PULL_THRESHOLD_PX) {
+            const pullStartX = lp.startX;
+            const pullStartY = lp.startY;
+            const pullTarget = lp.target;
+            clearPendingLongPress();
+            const group: RadialMenuGroup = resolveRadialGroupFromTarget(pullTarget) ?? 'ui_hub';
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 800;
+            const center = clampRadialHubCenter(
+              pullStartX,
+              pullStartY,
+              RADIAL_OUTER_CLAMP_RADIUS,
+              vw,
+              vh,
+            );
+            suppressNextClickUntilRef.current = performance.now() + 800;
+            lastLongPressOpenAtRef.current = performance.now();
+            if (typeof document !== 'undefined') {
+              document.documentElement.dataset.tsMenuOpen = 'true';
+              document.documentElement.dataset.tsRadialActive = 'true';
+            }
+            const nextRadial: RadialMenuState = {
+              group,
+              centerX: center.x,
+              centerY: center.y,
+              pointerX: e.clientX,
+              pointerY: e.clientY,
+              gestureActive: true,
+              activePointerId: e.pointerId,
+              trigger: 'fluid_drag',
+            };
+            radialMenuRef.current = nextRadial;
+            setContextMenu(null);
+            setNativeMenuPanel(null);
+            setRadialMenu(nextRadial);
+            return;
+          }
+        } else if (moved >= 10) {
           clearPendingLongPress();
         }
       }
@@ -536,15 +683,13 @@ export function useBrowserPrecisionAdapt(
       const rm = radialMenuRef.current;
       if (rm) {
         if (!rm.gestureActive || rm.activePointerId === e.pointerId || rm.activePointerId === null) {
-          setRadialMenu((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  pointerX: e.clientX,
-                  pointerY: e.clientY,
-                }
-              : null,
-          );
+          const nextRm: RadialMenuState = {
+            ...rm,
+            pointerX: e.clientX,
+            pointerY: e.clientY,
+          };
+          radialMenuRef.current = nextRm;
+          setRadialMenu(nextRm);
         }
       }
     };
@@ -555,6 +700,21 @@ export function useBrowserPrecisionAdapt(
       }
       if (longPressRef.current.pointerId === e.pointerId) {
         clearPendingLongPress();
+      }
+      const rm = radialMenuRef.current;
+      if (
+        rm?.gestureActive &&
+        (rm.activePointerId === null || rm.activePointerId === e.pointerId)
+      ) {
+        suppressNextClickUntilRef.current = Math.max(
+          suppressNextClickUntilRef.current,
+          performance.now() + 350,
+        );
+        if (e.type === 'pointercancel') {
+          radialGestureCallbacksRef.current?.onCancel(e.pointerId);
+        } else {
+          radialGestureCallbacksRef.current?.onRelease(e.clientX, e.clientY, e.pointerId);
+        }
       }
     };
 
@@ -571,6 +731,17 @@ export function useBrowserPrecisionAdapt(
       const onCanvas = isCanvasTarget(e.target);
       const draggedCanvas = g.onCanvas && g.moved;
       rightButtonGestureRef.current.active = false;
+
+      // -1. Unconditionally block ALL context menus (custom, radial, native) on touch widgets/sliders
+      if (isNoContextMenuTarget(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        radialMenuRef.current = null;
+        setContextMenu(null);
+        setRadialMenu(null);
+        setNativeMenuPanel(null);
+        return;
+      }
 
       // 0. While actively using a tool (left-hold / touch sculpt / tractor / active stroke),
       // NEVER allow ANY right-click menu (custom, radial, or native) to pop up.
@@ -646,6 +817,9 @@ export function useBrowserPrecisionAdapt(
             vw,
             vh,
           );
+          if (typeof document !== 'undefined') {
+            document.documentElement.dataset.tsMenuOpen = 'true';
+          }
           setContextMenu(null);
           setNativeMenuPanel(null);
           setRadialMenu({
@@ -663,6 +837,9 @@ export function useBrowserPrecisionAdapt(
       }
 
       // 4. Otherwise open context-aware CustomContextMenu (viewport menu on canvas vs UI menu on UI)
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.tsMenuOpen = 'true';
+      }
       setRadialMenu(null);
       setNativeMenuPanel(null);
       const vw = window.innerWidth || 1280;
@@ -831,6 +1008,7 @@ export function useBrowserPrecisionAdapt(
     closeContextMenu,
     openRadialMenu,
     switchRadialGroup,
+    registerRadialGestureCallbacks,
     releaseRadialGesturePin,
     closeRadialMenu,
     openNativeBrowserMenuPanel,

@@ -41,6 +41,20 @@ html[data-ts-no-gestures='true'] body {
   touch-action: manipulation;
 }
 
+html[data-ts-fluid-radial='true'] [data-radial-pull='true'],
+html[data-ts-fluid-radial='true'] [data-radial-pull='true'] *,
+html[data-ts-fluid-radial='true'] [data-radial-group]:not(.overflow-y-auto):not(.overflow-auto) > button,
+html[data-ts-fluid-radial='true'] button:not(.overflow-y-auto *):not(.overflow-auto *):not([data-radial-scroll-host='true'] *),
+html[data-ts-fluid-radial='true'] [role='button']:not(.overflow-y-auto *):not(.overflow-auto *):not([data-radial-scroll-host='true'] *) {
+  touch-action: none;
+}
+
+html[data-ts-fluid-radial='true'] .overflow-y-auto button:not([data-radial-pull='true']),
+html[data-ts-fluid-radial='true'] .overflow-auto button:not([data-radial-pull='true']),
+html[data-ts-fluid-radial='true'] [data-radial-scroll-host='true'] button:not([data-radial-pull='true']) {
+  touch-action: pan-y;
+}
+
 html[data-ts-radial-active='true'],
 html[data-ts-radial-active='true'] body,
 html[data-ts-radial-active='true'] * {
@@ -77,6 +91,14 @@ select,
   user-select: text !important;
   -webkit-user-select: text !important;
   -webkit-touch-callout: default !important;
+}
+
+[data-no-context-menu='true'],
+[data-no-context-menu='true'] * {
+  -webkit-touch-callout: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  touch-action: none;
 }
 
 .font-display {

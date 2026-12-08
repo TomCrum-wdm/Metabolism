@@ -247,9 +247,73 @@ export function isRadialLongPressExemptTarget(target: EventTarget | null): boole
   if (element.isContentEditable) return true;
   return Boolean(
     element.closest(
-      'input, textarea, select, [contenteditable="true"], [data-allow-select="true"], [data-testid="planet-canvas-mount"], [data-testid="touch-controls-overlay"], [data-radial-ignore="true"], [draggable="true"]',
+      'input, textarea, select, [contenteditable="true"], [data-allow-select="true"], [data-testid="planet-canvas-mount"], [data-testid="touch-controls-overlay"], [data-no-context-menu="true"], [data-radial-ignore="true"], [data-slider-workbench-host="true"], [draggable="true"]',
     ),
   );
+}
+
+/**
+ * Determine if pressing and immediately dragging out (`>= 14px`) from a UI button
+ * should spawn the fluid-mode radial menu centered at the press origin.
+ */
+export function canFluidPullRadialFromTarget(
+  target: EventTarget | null,
+  pointerType = 'mouse',
+): boolean {
+  if (isRadialLongPressExemptTarget(target)) return false;
+  if (!target || typeof target !== 'object') return false;
+  const el = target as HTMLElement & { nodeType?: number; parentElement?: HTMLElement | null };
+  const element: HTMLElement | null =
+    el.nodeType === 3 ? el.parentElement ?? null : (el as HTMLElement);
+  if (!element || typeof element.closest !== 'function') return false;
+
+  const triggerEl = element.closest(
+    '[data-radial-group], [data-radial-pull="true"], button, [role="button"]',
+  ) as HTMLElement | null;
+  if (!triggerEl) return false;
+  if (
+    typeof triggerEl.hasAttribute === 'function' &&
+    (triggerEl.hasAttribute('disabled') || triggerEl.getAttribute('aria-disabled') === 'true')
+  ) {
+    return false;
+  }
+
+  // On touch, allow vertical scroll lists/drawers to scroll normally unless explicitly marked [data-radial-pull="true"]
+  if (pointerType === 'touch') {
+    const explicitPull =
+      typeof triggerEl.closest === 'function' && Boolean(triggerEl.closest('[data-radial-pull="true"]'));
+    if (
+      !explicitPull &&
+      Boolean(element.closest('.overflow-y-auto, .overflow-auto, [data-radial-scroll-host="true"]'))
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Pure guard for whether a primary UI pointerdown should arm radial long-press / fluid pull-out.
+ * Deliberately ignores mouse `buttons & 1` bitmask because primary pointerdown always has bit 1 set.
+ */
+export function shouldAllowUiRadialGestureStart(opts: {
+  nativeContextArmed: boolean;
+  activeCanvasToolPointers: number;
+  domToolActive: boolean;
+  button: number;
+  pointerType: string;
+  isPrimary: boolean;
+  insideFloatingMenu: boolean;
+  exemptTarget: boolean;
+  onCanvas: boolean;
+}): boolean {
+  if (opts.nativeContextArmed) return false;
+  if (opts.activeCanvasToolPointers > 0 || opts.domToolActive) return false;
+  if (opts.button !== 0 && opts.pointerType !== 'touch' && opts.pointerType !== 'pen') return false;
+  if (!opts.isPrimary) return false;
+  if (opts.insideFloatingMenu || opts.exemptTarget || opts.onCanvas) return false;
+  return true;
 }
 
 export function buildCameraRadialSectors(current: CameraMode): RadialSectorItem[] {

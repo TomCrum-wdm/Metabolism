@@ -70,6 +70,43 @@ export function computeDetailCameraOptics(
   };
 }
 
+export const MIN_DETAIL_JOYSTICK_SENS = 0.05;
+export const MAX_DETAIL_JOYSTICK_SENS = 3.0;
+export const DEFAULT_DETAIL_JOYSTICK_SENS = 1.0;
+
+export function clampDetailJoystickSensitivity(sens: number | undefined): number {
+  if (typeof sens !== 'number' || !Number.isFinite(sens)) {
+    return DEFAULT_DETAIL_JOYSTICK_SENS;
+  }
+  return clamp(sens, MIN_DETAIL_JOYSTICK_SENS, MAX_DETAIL_JOYSTICK_SENS);
+}
+
+/**
+ * Updates only scalar zoom distance for Detail Camera without shifting detailTarget/normal,
+ * ensuring zooming in stays strictly locked onto the same inspected spot.
+ */
+export function computeDetailZoomViewDist(
+  curViewDist: number,
+  zoomDelta: number,
+  baseRadius: number,
+  nativeVoxelSize: number,
+): number {
+  const minDetail = Math.max(nativeVoxelSize * 0.45, 1e-8);
+  const maxDetail = Math.max(minDetail * 1.1, baseRadius * 6.0);
+  const safeCur = Number.isFinite(curViewDist) && curViewDist > 0 ? curViewDist : maxDetail * 0.25;
+  const safeDelta = Number.isFinite(zoomDelta) ? zoomDelta : 0;
+  return clamp(safeCur * Math.exp(safeDelta * 0.13), minDetail, maxDetail);
+}
+
+export function computeDetailPanSpeed(
+  detailViewDist: number,
+  nativeVoxelSize: number,
+  joystickSensitivity?: number,
+): number {
+  const baseSpeed = Math.max(detailViewDist * 0.65, nativeVoxelSize * 8);
+  return baseSpeed * clampDetailJoystickSensitivity(joystickSensitivity);
+}
+
 /**
  * Computes healthy PerspectiveCamera [near, far] planes keeping far/near within 24-bit
  * depth precision even at micro voxel magnification.

@@ -30,6 +30,7 @@ interface CustomContextMenuProps {
   simPaused: boolean;
   fullscreenMode: FullscreenRuntimeMode;
   iconOnlyMode: boolean;
+  fluidRadialDrag: boolean;
   onFocusHere: () => void;
   onLevelHorizon: () => void;
   onNextCameraMode: () => void;
@@ -44,6 +45,7 @@ interface CustomContextMenuProps {
   onOpenSmartShare: () => void;
   onToggleFullscreen: () => void;
   onToggleIconOnly: () => void;
+  onToggleFluidRadialDrag: () => void;
   onOpenBrowserSettings: () => void;
   onClose: () => void;
 }
@@ -54,6 +56,7 @@ export const CustomContextMenu: React.FC<CustomContextMenuProps> = ({
   simPaused,
   fullscreenMode,
   iconOnlyMode,
+  fluidRadialDrag,
   onFocusHere,
   onLevelHorizon,
   onNextCameraMode,
@@ -68,6 +71,7 @@ export const CustomContextMenu: React.FC<CustomContextMenuProps> = ({
   onOpenSmartShare,
   onToggleFullscreen,
   onToggleIconOnly,
+  onToggleFluidRadialDrag,
   onOpenBrowserSettings,
   onClose,
 }) => {
@@ -94,21 +98,52 @@ export const CustomContextMenu: React.FC<CustomContextMenuProps> = ({
   };
 
   return (
-    <div
-      ref={menuRef}
-      data-testid="custom-context-menu"
-      style={{ left: `${position.x}px`, top: `${position.y}px` }}
-      onContextMenu={(e) => {
-        if (
-          e.target instanceof Element &&
-          e.target.closest('[data-native-context-target="true"]')
-        ) {
-          return;
-        }
-        e.preventDefault();
-      }}
-      className="fixed z-50 w-[272px] rounded-sm border border-cyan-500/45 bg-[#080d18]/96 backdrop-blur-md shadow-2xl text-slate-200 overflow-hidden select-none"
-    >
+    <>
+      <div
+        data-testid="context-menu-backdrop"
+        data-ui-viewport-shield="true"
+        onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }}
+        onPointerMove={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onWheel={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        className="fixed inset-0 z-[49] bg-transparent touch-none pointer-events-auto select-none"
+      />
+      <div
+        ref={menuRef}
+        data-testid="custom-context-menu"
+        data-ui-viewport-shield="true"
+        style={{ left: `${position.x}px`, top: `${position.y}px` }}
+        onContextMenu={(e) => {
+          if (
+            e.target instanceof Element &&
+            e.target.closest('[data-native-context-target="true"]')
+          ) {
+            return;
+          }
+          e.preventDefault();
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerMove={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onWheel={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        className="fixed z-50 w-[272px] rounded-sm border border-cyan-500/45 bg-[#080d18]/96 backdrop-blur-md shadow-2xl text-slate-200 overflow-hidden select-none"
+      >
       <div className="px-2.5 py-1.5 border-b border-slate-800 bg-[#0d1424] flex items-center justify-between gap-2">
         <span className="font-display text-[11px] font-semibold text-white truncate">
           {position.onCanvas ? '三维视口精密菜单' : '界面控件多功能菜单'}
@@ -313,6 +348,23 @@ export const CustomContextMenu: React.FC<CustomContextMenuProps> = ({
 
           <button
             type="button"
+            data-testid="ctx-menu-fluid-radial-btn"
+            onClick={() => runAndClose(onToggleFluidRadialDrag)}
+            title="开启后，按住任意UI按钮直接往外拉动即可滑出圆盘，松手直达对应功能"
+            className={`col-span-2 h-8 px-2 rounded-xs border flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              fluidRadialDrag
+                ? 'border-cyan-500/70 bg-cyan-950/50 text-cyan-100 hover:bg-cyan-900/65'
+                : 'border-slate-800 bg-[#0d1424] hover:border-cyan-400/75 text-slate-300'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            <span className="truncate">
+              {fluidRadialDrag ? '流畅拖出圆环: 已开启' : '流畅拖出圆环: 已关闭'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             data-testid="ctx-menu-native-once-btn"
             data-native-context-target="true"
             onClick={() => runAndClose(() => onShowNativeBrowserMenu(position.x, position.y))}
@@ -324,6 +376,7 @@ export const CustomContextMenu: React.FC<CustomContextMenuProps> = ({
           </button>
         </div>
       </div>
-    </div>
+      </div>
+    </>
   );
 };

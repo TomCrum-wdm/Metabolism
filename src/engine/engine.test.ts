@@ -26,10 +26,13 @@ import {
 } from './voxelHistory';
 import { FluidSim, MAX_FLUID_PARTICLES } from './fluidSim';
 import {
+  clampDetailJoystickSensitivity,
   clampPlayerScale,
   computeCameraGyroscopeAttitude,
   computeCharacterScaleMetrics,
   computeDetailCameraOptics,
+  computeDetailPanSpeed,
+  computeDetailZoomViewDist,
   computeFirstPersonEyePose,
   computeSafeClipPlanes,
   computeSmartCameraSpringDistance,
@@ -223,10 +226,21 @@ import {
   DEFAULT_BROWSER_ADAPT_CONFIG,
   detectBrowserCapabilities,
   isEditableOrSelectableTarget,
+  isNoContextMenuTarget,
   resolveBrowserAdaptConfig,
   resolveFullscreenStrategy,
   shouldBlockEdgeSwipeStart,
+  shouldBlockViewportMove,
+  shouldBlockViewportStartOrWheel,
 } from './browserAdapt';
+import {
+  computeTapDragAxisValue,
+  computeZoomSliderDelta,
+  normToSensitivity,
+  resolveJoystickStyleProfile,
+  sensitivityToNorm,
+  stepDetailSensitivity,
+} from './touchWidgets';
 import {
   buildCameraRadialSectors,
   buildLocomotionRadialSectors,
@@ -234,10 +248,12 @@ import {
   buildRadialWedgePath,
   buildToolsRadialSectors,
   buildUiHubRadialSectors,
+  canFluidPullRadialFromTarget,
   clampRadialHubCenter,
   isRadialLongPressExemptTarget,
   resolveRadialGroupFromTarget,
   resolveRadialSelection,
+  shouldAllowUiRadialGestureStart,
 } from './radialMenu';
 import {
   bearingToChineseCompass,
@@ -5596,12 +5612,16 @@ test('Browser precision adaptation: Edge/iOS/PWA capability probing, forced full
         disableBrowserGestures: true,
         forceFullscreenFallback: true,
         visualViewportLock: false,
+        fluidRadialDrag: false,
       },
     });
     const reloaded = loadStoredPrefs();
     assert.equal(reloaded.browserAdapt?.disableTextSelection, false);
     assert.equal(reloaded.browserAdapt?.visualViewportLock, false);
     assert.equal(reloaded.browserAdapt?.disableBrowserZoom, true);
+    assert.equal(reloaded.browserAdapt?.fluidRadialDrag, false);
+    assert.equal(DEFAULT_BROWSER_ADAPT_CONFIG.fluidRadialDrag, true);
+    assert.equal(resolveBrowserAdaptConfig(undefined).fluidRadialDrag, true);
   } finally {
     if (!hadStorage) {
       delete g.localStorage;
@@ -5715,7 +5735,228 @@ test('radialMenu clamps hub center, resolves directional gestures, and routes DO
     isRadialLongPressExemptTarget(makeMockEl({ tagName: 'BUTTON', group: 'camera' })),
     false,
   );
+
+  // 7. Viewport input blocking guards completely isolate UI/radial menus from 3D viewport
+  assert.equal(shouldBlockViewportStartOrWheel(true, true), true);
+  assert.equal(shouldBlockViewportStartOrWheel(false, false), true);
+  assert.equal(shouldBlockViewportStartOrWheel(true, false), false);
+  assert.equal(shouldBlockViewportMove(true, true, true), true);
+  assert.equal(shouldBlockViewportMove(false, false, false), true);
+  assert.equal(shouldBlockViewportMove(false, false, true), false);
+  assert.equal(shouldBlockViewportMove(true, false, false), false);
+
+  // 8. Fluid pull-out radial target eligibility (buttons allowed, sliders/inputs/canvas exempt, touch scroll safe)
+  const makePullMock = (opts: {
+    isButton?: boolean;
+    disabled?: boolean;
+    exempt?: boolean;
+    inScrollHost?: boolean;
+    explicitPull?: boolean;
+  }) => {
+    const btnObj = {
+      hasAttribute: (k: string) => (k === 'disabled' ? Boolean(opts.disabled) : false),
+      getAttribute: () => null,
+      closest: (s: string) => (s === '[data-radial-pull="true"]' && opts.explicitPull ? btnObj : null),
+    };
+    return {
+      nodeType: 1,
+      tagName: opts.isButton ? 'BUTTON' : 'DIV',
+      isContentEditable: false,
+      closest(selector: string) {
+        if (selector.includes('[data-radial-ignore="true"]') && opts.exempt) return {};
+        if (selector.includes('button') && opts.isButton) return btnObj;
+        if (selector.includes('.overflow-y-auto') && opts.inScrollHost) return {};
+        return null;
+      },
+    } as unknown as EventTarget;
+  };
+
+  assert.equal(canFluidPullRadialFromTarget(makePullMock({ isButton: true }), 'mouse'), true);
+  assert.equal(canFluidPullRadialFromTarget(makePullMock({ isButton: true, disabled: true }), 'mouse'), false);
+  assert.equal(canFluidPullRadialFromTarget(makePullMock({ isButton: true, exempt: true }), 'mouse'), false);
+  assert.equal(canFluidPullRadialFromTarget(makePullMock({ isButton: false }), 'mouse'), false);
+  assert.equal(canFluidPullRadialFromTarget(makePullMock({ isButton: true, inScrollHost: true }), 'mouse'), true);
+  assert.equal(canFluidPullRadialFromTarget(makePullMock({ isButton: true, inScrollHost: true }), 'touch'), false);
+  assert.equal(
+    canFluidPullRadialFromTarget(
+      makePullMock({ isButton: true, inScrollHost: true, explicitPull: true }),
+      'touch',
+    ),
+    true,
+  );
+
+  // 9. Primary UI pointerdown always arms radial gesture unless canvas tool is actively held
+  assert.equal(
+    shouldAllowUiRadialGestureStart({
+      nativeContextArmed: false,
+      activeCanvasToolPointers: 0,
+      domToolActive: false,
+      button: 0,
+      pointerType: 'mouse',
+      isPrimary: true,
+      insideFloatingMenu: false,
+      exemptTarget: false,
+      onCanvas: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAllowUiRadialGestureStart({
+      nativeContextArmed: false,
+      activeCanvasToolPointers: 1,
+      domToolActive: false,
+      button: 0,
+      pointerType: 'touch',
+      isPrimary: true,
+      insideFloatingMenu: false,
+      exemptTarget: false,
+      onCanvas: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAllowUiRadialGestureStart({
+      nativeContextArmed: false,
+      activeCanvasToolPointers: 0,
+      domToolActive: false,
+      button: 0,
+      pointerType: 'mouse',
+      isPrimary: true,
+      insideFloatingMenu: false,
+      exemptTarget: false,
+      onCanvas: true,
+    }),
+    false,
+  );
 });
+
+test('Touch widgets adapt joystick style per camera mode, compute tap+drag slider deltas, and block context menus', () => {
+  // 1. Every camera mode yields a distinct joystick style profile & guide pattern
+  const camModes = [
+    'explorer',
+    'firstPerson',
+    'orbit',
+    'detail',
+    'fps',
+    'landing',
+    'perspective',
+  ] as const;
+  const variants = new Set(
+    camModes.map((m) => resolveJoystickStyleProfile(m, 'walk_jetpack').variant),
+  );
+  assert.equal(variants.size, camModes.length);
+  assert.equal(resolveJoystickStyleProfile('orbit', 'walk_jetpack').guidePattern, 'meridian');
+  assert.equal(resolveJoystickStyleProfile('detail', 'walk_jetpack').guidePattern, 'micro_grid');
+  assert.equal(resolveJoystickStyleProfile('fps', 'vector_flight').guidePattern, 'thruster');
+  assert.equal(resolveJoystickStyleProfile('explorer', 'xyz_ortho').shortTag, '正交探索');
+
+  // 2. Hybrid tap+drag axis slider mapping respects deadzone and [-1, 1] clamp
+  assert.equal(computeTapDragAxisValue(1.5, 40, 3), 0);
+  assert.equal(computeTapDragAxisValue(0, 40, 3), 0);
+  assert.ok(computeTapDragAxisValue(21.5, 40, 3) > 0.45 && computeTapDragAxisValue(21.5, 40, 3) < 0.55);
+  assert.equal(computeTapDragAxisValue(80, 40, 3), 1);
+  assert.equal(computeTapDragAxisValue(-80, 40, 3), -1);
+
+  // 3. Zoom slider drag maps right -> zoom in (negative) and left -> zoom out (positive)
+  assert.ok(computeZoomSliderDelta(20, 0.14) < 0);
+  assert.ok(computeZoomSliderDelta(-20, 0.14) > 0);
+  assert.equal(computeZoomSliderDelta(0, 0.14), 0);
+
+  // 4. Touch widget context menu guard blocks any element marked data-no-context-menu or inside touch overlay
+  const blockedBtn = {
+    nodeType: 1,
+    closest: (s: string) => (s.includes('[data-no-context-menu="true"]') ? {} : null),
+  } as unknown as EventTarget;
+  const normalBtn = {
+    nodeType: 1,
+    closest: () => null,
+  } as unknown as EventTarget;
+
+  assert.equal(isNoContextMenuTarget(blockedBtn), true);
+  assert.equal(isNoContextMenuTarget(normalBtn), false);
+});
+
+test('Detail camera zoom stays strictly locked on target without drift, and joystick sensitivity scales pan speed & prefs', () => {
+  // 1. Zooming in reduces scalar view distance strictly monotonically without mutating any target position
+  const d0 = 4.0;
+  const d1 = computeDetailZoomViewDist(d0, -2.2, 13.0, 0.02);
+  const d2 = computeDetailZoomViewDist(d1, -2.2, 13.0, 0.02);
+  const dOut = computeDetailZoomViewDist(d2, 2.2, 13.0, 0.02);
+  assert.ok(d1 < d0 && d2 < d1, 'Negative zoom delta must strictly zoom in');
+  assert.ok(Math.abs(dOut - d1) < 1e-6, 'Symmetric zoom-out returns cleanly to prior distance');
+
+  // Clamps cleanly at micro voxel floor and macro ceiling
+  const dFloor = computeDetailZoomViewDist(0.001, -200, 13.0, 0.02);
+  assert.equal(dFloor, 0.02 * 0.45);
+  const dCeil = computeDetailZoomViewDist(20, 200, 13.0, 0.02);
+  assert.equal(dCeil, 13.0 * 6.0);
+
+  // 2. Detail joystick sensitivity clamping & pan speed scaling
+  assert.equal(clampDetailJoystickSensitivity(undefined), 1.0);
+  assert.equal(clampDetailJoystickSensitivity(Number.NaN), 1.0);
+  assert.equal(clampDetailJoystickSensitivity(0.001), 0.05);
+  assert.equal(clampDetailJoystickSensitivity(9.5), 3.0);
+
+  const slowPan = computeDetailPanSpeed(2.0, 0.02, 0.1);
+  const stdPan = computeDetailPanSpeed(2.0, 0.02, 1.0);
+  const fastPan = computeDetailPanSpeed(2.0, 0.02, 2.5);
+  assert.ok(Math.abs(stdPan / slowPan - 10) < 1e-6);
+  assert.ok(Math.abs(fastPan / stdPan - 2.5) < 1e-6);
+
+  // 3. Sensitivity slider logarithmic track mapping & fine step increments
+  assert.equal(normToSensitivity(0), 0.05);
+  assert.equal(normToSensitivity(1), 3.0);
+  const roundTrip = normToSensitivity(sensitivityToNorm(0.25));
+  assert.ok(Math.abs(roundTrip - 0.25) <= 0.01);
+
+  assert.equal(stepDetailSensitivity(0.25, -1), 0.2);
+  assert.equal(stepDetailSensitivity(0.25, 1), 0.3);
+  assert.equal(stepDetailSensitivity(1.0, -1), 0.9);
+  assert.equal(stepDetailSensitivity(1.0, 1), 1.1);
+  assert.equal(stepDetailSensitivity(0.05, -1), 0.05);
+  assert.equal(stepDetailSensitivity(3.0, 1), 3.0);
+
+  // 4. Persists detailJoystickSensitivity cleanly via saveStoredPrefs/loadStoredPrefs
+  const g = globalThis as { localStorage?: Storage };
+  const hadStorage = Boolean(g.localStorage);
+  const store = new Map<string, string>();
+  if (!hadStorage) {
+    g.localStorage = {
+      get length() {
+        return store.size;
+      },
+      clear() {
+        store.clear();
+      },
+      getItem(k: string) {
+        return store.get(k) ?? null;
+      },
+      key(i: number) {
+        return Array.from(store.keys())[i] ?? null;
+      },
+      removeItem(k: string) {
+        store.delete(k);
+      },
+      setItem(k: string, v: string) {
+        store.set(k, v);
+      },
+    };
+  }
+  try {
+    saveStoredPrefs({
+      autoSaveEnabled: true,
+      detailJoystickSensitivity: 0.35,
+    });
+    const loaded = loadStoredPrefs();
+    assert.equal(loaded.detailJoystickSensitivity, 0.35);
+  } finally {
+    if (!hadStorage) {
+      delete g.localStorage;
+    }
+  }
+});
+
+
 
 
 

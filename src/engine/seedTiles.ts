@@ -458,3 +458,70 @@ export function computeTilePlanetPreview(cfg: PlanetSeedConfig): TilePlanetPrevi
     continentShiftY: (rand() - 0.5) * 10,
   };
 }
+
+export type TitleSubmenuId = 'worlds' | 'settings' | 'browser' | 'help';
+
+export type MainLauncherTileId =
+  | 'worlds'
+  | 'settings'
+  | 'browser'
+  | 'help'
+  | 'fullscreen';
+
+export interface MainLauncherTileSpec {
+  id: MainLauncherTileId;
+  indexNum: string;
+  title: string;
+  subtitle: string;
+  submenu?: TitleSubmenuId;
+}
+
+export const MAIN_LAUNCHER_TILE_SPECS: ReadonlyArray<MainLauncherTileSpec> = [
+  {
+    id: 'worlds',
+    indexNum: '01',
+    title: '星球存档 · 开始游戏',
+    subtitle: '进入星系预设库、自定义种子工坊与本地持久化存档',
+    submenu: 'worlds',
+  },
+  {
+    id: 'settings',
+    indexNum: '02',
+    title: '系统设置',
+    subtitle: '力学尺度、渲染画质、坐标系与工作台全局标定',
+    submenu: 'settings',
+  },
+  {
+    id: 'browser',
+    indexNum: '03',
+    title: '浏览器专项适配',
+    subtitle: '防缩放误触、流体径向菜单、PWA 安装与版本检测',
+    submenu: 'browser',
+  },
+  {
+    id: 'help',
+    indexNum: '04',
+    title: '系统帮助',
+    subtitle: '键鼠触控操控、三种相机模式、工具与快捷键指南',
+    submenu: 'help',
+  },
+  {
+    id: 'fullscreen',
+    indexNum: '05',
+    title: '全屏显示',
+    subtitle: '切换浏览器原生或强制沉浸全屏视口',
+  },
+];
+
+/**
+ * Ensures the main title launcher renders zero 3D/WebGPU/WebGL content until the user
+ * explicitly launches or loads a world (or enters via direct URL autostart/slot launch).
+ */
+export function shouldBootTitle3DEngine(
+  phase: 'title' | 'playing' | 'paused',
+  explicitBootRequested: boolean,
+  autostartOrSlotLaunch: boolean,
+): boolean {
+  return phase !== 'title' || explicitBootRequested || autostartOrSlotLaunch;
+}
+

@@ -72,6 +72,7 @@ import {
 import { PlanetToolDef, ToolGroup } from '../engine/toolRegistry';
 import { TerrainOverlayMode } from '../engine/voxelPlanet';
 import { countEnabledSubsystems } from '../engine/perfMonitor';
+import { clampMobileLeftPaneWidth } from '../engine/viewportLayout';
 import { CameraMode, SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
 import { AppUpdateControl } from './AppUpdateControl';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
@@ -2913,6 +2914,8 @@ type LandscapeDeckTab = 'tools' | 'controls' | 'params' | 'inspector' | 'system'
 export interface MobileLandscapeLeftDeckProps
   extends Omit<MobileWorkspaceShellProps, 'activeSheet' | 'onChangeActiveSheet'> {
   paneWidthPx: number;
+  onResizeWidth?: (widthPx: number) => void;
+  onResetWidth?: () => void;
 }
 
 /**
@@ -2922,6 +2925,8 @@ export interface MobileLandscapeLeftDeckProps
  */
 export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = ({
   paneWidthPx,
+  onResizeWidth,
+  onResetWidth,
   telemetry,
   config,
   tools,
@@ -2971,7 +2976,38 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
     rightTab ? 'inspector' : 'tools',
   );
   const [toolFilter, setToolFilter] = useState<'all' | ToolGroup>('all');
+  const [resizing, setResizing] = useState(false);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
   const prevRightTabRef = useRef<RightInspectorTab | null>(rightTab);
+
+  useEffect(() => {
+    if (!resizing || !onResizeWidth) return;
+    const handleMove = (e: PointerEvent) => {
+      const st = dragStateRef.current;
+      if (!st || e.pointerId !== st.pointerId) return;
+      e.preventDefault();
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+      onResizeWidth(clampMobileLeftPaneWidth(st.startWidth + (e.clientX - st.startX), vw));
+    };
+    const handleUp = (e: PointerEvent) => {
+      const st = dragStateRef.current;
+      if (!st || e.pointerId !== st.pointerId) return;
+      dragStateRef.current = null;
+      setResizing(false);
+    };
+    window.addEventListener('pointermove', handleMove, { passive: false });
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [onResizeWidth, resizing]);
 
   useEffect(() => {
     if (rightTab !== null && prevRightTabRef.current !== rightTab) {
@@ -3012,10 +3048,10 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
     <aside
       data-testid="mobile-landscape-left-deck"
       style={{ width: `${paneWidthPx}px` }}
-      className="h-full shrink-0 border-r border-slate-800 bg-[#080c15] text-slate-200 flex flex-col overflow-hidden z-20 select-none"
+      className="relative h-full shrink-0 border-r border-slate-800 bg-[#080c15] text-slate-200 flex flex-col overflow-visible z-20 select-none"
     >
       {/* Top Status + High-Density Quick Grid */}
-      <div className="shrink-0 p-1.5 border-b border-slate-800 bg-[#0b101d] space-y-1.5">
+      <div className="shrink-0 p-1.5 border-b border-slate-800 bg-[#0b101d] space-y-1.5 overflow-hidden">
         <div className="flex items-center justify-between gap-1">
           <button
             type="button"
@@ -3186,8 +3222,12 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
               </div>
             </div>
 
-            {/* 7 Quick Core Tools + 7 Material Swatches */}
-            <div data-radial-group="tools" className="grid grid-cols-7 gap-1">
+            {/* 7 Quick Core Tools + 7 Material Swatches (non-stretching fixed-size tiles) */}
+            <div
+              data-radial-group="tools"
+              style={{ gridTemplateColumns: 'repeat(auto-fill, 30px)' }}
+              className="grid gap-1 justify-start"
+            >
               {quickTools.map((tool) => {
                 const active = config.tool === tool.id;
                 return (
@@ -3198,7 +3238,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                     title={tool.name}
                     aria-label={tool.name}
                     onClick={() => onSelectTool(tool)}
-                    className={`h-8 rounded-xs border flex items-center justify-center cursor-pointer ${
+                    className={`w-[30px] h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                       active
                         ? 'border-amber-400 bg-amber-950/75 text-white'
                         : 'border-slate-800 bg-[#0d1322] text-slate-300 hover:border-slate-600'
@@ -3212,7 +3252,10 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
               })}
             </div>
 
-            <div className="grid grid-cols-7 gap-1">
+            <div
+              style={{ gridTemplateColumns: 'repeat(auto-fill, 30px)' }}
+              className="grid gap-1 justify-start"
+            >
               {EDITOR_MATERIALS.map((mat) => {
                 const active = config.material === mat.id;
                 return (
@@ -3223,7 +3266,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                     title={mat.label}
                     aria-label={mat.label}
                     onClick={() => onUpdateConfig({ material: mat.id })}
-                    className={`h-7 rounded-xs border flex items-center justify-center gap-1 cursor-pointer ${
+                    className={`w-[30px] h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                       active
                         ? 'border-emerald-400 bg-slate-800 text-white'
                         : 'border-slate-800 bg-[#0d1322] text-slate-300'
@@ -3238,8 +3281,11 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
               })}
             </div>
 
-            {/* Tool Group Tabs */}
-            <div className="grid grid-cols-4 gap-1 pt-1 border-t border-slate-800">
+            {/* Tool Group Tabs (compact non-stretching buttons) */}
+            <div
+              style={{ gridTemplateColumns: 'repeat(auto-fill, 46px)' }}
+              className="grid gap-1 justify-start pt-1 border-t border-slate-800"
+            >
               {TOOL_GROUPS.map((grp) => {
                 if (grp.id === 'custom' && customCount === 0) return null;
                 const active = toolFilter === grp.id;
@@ -3248,7 +3294,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                     key={grp.id}
                     type="button"
                     onClick={() => setToolFilter(grp.id)}
-                    className={`h-7 px-1 rounded-xs border text-[10.5px] whitespace-nowrap cursor-pointer ${
+                    className={`w-[46px] h-7 px-1 rounded-xs border text-[10px] whitespace-nowrap cursor-pointer ${
                       active
                         ? 'border-amber-400 bg-amber-950/70 text-amber-100'
                         : 'border-slate-800 bg-[#0d1322] text-slate-400'
@@ -3261,15 +3307,23 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
               <button
                 type="button"
                 onClick={() => openInspector('studio')}
-                className="h-7 px-1 rounded-xs border border-sky-500/60 bg-sky-950/60 text-[10.5px] text-sky-200 flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+                className="w-[46px] h-7 px-1 rounded-xs border border-sky-500/60 bg-sky-950/60 text-[10px] text-sky-200 flex items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3 h-3 shrink-0" />
                 <span>工坊</span>
               </button>
             </div>
 
-            {/* Full Tool Grid */}
-            <div data-radial-group="tools" className={`grid gap-1 ${iconOnlyMode ? 'grid-cols-5' : 'grid-cols-3'}`}>
+            {/* Full Tool Grid (fixed cell width so widening adds more buttons per row instead of stretching) */}
+            <div
+              data-radial-group="tools"
+              style={{
+                gridTemplateColumns: iconOnlyMode
+                  ? 'repeat(auto-fill, 34px)'
+                  : 'repeat(auto-fill, 64px)',
+              }}
+              className="grid gap-1 justify-start"
+            >
               {filteredTools.map((tool) => {
                 const active = config.tool === tool.id;
                 return (
@@ -3279,8 +3333,8 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                     title={`${tool.name} · ${tool.desc}`}
                     aria-label={tool.name}
                     onClick={() => onSelectTool(tool)}
-                    className={`min-h-9 px-1.5 rounded-xs border flex items-center cursor-pointer ${
-                      iconOnlyMode ? 'justify-center' : 'gap-1.5 text-left'
+                    className={`min-h-8 px-1.5 rounded-xs border flex items-center cursor-pointer ${
+                      iconOnlyMode ? 'w-[34px] justify-center px-0' : 'w-16 gap-1 text-left'
                     } ${
                       active
                         ? 'border-amber-400 bg-amber-950/70 text-white'
@@ -3294,7 +3348,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                       <ToolIcon iconName={tool.iconName} className="w-3.5 h-3.5" />
                     </span>
                     {!iconOnlyMode && (
-                      <span className="text-[10.5px] font-medium truncate">{tool.name}</span>
+                      <span className="text-[10px] font-medium truncate">{tool.name}</span>
                     )}
                   </button>
                 );
@@ -4036,6 +4090,50 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
           </div>
         )}
       </div>
+
+      {/* Interactive Right-Edge Drag Resizer */}
+      {onResizeWidth && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整左侧工作栏宽度"
+          data-testid="mobile-left-deck-resizer"
+          data-no-context-menu="true"
+          data-radial-ignore="true"
+          title="拖动调整宽度（双击恢复紧凑默认）"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (e.button === 2) {
+              e.preventDefault();
+              return;
+            }
+            dragStateRef.current = {
+              pointerId: e.pointerId,
+              startX: e.clientX,
+              startWidth: paneWidthPx,
+            };
+            setResizing(true);
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            onResetWidth?.();
+          }}
+          style={{ touchAction: 'none' }}
+          className="absolute top-0 bottom-0 -right-1 w-2.5 z-30 cursor-col-resize flex items-center justify-center group"
+        >
+          <div
+            className={`w-[2px] h-10 rounded-full transition-colors ${
+              resizing
+                ? 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]'
+                : 'bg-slate-700/70 group-hover:bg-cyan-400/90'
+            }`}
+          />
+        </div>
+      )}
     </aside>
   );
 };

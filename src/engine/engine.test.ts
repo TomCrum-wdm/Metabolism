@@ -9,8 +9,14 @@ import {
   parallelTransportTangentFrame,
 } from './gravity';
 import {
+  clampLeftPaletteWidth,
+  clampMobileLeftPaneWidth,
+  computeCompactAutoCols,
   computeResponsiveWorkspaceLayout,
   computeSquareStageSize,
+  LEFT_PALETTE_DEFAULT_W,
+  LEFT_PALETTE_MIN_W,
+  MOBILE_LEFT_PANE_DEFAULT_MAX_W,
 } from './viewportLayout';
 import {
   decodeSeedCode,
@@ -276,7 +282,9 @@ import {
   createFeatureTile,
   createStarterTiles,
   cycleTileSizeSpan,
+  MAIN_LAUNCHER_TILE_SPECS,
   reorderDesktopTiles,
+  shouldBootTitle3DEngine,
 } from './seedTiles';
 
 const GRAVITY_PARAMS = {
@@ -4319,8 +4327,8 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
   assert.equal(desktopWide.collapseLeftDockToCompact, false);
   assert.ok(desktopWide.estimatedSquareStagePx >= 650);
 
-  // 3. Medium desktop (1080x760) with right inspector open: floats inspector to protect 1:1 square viewport size
-  const desktopMed = computeResponsiveWorkspaceLayout({
+  // 3. Medium desktop (980x760, or 1080x760 when left toolbar is dragged wider) with right inspector open: floats inspector to protect 1:1 square viewport size; with compact 104px default left toolbar, 1080x760 fits docked inspector cleanly!
+  const desktopMedCompact = computeResponsiveWorkspaceLayout({
     viewportWidth: 1080,
     viewportHeight: 760,
     uiLayoutMode: 'workstation',
@@ -4329,9 +4337,22 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
     rightTabOpen: true,
     wantBottomDock: true,
   });
-  assert.equal(desktopMed.isMobileMode, false);
-  assert.equal(desktopMed.overlayInspector, true);
-  assert.ok(desktopMed.estimatedSquareStagePx >= 520);
+  assert.equal(desktopMedCompact.isMobileMode, false);
+  assert.equal(desktopMedCompact.overlayInspector, false);
+  assert.ok(desktopMedCompact.estimatedSquareStagePx >= 520);
+
+  const desktopMedTight = computeResponsiveWorkspaceLayout({
+    viewportWidth: 980,
+    viewportHeight: 760,
+    uiLayoutMode: 'workstation',
+    wantLeftDock: true,
+    leftExpanded: true,
+    rightTabOpen: true,
+    wantBottomDock: true,
+  });
+  assert.equal(desktopMedTight.isMobileMode, false);
+  assert.equal(desktopMedTight.overlayInspector, true);
+  assert.ok(desktopMedTight.estimatedSquareStagePx >= 520);
 
   // 4. Narrow split-screen / tablet (860x900): automatically enters mobile mode
   const narrowSplit = computeResponsiveWorkspaceLayout({
@@ -4347,7 +4368,7 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
   assert.equal(narrowSplit.mobileReason, 'narrow-width');
   assert.ok(narrowSplit.estimatedSquareStagePx >= 800);
 
-  // 5. Short landscape window (1100x520): enters mobile landscape with unified left control deck and full-height 520px right square viewport
+  // 5. Short landscape window (1100x520): enters mobile landscape with COMPACT left control deck (not stretched to 560px) and full-height 520px right square viewport
   const shortLandscape = computeResponsiveWorkspaceLayout({
     viewportWidth: 1100,
     viewportHeight: 520,
@@ -4361,9 +4382,12 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
   assert.equal(shortLandscape.isMobileLandscape, true);
   assert.equal(shortLandscape.mobileReason, 'short-height');
   assert.equal(shortLandscape.estimatedSquareStagePx, 520);
-  assert.ok(shortLandscape.mobileLeftPaneWidthPx >= 480 && shortLandscape.mobileLeftPaneWidthPx <= 560);
+  assert.ok(
+    shortLandscape.mobileLeftPaneWidthPx >= 176 &&
+      shortLandscape.mobileLeftPaneWidthPx <= MOBILE_LEFT_PANE_DEFAULT_MAX_W,
+  );
 
-  // 5b. Phone landscape (844x390 & 667x375): prioritizes full-height right 3D viewport and left controls
+  // 5b. Phone landscape (844x390 & 667x375): prioritizes full-height right 3D viewport and keeps left controls compact
   const phoneLandscape = computeResponsiveWorkspaceLayout({
     viewportWidth: 844,
     viewportHeight: 390,
@@ -4376,7 +4400,10 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
   assert.equal(phoneLandscape.isMobileMode, true);
   assert.equal(phoneLandscape.isMobileLandscape, true);
   assert.equal(phoneLandscape.estimatedSquareStagePx, 390);
-  assert.equal(phoneLandscape.mobileLeftPaneWidthPx, 844 - 390);
+  assert.ok(
+    phoneLandscape.mobileLeftPaneWidthPx >= 176 &&
+      phoneLandscape.mobileLeftPaneWidthPx <= MOBILE_LEFT_PANE_DEFAULT_MAX_W,
+  );
 
   const smallPhoneLandscape = computeResponsiveWorkspaceLayout({
     viewportWidth: 667,
@@ -4390,7 +4417,10 @@ test('Responsive viewport layout prioritizes 1:1 square stage and auto-enters mo
   assert.equal(smallPhoneLandscape.isMobileMode, true);
   assert.equal(smallPhoneLandscape.isMobileLandscape, true);
   assert.equal(smallPhoneLandscape.estimatedSquareStagePx, 375);
-  assert.equal(smallPhoneLandscape.mobileLeftPaneWidthPx, 667 - 375);
+  assert.ok(
+    smallPhoneLandscape.mobileLeftPaneWidthPx >= 168 &&
+      smallPhoneLandscape.mobileLeftPaneWidthPx <= MOBILE_LEFT_PANE_DEFAULT_MAX_W,
+  );
 
   // 6. Phone portrait (390x844): auto mobile mode yields crisp 390x390 square stage without landscape left pane
   const phonePortrait = computeResponsiveWorkspaceLayout({
@@ -5955,6 +5985,93 @@ test('Detail camera zoom stays strictly locked on target without drift, and joys
     }
   }
 });
+
+test('Resizable left toolbar uses compact defaults, packs more fixed-size buttons on widen instead of stretching, and persists width', () => {
+  // 1. Default desktop palette width is ultra-compact (104px -> 3 columns of 28px buttons)
+  assert.equal(LEFT_PALETTE_DEFAULT_W, 104);
+  assert.equal(clampLeftPaletteWidth(undefined, 1920), 104);
+  assert.equal(clampLeftPaletteWidth(12, 1920), LEFT_PALETTE_MIN_W);
+  assert.equal(clampLeftPaletteWidth(999, 1920), 360);
+
+  // 2. Fixed-cell column solver increases button count per row monotonically without stretching buttons
+  assert.equal(computeCompactAutoCols(LEFT_PALETTE_MIN_W, 28, 3, 6), 1);
+  assert.equal(computeCompactAutoCols(LEFT_PALETTE_DEFAULT_W, 28, 3, 6), 3);
+  assert.equal(computeCompactAutoCols(140, 28, 3, 6), 4);
+  assert.equal(computeCompactAutoCols(206, 28, 3, 6), 6);
+  assert.equal(computeCompactAutoCols(300, 28, 3, 6), 9);
+
+  // 3. Mobile landscape deck defaults compact even on ultra-wide screens, while user drag can expand/shrink safely
+  assert.ok(clampMobileLeftPaneWidth(undefined, 1440) <= MOBILE_LEFT_PANE_DEFAULT_MAX_W);
+  assert.equal(clampMobileLeftPaneWidth(80, 1024), 148);
+  assert.equal(clampMobileLeftPaneWidth(460, 1024), 460);
+  assert.equal(clampMobileLeftPaneWidth(800, 1024), 520);
+
+  // 4. Persists dragged left toolbar widths cleanly in StoredUserPrefs
+  const g = globalThis as { localStorage?: Storage };
+  const hadStorage = Boolean(g.localStorage);
+  const store = new Map<string, string>();
+  if (!hadStorage) {
+    g.localStorage = {
+      get length() {
+        return store.size;
+      },
+      clear() {
+        store.clear();
+      },
+      getItem(k: string) {
+        return store.get(k) ?? null;
+      },
+      key(i: number) {
+        return Array.from(store.keys())[i] ?? null;
+      },
+      removeItem(k: string) {
+        store.delete(k);
+      },
+      setItem(k: string, v: string) {
+        store.set(k, v);
+      },
+    };
+  }
+  try {
+    saveStoredPrefs({
+      autoSaveEnabled: true,
+      leftPaletteWidthPx: 168,
+      mobileLeftPaneWidthPx: 292,
+    });
+    const loaded = loadStoredPrefs();
+    assert.equal(loaded.leftPaletteWidthPx, 168);
+    assert.equal(loaded.mobileLeftPaneWidthPx, 292);
+  } finally {
+    if (!hadStorage) {
+      delete g.localStorage;
+    }
+  }
+});
+
+test('Main title launcher defers 3D initialization cleanly and exposes focused primary tiles with secondary navigation', () => {
+  // 1. Zero 3D rendering when arriving at title screen without explicit launch or autostart
+  assert.equal(shouldBootTitle3DEngine('title', false, false), false);
+
+  // 2. Boots 3D only when launching a planet/save, returning to play, or via direct URL autostart/slot launch
+  assert.equal(shouldBootTitle3DEngine('title', true, false), true);
+  assert.equal(shouldBootTitle3DEngine('title', false, true), true);
+  assert.equal(shouldBootTitle3DEngine('playing', false, false), true);
+  assert.equal(shouldBootTitle3DEngine('paused', false, false), true);
+
+  // 3. Curated main-screen tiles avoid widget clutter and route Worlds/Saves, Settings, Browser Adapt, Help, and Fullscreen
+  assert.equal(MAIN_LAUNCHER_TILE_SPECS.length, 5);
+  assert.deepEqual(
+    MAIN_LAUNCHER_TILE_SPECS.map((t) => t.id),
+    ['worlds', 'settings', 'browser', 'help', 'fullscreen'],
+  );
+  assert.equal(MAIN_LAUNCHER_TILE_SPECS[0].submenu, 'worlds');
+  assert.equal(MAIN_LAUNCHER_TILE_SPECS[1].submenu, 'settings');
+  assert.equal(MAIN_LAUNCHER_TILE_SPECS[2].submenu, 'browser');
+  assert.equal(MAIN_LAUNCHER_TILE_SPECS[3].submenu, 'help');
+  assert.equal(MAIN_LAUNCHER_TILE_SPECS[4].submenu, undefined);
+});
+
+
 
 
 

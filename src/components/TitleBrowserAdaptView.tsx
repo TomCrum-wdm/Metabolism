@@ -1,0 +1,331 @@
+import React, { useState } from 'react';
+import {
+  ArrowDownToLine,
+  Check,
+  Copy,
+  ExternalLink,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  RotateCcw,
+  Share2,
+  ShieldCheck,
+} from 'lucide-react';
+import { formatShortBuildStamp } from '../engine/appVersion';
+import {
+  BrowserAdaptConfig,
+  BrowserCapabilities,
+  copyTextReliable,
+  DEFAULT_BROWSER_ADAPT_CONFIG,
+  detectBrowserCapabilities,
+  FullscreenRuntimeMode,
+  resolveBrowserAdaptConfig,
+} from '../engine/browserAdapt';
+import { useAppUpdate } from '../pwa/useAppUpdate';
+import { PWAInstallButton } from './PWAInstallButton';
+
+interface TitleBrowserAdaptViewProps {
+  browserAdaptConfig?: Partial<BrowserAdaptConfig>;
+  browserCaps?: BrowserCapabilities;
+  fullscreenMode: FullscreenRuntimeMode;
+  launchUrl: string;
+  onPatchBrowserAdapt: (partial: Partial<BrowserAdaptConfig>) => void;
+  onResetBrowserAdapt: () => void;
+  onToggleFullscreen?: () => void;
+  onOpenShare?: () => void;
+}
+
+const ADAPT_ITEMS: ReadonlyArray<{
+  key: keyof BrowserAdaptConfig;
+  title: string;
+  desc: string;
+}> = [
+  {
+    key: 'disableBrowserZoom',
+    title: '禁用浏览器强制缩放',
+    desc: '屏蔽 Ctrl+滚轮、Ctrl+加减与 Safari 双指页面缩放，保持画布比例稳定',
+  },
+  {
+    key: 'disableTextSelection',
+    title: '禁用长按误选文字',
+    desc: '防止触控长按或拖拽磁贴时触发系统蓝条高亮选区（输入框仍可正常编辑）',
+  },
+  {
+    key: 'customContextMenu',
+    title: '精密右键 / 径向菜单',
+    desc: '接管浏览器默认右键弹窗，按点击位置智能呼出全局或专属径向圆盘',
+  },
+  {
+    key: 'fluidRadialDrag',
+    title: '流畅模式径向拖拽',
+    desc: '按住功能按钮直接向外拉出圆盘并划向选项松手生效，无需二次点击',
+  },
+  {
+    key: 'disableBrowserGestures',
+    title: '阻断边缘滑动与系统手势',
+    desc: '防止 Edge / iOS 边缘侧滑返回、下拉刷新及幽灵图拖拽打断游戏操作',
+  },
+  {
+    key: 'forceFullscreenFallback',
+    title: 'Edge / iOS 强制全屏接管',
+    desc: '当系统禁止原生 Fullscreen API 时，自动切换为 100dvh 沉浸视口',
+  },
+  {
+    key: 'visualViewportLock',
+    title: 'VisualViewport 动态锁定',
+    desc: '实时追踪移动端地址栏与软键盘视口变化，消除底部工具条遮挡',
+  },
+];
+
+export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
+  browserAdaptConfig,
+  browserCaps,
+  fullscreenMode,
+  launchUrl,
+  onPatchBrowserAdapt,
+  onResetBrowserAdapt,
+  onToggleFullscreen,
+  onOpenShare,
+}) => {
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const adaptCfg = resolveBrowserAdaptConfig(browserAdaptConfig);
+  const caps = browserCaps ?? detectBrowserCapabilities();
+  const appUpdate = useAppUpdate();
+
+  const containerLabel = caps.isStandalonePwa
+    ? 'PWA 独立应用窗口'
+    : caps.isInIframe
+      ? '嵌入式预览框架 (iFrame)'
+      : caps.isMobileEdge
+        ? '移动端 Edge 浏览器'
+        : caps.isIOS
+          ? 'iOS Safari / WebKit'
+          : '桌面标准现代浏览器';
+
+  const fullscreenLabel =
+    fullscreenMode === 'native'
+      ? '原生全屏运行中'
+      : fullscreenMode === 'software'
+        ? '强制沉浸全屏运行中'
+        : caps.nativeFullscreenSupported
+          ? '支持原生全屏 API'
+          : '受限环境 · 强制视口接管';
+
+  return (
+    <div
+      data-testid="submenu-browser-view"
+      className="max-w-5xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-5"
+    >
+      {/* Left Column: Runtime Diagnostics & Instant Browser Actions */}
+      <div className="lg:col-span-5 space-y-4">
+        <div className="rounded-sm border border-slate-800 bg-[#0b111e] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
+              <h2 className="font-display text-sm font-semibold text-white truncate">
+                当前运行环境诊断
+              </h2>
+            </div>
+            <span className="font-mono-tabular text-[11px] text-cyan-300 shrink-0">
+              v{appUpdate.current.version}
+            </span>
+          </div>
+
+          <dl className="grid grid-cols-2 gap-y-2.5 gap-x-3 text-xs font-mono-tabular">
+            <div>
+              <dt className="text-[11px] text-slate-400">运行容器</dt>
+              <dd className="text-slate-100 mt-0.5 truncate">{containerLabel}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-slate-400">全屏通道</dt>
+              <dd className="text-emerald-300 mt-0.5 truncate">{fullscreenLabel}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-slate-400">实时视口</dt>
+              <dd className="text-slate-200 mt-0.5">
+                {caps.viewportWidth} × {caps.viewportHeight}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-slate-400">离线应用服务</dt>
+              <dd className="text-sky-300 mt-0.5">
+                {appUpdate.offlineReady || appUpdate.swRegistered
+                  ? 'Service Worker 就绪'
+                  : '在线运行'}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <div className="rounded-sm border border-slate-800 bg-[#0b111e] p-4 space-y-3">
+          <h3 className="font-display text-sm font-semibold text-white">
+            视口接管与分发工具
+          </h3>
+
+          <div className="grid grid-cols-2 gap-2">
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                data-testid="browser-view-fullscreen-btn"
+                onClick={onToggleFullscreen}
+                className={`h-9 px-3 rounded-xs border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                  fullscreenMode !== 'off'
+                    ? 'border-emerald-400/80 bg-emerald-950/60 text-emerald-100'
+                    : 'border-cyan-500/60 bg-cyan-950/45 hover:bg-cyan-900/60 text-cyan-100'
+                }`}
+              >
+                {fullscreenMode !== 'off' ? (
+                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{fullscreenMode !== 'off' ? '退出全屏' : '强制全屏'}</span>
+              </button>
+            )}
+
+            {onOpenShare && (
+              <button
+                type="button"
+                data-testid="browser-view-share-btn"
+                onClick={onOpenShare}
+                className="h-9 px-3 rounded-xs border border-slate-700 bg-[#070b14] hover:border-sky-400/80 text-xs font-medium text-slate-100 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>智能分享</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="browser-view-copy-btn"
+              onClick={() => {
+                const targetUrl =
+                  launchUrl || (typeof window !== 'undefined' ? window.location.href : '/');
+                void copyTextReliable(targetUrl).then((ok) => {
+                  if (ok) {
+                    setCopiedUrl(true);
+                    window.setTimeout(() => setCopiedUrl(false), 1800);
+                  }
+                });
+              }}
+              className={`h-9 px-3 rounded-xs border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                copiedUrl
+                  ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
+                  : 'border-slate-700 bg-[#070b14] hover:border-slate-500 text-slate-200'
+              }`}
+            >
+              {copiedUrl ? (
+                <Check className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              )}
+              <span>{copiedUrl ? '已复制链接' : '复制直达链'}</span>
+            </button>
+
+            <a
+              href={launchUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-9 px-3 rounded-xs border border-slate-700 bg-[#070b14] hover:border-sky-400/80 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>新标签页打开</span>
+            </a>
+
+            <button
+              type="button"
+              disabled={appUpdate.status === 'checking'}
+              onClick={() => void appUpdate.checkForUpdates()}
+              className="h-9 px-3 rounded-xs border border-slate-700 bg-[#070b14] hover:border-cyan-400/80 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-cyan-400 shrink-0 ${
+                  appUpdate.status === 'checking' ? 'animate-spin' : ''
+                }`}
+              />
+              <span>{appUpdate.status === 'checking' ? '检查中...' : '检查更新'}</span>
+            </button>
+
+            <div className="flex items-center">
+              <PWAInstallButton launchUrl={launchUrl} />
+            </div>
+          </div>
+
+          {(appUpdate.needRefresh || appUpdate.status === 'update-available') && (
+            <button
+              type="button"
+              onClick={() => void appUpdate.applyUpdate()}
+              className="w-full h-9 px-3 rounded-xs border border-amber-400 bg-amber-600/85 hover:bg-amber-500 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
+              <span>发现新版本 · 立即更新重启</span>
+            </button>
+          )}
+
+          <p className="text-[11px] font-mono-tabular text-slate-400 pt-1 border-t border-slate-800/80">
+            构建批次 {appUpdate.current.buildId} · {formatShortBuildStamp(appUpdate.current.buildTime)} ·{' '}
+            {appUpdate.statusText}
+          </p>
+        </div>
+      </div>
+
+      {/* Right Column: Precision Browser Guard Toggles */}
+      <div className="lg:col-span-7 rounded-sm border border-slate-800 bg-[#0b111e] p-4 flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-3 pb-2 border-b border-slate-800/80">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-white">
+              防误触与浏览器精密防护策略
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              即时作用于当前网页容器并自动持久化保存
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="browser-view-reset-btn"
+            onClick={() => {
+              onPatchBrowserAdapt({ ...DEFAULT_BROWSER_ADAPT_CONFIG });
+              onResetBrowserAdapt();
+            }}
+            className="h-8 px-3 rounded-xs border border-slate-700 bg-[#070b14] hover:border-cyan-400/80 text-xs text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span>全部开启推荐</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {ADAPT_ITEMS.map((item) => {
+            const checked = adaptCfg[item.key];
+            return (
+              <label
+                key={item.key}
+                className={`rounded-xs border p-3 flex items-start justify-between gap-3 cursor-pointer transition-colors ${
+                  checked
+                    ? 'border-cyan-500/45 bg-[#0f192d]'
+                    : 'border-slate-800 bg-[#070b14] hover:border-slate-700'
+                }`}
+              >
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-slate-100 block">
+                    {item.title}
+                  </span>
+                  <span className="text-[11px] text-slate-400 leading-relaxed block mt-1">
+                    {item.desc}
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid={`title-browser-${item.key}`}
+                  checked={checked}
+                  onChange={(e) => onPatchBrowserAdapt({ [item.key]: e.target.checked })}
+                  className="accent-cyan-400 cursor-pointer shrink-0 mt-0.5 w-4 h-4"
+                />
+              </label>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

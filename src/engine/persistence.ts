@@ -98,6 +98,8 @@ export interface StoredUserPrefs {
   showGravityVectors?: boolean;
   muted?: boolean;
   leftDockOpen?: boolean;
+  leftPaletteWidthPx?: number;
+  mobileLeftPaneWidthPx?: number;
   bottomDockOpen?: boolean;
   workspaceDensity?: 'compact' | 'standard';
   uiLayoutMode?: UiLayoutMode;
@@ -271,6 +273,8 @@ export function loadStoredPrefs(): StoredUserPrefs {
       showGravityVectors: parsed.showGravityVectors,
       muted: parsed.muted,
       leftDockOpen: parsed.leftDockOpen,
+      leftPaletteWidthPx: parsed.leftPaletteWidthPx,
+      mobileLeftPaneWidthPx: parsed.mobileLeftPaneWidthPx,
       bottomDockOpen: parsed.bottomDockOpen,
       workspaceDensity: parsed.workspaceDensity,
       uiLayoutMode: parsed.uiLayoutMode,

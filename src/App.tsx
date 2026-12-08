@@ -127,8 +127,11 @@ import {
   saveCompanionProgress,
 } from './engine/parentChildCompanion';
 import {
+  clampLeftPaletteWidth,
+  clampMobileLeftPaneWidth,
   computeResponsiveWorkspaceLayout,
   computeSquareStageSize,
+  LEFT_PALETTE_MIN_W,
 } from './engine/viewportLayout';
 import {
   MobileCompactBottomDock,
@@ -142,6 +145,7 @@ import {
   resolveEffectiveIconOnlyMode,
   setMobileUiActive,
 } from './engine/smartSlider';
+import { shouldBootTitle3DEngine } from './engine/seedTiles';
 
 const NEXT_CAMERA: Record<CameraMode, CameraMode> = {
   explorer: 'firstPerson',
@@ -342,6 +346,8 @@ const INITIAL_TELEMETRY: SandboxTelemetry = {
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<PlanetarySandboxEngine | null>(null);
+  const engineReadyRef = useRef<PlanetarySandboxEngine | null>(null);
+  const engineReadyResolversRef = useRef<Array<(eng: PlanetarySandboxEngine | null) => void>>([]);
   const launchParamsRef = useRef<InitialLaunchParams | null>(null);
   if (!launchParamsRef.current) {
     launchParamsRef.current = parseInitialLaunchParams();
@@ -354,6 +360,13 @@ export default function App() {
 
   const [phase, setPhase] = useState<GamePhase>(() =>
     launchParams.autostart || launchParams.slotId ? 'playing' : 'title',
+  );
+  const [engineBootRequested, setEngineBootRequested] = useState<boolean>(() =>
+    shouldBootTitle3DEngine(
+      launchParams.autostart || launchParams.slotId ? 'playing' : 'title',
+      false,
+      Boolean(launchParams.autostart || launchParams.slotId),
+    ),
   );
   const [config, setConfig] = useState<SandboxConfig>(() =>
     buildInitialConfig(launchParams.seedConfig?.radius),
@@ -379,6 +392,12 @@ export default function App() {
     () => loadStoredPrefs().leftDockOpen ?? true,
   );
   const [paletteExpanded, setPaletteExpanded] = useState(true);
+  const [leftPaletteWidthPx, setLeftPaletteWidthPx] = useState<number>(() =>
+    clampLeftPaletteWidth(loadStoredPrefs().leftPaletteWidthPx),
+  );
+  const [customMobileLeftPaneWidthPx, setCustomMobileLeftPaneWidthPx] = useState<
+    number | undefined
+  >(() => loadStoredPrefs().mobileLeftPaneWidthPx);
   const [dockOpen, setDockOpen] = useState<boolean>(
     () => loadStoredPrefs().bottomDockOpen ?? true,
   );
@@ -491,6 +510,7 @@ export default function App() {
         uiLayoutMode,
         wantLeftDock: leftDockOpen,
         leftExpanded: paletteExpanded,
+        customLeftWidthPx: paletteExpanded ? leftPaletteWidthPx : LEFT_PALETTE_MIN_W,
         rightTabOpen: rightTab !== null,
         wantBottomDock: dockOpen,
       }),
@@ -500,6 +520,7 @@ export default function App() {
       uiLayoutMode,
       leftDockOpen,
       paletteExpanded,
+      leftPaletteWidthPx,
       rightTab,
       dockOpen,
     ],
@@ -507,6 +528,11 @@ export default function App() {
 
   const isMobileUi = layoutPlan.isMobileMode;
   const isMobileLandscape = layoutPlan.isMobileLandscape;
+  const effectiveMobileLeftPaneWidthPx = isMobileLandscape
+    ? customMobileLeftPaneWidthPx !== undefined
+      ? clampMobileLeftPaneWidth(customMobileLeftPaneWidthPx, viewportSize.width)
+      : layoutPlan.mobileLeftPaneWidthPx
+    : 0;
   const isMobileUiRef = useRef<boolean>(isMobileUi);
   isMobileUiRef.current = isMobileUi;
   const effectiveIconOnlyMode = resolveEffectiveIconOnlyMode(
@@ -539,7 +565,7 @@ export default function App() {
     dockOpen,
     rightTab,
     isMobileLandscape,
-    layoutPlan.mobileLeftPaneWidthPx,
+    effectiveMobileLeftPaneWidthPx,
     browserAdapt.zenViewport,
     browserAdapt.fullscreenMode,
   ]);
@@ -629,8 +655,24 @@ export default function App() {
     engineRef.current?.setMetabolismUiOpen(metabolismOpen);
   }, [metabolismOpen]);
 
-  // Mount WebGPU renderer & planetary engine once
+  // Load saved world summaries immediately without booting the 3D renderer
   useEffect(() => {
+    void refreshSavesList();
+  }, [refreshSavesList]);
+
+  const ensureEngineReady = useCallback((): Promise<PlanetarySandboxEngine | null> => {
+    if (engineReadyRef.current) {
+      return Promise.resolve(engineReadyRef.current);
+    }
+    return new Promise((resolve) => {
+      engineReadyResolversRef.current.push(resolve);
+      setEngineBootRequested(true);
+    });
+  }, []);
+
+  // Mount WebGPU/WebGL renderer & planetary engine ONLY when requested (zero 3D work on Title Screen)
+  useEffect(() => {
+    if (!engineBootRequested) return;
     const container = mountRef.current;
     if (!container) return;
 
@@ -709,6 +751,8 @@ export default function App() {
       .init()
       .then(async () => {
         if (cancelled) return;
+        engineReadyRef.current = engine;
+        engineReadyResolversRef.current.splice(0).forEach((fn) => fn(engine));
         const effectiveRq = engine.getEffectiveRenderQuality();
         setConfig((prev) => {
           const next = { ...prev, renderQuality: effectiveRq };
@@ -746,19 +790,21 @@ export default function App() {
       })
       .catch((err) => {
         console.error('WebGPU/WebGL initialization failed:', err);
+        engineReadyRef.current = null;
+        engineReadyResolversRef.current.splice(0).forEach((fn) => fn(null));
         setInitError(
           err instanceof Error ? err.message : '图形渲染器初始化失败',
         );
       });
 
-    void refreshSavesList();
-
     return () => {
       cancelled = true;
+      engineReadyRef.current = null;
+      engineReadyResolversRef.current.splice(0).forEach((fn) => fn(null));
       engine.dispose();
       engineRef.current = null;
     };
-  }, [launchParams, refreshSavesList, syncScaledConfigForRadius]);
+  }, [engineBootRequested, launchParams, syncScaledConfigForRadius]);
 
   // Persist user preferences when LOD/gravity/sun/scale/controls/workspace change
   useEffect(() => {
@@ -784,6 +830,8 @@ export default function App() {
       showGravityVectors: config.showGravityVectors,
       muted: config.muted,
       leftDockOpen,
+      leftPaletteWidthPx,
+      mobileLeftPaneWidthPx: customMobileLeftPaneWidthPx,
       bottomDockOpen: dockOpen,
       workspaceDensity,
       uiLayoutMode,
@@ -799,6 +847,8 @@ export default function App() {
     autoSaveEnabled,
     touchEnabled,
     leftDockOpen,
+    leftPaletteWidthPx,
+    customMobileLeftPaneWidthPx,
     dockOpen,
     workspaceDensity,
     uiLayoutMode,
@@ -1123,6 +1173,9 @@ export default function App() {
     setAutoSaveEnabled(true);
     setTouchEnabled(false);
     setLeftDockOpen(true);
+    setPaletteExpanded(true);
+    setLeftPaletteWidthPx(clampLeftPaletteWidth(undefined, viewportSize.width));
+    setCustomMobileLeftPaneWidthPx(undefined);
     setDockOpen(true);
     setWorkspaceDensity('standard');
     setUiLayoutMode('workstation');
@@ -1351,15 +1404,29 @@ export default function App() {
   const handleCancelGeneration = useCallback(() => {
     engineRef.current?.cancelGeneration();
     setGenProgress(null);
+    if (phaseRef.current === 'title') {
+      engineReadyRef.current = null;
+      setEngineBootRequested(false);
+    }
+  }, []);
+
+  const handleReturnTitle = useCallback(() => {
+    setRightTab(null);
+    setMapsOpen(false);
+    setDirectorOpen(false);
+    setSeedModalOpen(false);
+    setGenProgress(null);
+    setPhase('title');
+    document.body.dataset.state = 'title';
+    engineReadyRef.current = null;
+    setEngineBootRequested(false);
   }, []);
 
   const handleResetPlanet = useCallback(async () => {
-    const eng = engineRef.current;
-    if (!eng) return;
-    const oldR = eng.planet.baseRadius;
     const nextSeed = Math.floor(100000 + Math.random() * 899999);
+    const seedBase = engineRef.current?.planet.seedConfig ?? DEFAULT_SEED_CONFIG;
     const nextCfg: PlanetSeedConfig = {
-      ...eng.planet.seedConfig,
+      ...seedBase,
       seed: nextSeed,
     };
     setGenProgress({
@@ -1371,6 +1438,12 @@ export default function App() {
       radius: nextCfg.radius,
       voxelRadius: nextCfg.voxelRadius,
     });
+    const eng = await ensureEngineReady();
+    if (!eng) {
+      setGenProgress(null);
+      return;
+    }
+    const oldR = eng.planet.baseRadius;
     const ok = await eng.generateWorldAsync(nextCfg, (p) => setGenProgress(p));
     setGenProgress(null);
     if (!ok) return;
@@ -1381,22 +1454,25 @@ export default function App() {
       document.body.dataset.state = 'playing';
       eng.setPhase('playing');
     }
-  }, [syncScaledConfigForRadius]);
+  }, [ensureEngineReady, syncScaledConfigForRadius]);
 
   const handleGenerateWithSeed = useCallback(
     async (seedCfg: PlanetSeedConfig, openCompanion = false) => {
-      const eng = engineRef.current;
-      if (!eng) return;
-      const oldR = eng.planet.baseRadius;
       setGenProgress({
         active: true,
         percent: 1,
-        stage: '初始化星球体素与物理场',
+        stage: '初始化图形引擎与星球体素',
         detail: `准备种子 #${seedCfg.seed} · R₀=${seedCfg.radius}m`,
         seed: seedCfg.seed,
         radius: seedCfg.radius,
         voxelRadius: seedCfg.voxelRadius,
       });
+      const eng = await ensureEngineReady();
+      if (!eng) {
+        setGenProgress(null);
+        return;
+      }
+      const oldR = eng.planet.baseRadius;
       const ok = await eng.generateWorldAsync(seedCfg, (p) => setGenProgress(p));
       setGenProgress(null);
       if (!ok) return;
@@ -1410,7 +1486,7 @@ export default function App() {
         setRightTab('companion');
       }
     },
-    [syncScaledConfigForRadius],
+    [ensureEngineReady, syncScaledConfigForRadius],
   );
 
   const handleClearWater = useCallback(() => {
@@ -1442,21 +1518,24 @@ export default function App() {
 
   const handleLoadSlot = useCallback(
     async (id: string) => {
-      const eng = engineRef.current;
-      if (!eng) return;
       const payload = await loadPlanetFromDb(id);
       if (!payload) return;
-      const oldR = eng.planet.baseRadius;
       const cfg = payload.planet.seedConfig;
       setGenProgress({
         active: true,
         percent: 4,
-        stage: '读取持久化体素存档',
+        stage: '启动三维引擎并读取体素存档',
         detail: `载入 ${payload.name}`,
         seed: cfg.seed,
         radius: cfg.radius,
         voxelRadius: cfg.voxelRadius ?? 18,
       });
+      const eng = await ensureEngineReady();
+      if (!eng) {
+        setGenProgress(null);
+        return;
+      }
+      const oldR = eng.planet.baseRadius;
       const ok = await eng.applySavePayloadAsync(payload, (p) =>
         setGenProgress(p),
       );
@@ -1475,7 +1554,7 @@ export default function App() {
       document.body.dataset.state = 'playing';
       eng.setPhase('playing');
     },
-    [syncScaledConfigForRadius],
+    [ensureEngineReady, syncScaledConfigForRadius],
   );
 
   const handleDeleteSlot = useCallback(
@@ -1837,42 +1916,44 @@ export default function App() {
     return buildNewTabLaunchUrl(cfg, tabHandoffIdRef.current);
   }, [launchParams.seedConfig, seedVersion]);
 
+  const renderSystemSettingsContent = (onCloseCallback: () => void): React.ReactNode => (
+    <SystemSettingsPanel
+      config={config}
+      telemetry={telemetry}
+      autoSaveEnabled={autoSaveEnabled}
+      touchEnabled={touchEnabled}
+      leftDockOpen={leftDockOpen}
+      bottomDockOpen={dockOpen}
+      workspaceDensity={workspaceDensity}
+      uiLayoutMode={uiLayoutMode}
+      iconOnlyMode={effectiveIconOnlyMode}
+      newTabUrl={newTabUrl}
+      browserCaps={browserAdapt.capabilities}
+      fullscreenMode={browserAdapt.fullscreenMode}
+      zenViewport={browserAdapt.zenViewport}
+      onUpdateConfig={handleUpdateConfig}
+      onChangeLocomotionMode={handleChangeLocomotionMode}
+      onChangeUiLayoutMode={handleChangeUiLayoutMode}
+      onToggleIconOnlyMode={handleToggleIconOnlyMode}
+      onToggleAutoSave={setAutoSaveEnabled}
+      onToggleTouch={handleToggleTouch}
+      onToggleLeftDock={() => setLeftDockOpen((v) => !v)}
+      onToggleBottomDock={() => setDockOpen((v) => !v)}
+      onChangeDensity={setWorkspaceDensity}
+      onResetAllDefaults={handleResetAllDefaults}
+      onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+      onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
+      onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+      onToggleZenViewport={() => void browserAdapt.toggleZenViewport()}
+      onOpenShareModal={() => setShareModalOpen(true)}
+      onOpenCompanion={() => selectRightTab('companion')}
+      onClose={onCloseCallback}
+    />
+  );
+
   const renderActiveInspectorContent = (): React.ReactNode => {
     if (rightTab === 'system') {
-      return (
-        <SystemSettingsPanel
-          config={config}
-          telemetry={telemetry}
-          autoSaveEnabled={autoSaveEnabled}
-          touchEnabled={touchEnabled}
-          leftDockOpen={leftDockOpen}
-          bottomDockOpen={dockOpen}
-          workspaceDensity={workspaceDensity}
-          uiLayoutMode={uiLayoutMode}
-          iconOnlyMode={effectiveIconOnlyMode}
-          newTabUrl={newTabUrl}
-          browserCaps={browserAdapt.capabilities}
-          fullscreenMode={browserAdapt.fullscreenMode}
-          zenViewport={browserAdapt.zenViewport}
-          onUpdateConfig={handleUpdateConfig}
-          onChangeLocomotionMode={handleChangeLocomotionMode}
-          onChangeUiLayoutMode={handleChangeUiLayoutMode}
-          onToggleIconOnlyMode={handleToggleIconOnlyMode}
-          onToggleAutoSave={setAutoSaveEnabled}
-          onToggleTouch={handleToggleTouch}
-          onToggleLeftDock={() => setLeftDockOpen((v) => !v)}
-          onToggleBottomDock={() => setDockOpen((v) => !v)}
-          onChangeDensity={setWorkspaceDensity}
-          onResetAllDefaults={handleResetAllDefaults}
-          onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
-          onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
-          onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
-          onToggleZenViewport={() => void browserAdapt.toggleZenViewport()}
-          onOpenShareModal={() => setShareModalOpen(true)}
-          onOpenCompanion={() => selectRightTab('companion')}
-          onClose={() => setRightTab(null)}
-        />
-      );
+      return renderSystemSettingsContent(() => setRightTab(null));
     }
 
     if (rightTab === 'debug') {
@@ -2272,18 +2353,30 @@ export default function App() {
             tools={allTools}
             activeTool={activeTool}
             expanded={paletteExpanded && !layoutPlan.collapseLeftDockToCompact}
+            widthPx={leftPaletteWidthPx}
             studioOpen={studioOpen}
             iconOnlyMode={iconOnlyMode}
+            canUndo={telemetry.canUndo}
+            canRedo={telemetry.canRedo}
             onToggleExpanded={() => setPaletteExpanded((v) => !v)}
+            onSetExpanded={setPaletteExpanded}
+            onResizeWidth={(w) => setLeftPaletteWidthPx(w)}
+            onResetWidth={() =>
+              setLeftPaletteWidthPx(clampLeftPaletteWidth(undefined, viewportSize.width))
+            }
             onToggleStudio={() => selectRightTab('studio')}
             onSelectTool={handleSelectTool}
             onUpdateConfig={handleUpdateConfig}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
           />
         )}
 
         {showMobileWorkstationChrome && isMobileLandscape && (
           <MobileLandscapeLeftDeck
-            paneWidthPx={layoutPlan.mobileLeftPaneWidthPx}
+            paneWidthPx={effectiveMobileLeftPaneWidthPx}
+            onResizeWidth={(w) => setCustomMobileLeftPaneWidthPx(w)}
+            onResetWidth={() => setCustomMobileLeftPaneWidthPx(undefined)}
             telemetry={telemetry}
             config={config}
             tools={allTools}
@@ -2341,10 +2434,10 @@ export default function App() {
 
         {showSporeHud &&
           isMobileLandscape &&
-          layoutPlan.mobileLeftPaneWidthPx > 0 && (
+          effectiveMobileLeftPaneWidthPx > 0 && (
             <div
               className="shrink-0 h-full"
-              style={{ width: `${layoutPlan.mobileLeftPaneWidthPx}px` }}
+              style={{ width: `${effectiveMobileLeftPaneWidthPx}px` }}
               aria-hidden="true"
             />
           )}
@@ -2377,7 +2470,7 @@ export default function App() {
             />
           )}
 
-          {/* Unobstructed Centered / Landscape Right-Docked 1:1 Square 3D Canvas Stage */}
+          {/* Unobstructed Centered / Landscape Right-Docked 1:1 Square 3D Canvas Stage (only mounted when 3D requested) */}
           <div
             ref={stageBoxRef}
             data-testid="planet-stage-wrapper"
@@ -2385,38 +2478,39 @@ export default function App() {
               isMobileLandscape ? 'justify-end' : 'justify-center'
             } relative overflow-hidden bg-[#04070e]`}
           >
-            {isDirectorProgramPinned && directorProgramRect ? (
-              <div
-                ref={mountRef}
-                data-testid="planet-canvas-mount"
-                className="fixed z-[32]"
-                style={{
-                  top: `${directorProgramRect.top}px`,
-                  left: `${directorProgramRect.left}px`,
-                  width: `${directorProgramRect.width}px`,
-                  height: `${directorProgramRect.height}px`,
-                  touchAction: 'none',
-                }}
-              />
-            ) : (
-              <div
-                data-testid="planet-square-frame"
-                className="relative shrink-0 border border-slate-800/60 bg-[#03050a]"
-                style={
-                  stageSquarePx > 0
-                    ? {
-                        width: `${stageSquarePx}px`,
-                        height: `${stageSquarePx}px`,
-                      }
-                    : { width: '100%', height: '100%' }
-                }
-              >
+            {engineBootRequested ? (
+              isDirectorProgramPinned && directorProgramRect ? (
                 <div
                   ref={mountRef}
                   data-testid="planet-canvas-mount"
-                  className="w-full h-full"
-                  style={{ touchAction: 'none' }}
+                  className="fixed z-[32]"
+                  style={{
+                    top: `${directorProgramRect.top}px`,
+                    left: `${directorProgramRect.left}px`,
+                    width: `${directorProgramRect.width}px`,
+                    height: `${directorProgramRect.height}px`,
+                    touchAction: 'none',
+                  }}
                 />
+              ) : (
+                <div
+                  data-testid="planet-square-frame"
+                  className="relative shrink-0 border border-slate-800/60 bg-[#03050a]"
+                  style={
+                    stageSquarePx > 0
+                      ? {
+                          width: `${stageSquarePx}px`,
+                          height: `${stageSquarePx}px`,
+                        }
+                      : { width: '100%', height: '100%' }
+                  }
+                >
+                  <div
+                    ref={mountRef}
+                    data-testid="planet-canvas-mount"
+                    className="w-full h-full"
+                    style={{ touchAction: 'none' }}
+                  />
 
                 {showHud && (
                   <div
@@ -2477,8 +2571,9 @@ export default function App() {
                       />
                     </div>
                   )}
-              </div>
-            )}
+                </div>
+              )
+            ) : null}
           </div>
         </div>
 
@@ -2595,7 +2690,7 @@ export default function App() {
           touchEnabled={touchEnabled}
           isMobileMode={isMobileUi}
           isLandscape={isMobileLandscape}
-          leftPaneWidthPx={layoutPlan.mobileLeftPaneWidthPx}
+          leftPaneWidthPx={effectiveMobileLeftPaneWidthPx}
           iconOnlyMode={effectiveIconOnlyMode}
           widgetRackOpen={mobileWidgetRackOpen}
           onToggleWidgetRack={() => setMobileWidgetRackOpen((v) => !v)}
@@ -2648,7 +2743,8 @@ export default function App() {
           saves={saves}
           initialSeedConfig={launchParams.seedConfig}
           isGenerating={Boolean(genProgress?.active)}
-          backendInfo={telemetry.backendInfo}
+          config={config}
+          browserCaps={browserAdapt.capabilities}
           uiLayoutMode={uiLayoutMode}
           locomotionMode={config.locomotionMode}
           gravityScale={config.gravityScale}
@@ -2656,9 +2752,13 @@ export default function App() {
           qualityTier={config.renderQuality.preset}
           iconOnlyMode={effectiveIconOnlyMode}
           fullscreenMode={browserAdapt.fullscreenMode}
+          zenViewport={browserAdapt.zenViewport}
           onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+          onToggleZenViewport={() => void browserAdapt.toggleZenViewport()}
           onOpenShare={() => setShareModalOpen(true)}
+          onUpdateConfig={handleUpdateConfig}
+          renderSystemSettings={(onBack) => renderSystemSettingsContent(onBack)}
           onGenerateAndEnter={(cfg, openComp) => void handleGenerateWithSeed(cfg, openComp)}
           onLoadSaveSlot={(id) => void handleLoadSlot(id)}
           onDeleteSaveSlot={(id) => void handleDeleteSlot(id)}
@@ -2683,7 +2783,7 @@ export default function App() {
           locomotionMode={config.locomotionMode}
           uiLayoutMode={uiLayoutMode}
           isCompactMobile={isMobileUi}
-          leftInsetPx={isMobileLandscape ? layoutPlan.mobileLeftPaneWidthPx : 0}
+          leftInsetPx={isMobileLandscape ? effectiveMobileLeftPaneWidthPx : 0}
           iconOnlyMode={effectiveIconOnlyMode}
           touchActionMode={touchActionMode}
           dockOpen={dockOpen}
@@ -2787,7 +2887,7 @@ export default function App() {
           onQuickSave={handleQuickSave}
           onOpenSeedModal={() => setSeedModalOpen(true)}
           onResetPlanet={handleResetPlanet}
-          onReturnTitle={() => setPhase('title')}
+          onReturnTitle={handleReturnTitle}
         />
       )}
 

@@ -6,6 +6,7 @@ export interface WorkspaceLayoutInput {
   uiLayoutMode: UiLayoutMode;
   wantLeftDock: boolean;
   leftExpanded: boolean;
+  customLeftWidthPx?: number;
   rightTabOpen: boolean;
   wantBottomDock: boolean;
 }
@@ -35,14 +36,64 @@ export interface WorkspaceLayoutPlan {
 }
 
 // Chrome measurements aligned with Tailwind layout classes in GameHud / LeftToolPalette / RightInspectorDock / MobileWorkspaceShell
+export const LEFT_PALETTE_MIN_W = 44;
+export const LEFT_PALETTE_DEFAULT_W = 104;
+export const LEFT_PALETTE_MAX_W = 360;
+export const MOBILE_LEFT_PANE_MIN_W = 148;
+export const MOBILE_LEFT_PANE_DEFAULT_MAX_W = 236;
+export const MOBILE_LEFT_PANE_MAX_W = 520;
+
 const DESKTOP_TOP_AND_CONTEXT_H = 104;
 const DESKTOP_BOTTOM_OPEN_H = 112;
 const DESKTOP_BOTTOM_COLLAPSED_H = 28;
-const LEFT_EXPANDED_W = 206;
-const LEFT_RAIL_W = 54;
+const LEFT_RAIL_W = LEFT_PALETTE_MIN_W;
 const RIGHT_RAIL_W = 44;
 const RIGHT_PANEL_W = 396;
 const MOBILE_CHROME_H = 80; // 36px compact top bar + 44px compact bottom dock (portrait mobile only)
+
+export function clampLeftPaletteWidth(
+  widthPx: number | undefined,
+  viewportWidth = 1440,
+): number {
+  const maxByViewport = Math.max(
+    LEFT_PALETTE_DEFAULT_W,
+    Math.min(LEFT_PALETTE_MAX_W, Math.floor(viewportWidth * 0.36)),
+  );
+  if (typeof widthPx !== 'number' || !Number.isFinite(widthPx)) {
+    return LEFT_PALETTE_DEFAULT_W;
+  }
+  return Math.round(Math.min(maxByViewport, Math.max(LEFT_PALETTE_MIN_W, widthPx)));
+}
+
+export function clampMobileLeftPaneWidth(
+  widthPx: number | undefined,
+  viewportWidth: number,
+): number {
+  const maxByViewport = Math.max(
+    MOBILE_LEFT_PANE_MIN_W,
+    Math.min(MOBILE_LEFT_PANE_MAX_W, viewportWidth - 200),
+  );
+  if (typeof widthPx !== 'number' || !Number.isFinite(widthPx)) {
+    return Math.min(MOBILE_LEFT_PANE_DEFAULT_MAX_W, maxByViewport);
+  }
+  return Math.round(Math.min(maxByViewport, Math.max(MOBILE_LEFT_PANE_MIN_W, widthPx)));
+}
+
+/**
+ * Computes fixed-cell integer column count fitting inside a resizable toolbar width so
+ * buttons never stretch horizontally when extra space is available and instead pack more per row.
+ */
+export function computeCompactAutoCols(
+  containerWidthPx: number,
+  cellWidthPx = 28,
+  gapPx = 3,
+  paddingPx = 6,
+): number {
+  const safeCell = Math.max(16, cellWidthPx);
+  const safeGap = Math.max(0, gapPx);
+  const innerW = Math.max(safeCell, containerWidthPx - paddingPx * 2);
+  return Math.max(1, Math.floor((innerW + safeGap) / (safeCell + safeGap)));
+}
 
 /**
  * Computes exact 1:1 square pixel side length fitting inside an available stage box.
@@ -62,8 +113,8 @@ export function computeSquareStageSize(
 }
 
 /**
- * In mobile landscape (`vw > vh`), places all controls in a unified left pane and keeps
- * the 3D viewport on the far right spanning full height (`vh`), eliminating top/bottom bars.
+ * In mobile landscape (`vw > vh`), places all controls in a compact left pane by default
+ * (never bloating to fill spare width even when space is abundant) and lets users drag-resize it.
  */
 function computeMobileStageMetrics(vw: number, vh: number): {
   isLandscape: boolean;
@@ -81,11 +132,12 @@ function computeMobileStageMetrics(vw: number, vh: number): {
     };
   }
 
-  const spareLeftW = vw - vh;
-  const mobileLeftPaneWidthPx =
-    spareLeftW >= 240
-      ? Math.min(560, Math.round(vw * 0.56), spareLeftW)
-      : Math.max(220, Math.min(440, Math.round(vw * 0.42)));
+  const spareLeftW = Math.max(168, vw - vh);
+  const compactTarget = Math.min(
+    MOBILE_LEFT_PANE_DEFAULT_MAX_W,
+    Math.max(176, Math.round(vw * 0.25)),
+  );
+  const mobileLeftPaneWidthPx = Math.min(compactTarget, Math.max(176, spareLeftW));
 
   const rightStageW = Math.max(120, vw - mobileLeftPaneWidthPx);
   return {
@@ -98,9 +150,9 @@ function computeMobileStageMetrics(vw: number, vh: number): {
 
 /**
  * Pure responsive layout solver:
+ * - Keeps left toolbar ultra-compact by default even when ample horizontal space exists.
  * - Prioritizes keeping a large, unobstructed 1:1 square planet viewport over keeping desktop panels expanded.
  * - Automatically transitions into Mobile Mode (with full-feature secondary menus/sheets) when space is tight.
- * - In Mobile Landscape (`vw > vh`), unifies all controls on the left and keeps the 3D viewport full-height on the far right.
  * - On medium desktop widths, prefers compacting left palette or floating inspector panels before crushing the square viewport.
  */
 export function computeResponsiveWorkspaceLayout(
@@ -168,7 +220,8 @@ export function computeResponsiveWorkspaceLayout(
   const bottomH = input.wantBottomDock ? DESKTOP_BOTTOM_OPEN_H : DESKTOP_BOTTOM_COLLAPSED_H;
   const stageH = Math.max(120, vh - DESKTOP_TOP_AND_CONTEXT_H - bottomH);
 
-  const leftExpandedW = input.wantLeftDock ? LEFT_EXPANDED_W : 0;
+  const desiredLeftW = clampLeftPaletteWidth(input.customLeftWidthPx, vw);
+  const leftExpandedW = input.wantLeftDock ? desiredLeftW : 0;
   const leftCompactW = input.wantLeftDock ? LEFT_RAIL_W : 0;
   const rightClosedW = RIGHT_RAIL_W;
   const rightOpenW = RIGHT_RAIL_W + RIGHT_PANEL_W;
@@ -204,7 +257,7 @@ export function computeResponsiveWorkspaceLayout(
   const chosenLeftW = !input.wantLeftDock
     ? 0
     : input.leftExpanded && !collapseLeftDockToCompact
-      ? LEFT_EXPANDED_W
+      ? desiredLeftW
       : LEFT_RAIL_W;
 
   const stageWWithDockedRight = Math.max(120, vw - chosenLeftW - rightOpenW);

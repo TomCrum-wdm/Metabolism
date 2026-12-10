@@ -11,6 +11,7 @@ import {
 } from '../engine/toolRegistry';
 import { TOOL_ICON_OPTIONS, ToolIcon } from './ToolIcon';
 import { SmartRangeSlider } from './SmartRangeSlider';
+import { PagedScrollContainer } from './PagedScrollbar';
 
 interface ToolStudioDrawerProps {
   activeTool: PlanetToolDef;
@@ -139,7 +140,7 @@ export const ToolStudioDrawer: React.FC<ToolStudioDrawerProps> = ({
   return (
     <section
       data-testid="tool-studio-drawer"
-      className="flex-1 min-h-0 flex flex-col bg-[#080c15] text-slate-200 overflow-hidden"
+      className="flex-1 min-h-0 flex flex-col bg-[#080c15] text-slate-200 overflow-visible"
     >
       {/* Header */}
       <div className="px-3 py-2 border-b border-slate-800 bg-[#0d1322] flex items-center justify-between gap-2 shrink-0">
@@ -193,7 +194,13 @@ export const ToolStudioDrawer: React.FC<ToolStudioDrawerProps> = ({
       </div>
 
       {/* Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-3 text-[11px] text-slate-200">
+      <PagedScrollContainer
+        outwardSide="left"
+        pagerPlacement="footer"
+        testId="tool-studio-scroller"
+        className="flex-1 min-h-0"
+        viewportClassName="px-3 py-2.5 space-y-3 text-[11px] text-slate-200"
+      >
         {tab === 'inspect' ? (
           <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-800">
             <div className="flex items-center gap-2 min-w-0">
@@ -583,7 +590,7 @@ export const ToolStudioDrawer: React.FC<ToolStudioDrawerProps> = ({
             </div>
           </div>
         </div>
-      </div>
+      </PagedScrollContainer>
 
       {/* Footer Save CTA in Create Tab */}
       {tab === 'create' && (

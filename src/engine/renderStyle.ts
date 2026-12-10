@@ -21,6 +21,31 @@ export const DEFAULT_BLOCKY_RENDER_ALGORITHM: BlockyRenderAlgorithm = 'triangles
 export const DEFAULT_FLUID_RENDER_STYLE: FluidRenderStyle = 'hybrid_surface';
 export const DEFAULT_FLUID_SMOOTH_SCALE = 1.0;
 
+export const DEFAULT_RENDER_RESOLUTION_SCALE = 1.0;
+export const MIN_RENDER_RESOLUTION_SCALE = 1e-6; // 0.0001% (supports 0.001% down to 0.0001% ultra-downsampling)
+export const MAX_RENDER_RESOLUTION_SCALE = 2.0;  // 200%
+export const RENDER_RESOLUTION_PRESETS: ReadonlyArray<{
+  readonly scale: number;
+  readonly label: string;
+}> = [
+  { scale: 1e-5, label: '0.001%' },
+  { scale: 1e-4, label: '0.01%' },
+  { scale: 1e-3, label: '0.1%' },
+  { scale: 0.01, label: '1%' },
+  { scale: 0.1, label: '10%' },
+  { scale: 0.5, label: '50%' },
+  { scale: 1.0, label: '100%' },
+  { scale: 2.0, label: '200%' },
+];
+
+export const DEFAULT_DDA_MAX_STEPS = 160;
+export const DEFAULT_DDA_DENSITY_THRESHOLD = 0.0;
+export const DEFAULT_VOXEL_EDGE_WIDTH = 0.068;
+export const DEFAULT_SURFACE_NETS_RELAXATION = 0.12;
+export const DEFAULT_ISO_SURFACE_LEVEL = 0.0;
+export const DEFAULT_SSFR_BLUR_RADIUS = 3;
+export const DEFAULT_METABALL_ISO_LEVEL = 0.0;
+
 export interface RenderStyleOptionMeta<T extends string> {
   readonly id: T;
   readonly label: string;
@@ -155,6 +180,137 @@ export function clampFluidSmoothScale(v?: number): number {
     return DEFAULT_FLUID_SMOOTH_SCALE;
   }
   return Math.max(0.5, Math.min(2.0, Number(v.toFixed(2))));
+}
+
+export function clampRenderResolutionScale(v?: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    return DEFAULT_RENDER_RESOLUTION_SCALE;
+  }
+  return Math.max(
+    MIN_RENDER_RESOLUTION_SCALE,
+    Math.min(MAX_RENDER_RESOLUTION_SCALE, Number(v.toPrecision(6))),
+  );
+}
+
+export function formatResolutionScalePct(scale?: number): string {
+  const s = clampRenderResolutionScale(scale);
+  const pct = s * 100;
+  if (pct >= 10) return `${Math.round(pct)}%`;
+  if (pct >= 1) return `${Number(pct.toFixed(1))}%`;
+  if (pct >= 0.01) return `${Number(pct.toFixed(2))}%`;
+  if (pct >= 0.001) return `${Number(pct.toFixed(3))}%`;
+  return `${Number(pct.toFixed(4))}%`;
+}
+
+export function formatPixelRatioLabel(dpr?: number): string {
+  if (typeof dpr !== 'number' || !Number.isFinite(dpr) || dpr <= 0) return '1.00×';
+  if (dpr >= 0.1) return `${dpr.toFixed(2)}×`;
+  if (dpr >= 0.001) return `${dpr.toFixed(4)}×`;
+  return `${dpr.toExponential(1).replace('+', '')}×`;
+}
+
+export function clampDdaMaxSteps(v?: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    return DEFAULT_DDA_MAX_STEPS;
+  }
+  return Math.max(16, Math.min(256, Math.round(v)));
+}
+
+export function clampDdaDensityThreshold(v?: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    return DEFAULT_DDA_DENSITY_THRESHOLD;
+  }
+  return Math.max(-0.25, Math.min(0.25, Number(v.toFixed(3))));
+}
+
+export function clampVoxelEdgeWidth(v?: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    return DEFAULT_VOXEL_EDGE_WIDTH;
+  }
+  return Math.max(0.0, Math.min(0.18, Number(v.toFixed(3))));
+}
+
+export function clampSurfaceNetsRelaxation(v?: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    return DEFAULT_SURFACE_NETS_RELAXATION;
+  }
+  return Math.max(0.0, Math.min(0.5, Number(v.toFixed(2))));
+}
+
+export function clampIsoSurfaceLevel(v?: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    return DEFAULT_ISO_SURFACE_LEVEL;
+  }
+  return Math.max(-0.2, Math.min(0.2, Number(v.toFixed(3))));
+}
+
+export function clampSsfrBlurRadius(v?: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    return DEFAULT_SSFR_BLUR_RADIUS;
+  }
+  return Math.max(1, Math.min(8, Math.round(v)));
+}
+
+export function clampMetaballIsoLevel(v?: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    return DEFAULT_METABALL_ISO_LEVEL;
+  }
+  return Math.max(-0.18, Math.min(0.25, Number(v.toFixed(3))));
+}
+
+export function computeEffectiveDprWithScale(params: {
+  rawDevicePixelRatio: number;
+  isMobile: boolean;
+  isSoftware: boolean;
+  adaptiveScale?: number;
+  adaptiveEnabled?: boolean;
+  resolutionScale?: number;
+}): number {
+  const resScale = clampRenderResolutionScale(params.resolutionScale);
+  if (params.isSoftware) {
+    return Math.max(
+      MIN_RENDER_RESOLUTION_SCALE,
+      Math.min(2.0, Number((1.0 * resScale).toPrecision(6))),
+    );
+  }
+  const safeDpr = Math.max(
+    1.0,
+    Number.isFinite(params.rawDevicePixelRatio) ? params.rawDevicePixelRatio : 1.0,
+  );
+  const cappedDpr = params.isMobile ? Math.min(safeDpr, 1.5) : Math.min(safeDpr, 2.0);
+  const adaptiveMult =
+    params.adaptiveEnabled === false
+      ? 1.0
+      : Math.max(0.65, Math.min(1.0, params.adaptiveScale ?? 1.0));
+  const rawResult = cappedDpr * adaptiveMult * resScale;
+  const maxDpr = params.isMobile ? 2.5 : 3.0;
+  return Math.max(
+    MIN_RENDER_RESOLUTION_SCALE,
+    Math.min(maxDpr, Number(rawResult.toPrecision(6))),
+  );
+}
+
+/**
+ * Guarantees GPU drawing buffer dimensions remain >= minPixelsPerAxis (>= 1) even when
+ * renderResolutionScale drops to 0.001% (1e-5) so WebGPU swapchains never see 0x0 textures.
+ */
+export function computeSafeDrawingBufferDpr(params: {
+  containerWidth: number;
+  containerHeight: number;
+  desiredDpr: number;
+  minPixelsPerAxis?: number;
+}): { dpr: number; bufferWidth: number; bufferHeight: number } {
+  const w = Math.max(1, Math.floor(params.containerWidth));
+  const h = Math.max(1, Math.floor(params.containerHeight));
+  const minPx = Math.max(1, Math.floor(params.minPixelsPerAxis ?? 1));
+  const minDim = Math.min(w, h);
+  const minSafeDpr = (minPx + 0.02) / minDim;
+  const dpr = Math.max(params.desiredDpr, minSafeDpr);
+  return {
+    dpr,
+    bufferWidth: Math.max(1, Math.floor(w * dpr)),
+    bufferHeight: Math.max(1, Math.floor(h * dpr)),
+  };
 }
 
 export function getNextSmoothMeshAlgorithm(cur: SmoothMeshAlgorithm): SmoothMeshAlgorithm {

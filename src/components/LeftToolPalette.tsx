@@ -7,6 +7,7 @@ import {
   Flame,
   Grid3x3,
   Hammer,
+  Layers,
   LayoutGrid,
   Minus,
   PanelLeftClose,
@@ -19,6 +20,18 @@ import {
   Undo2,
   Wrench,
 } from 'lucide-react';
+import { PagedScrollContainer } from './PagedScrollbar';
+import {
+  getBlockyRenderMeta,
+  getFluidRenderMeta,
+  getNextBlockyRenderAlgorithm,
+  getNextFluidRenderStyle,
+  getNextSmoothMeshAlgorithm,
+  getSmoothMeshMeta,
+  resolveBlockyRenderAlgorithm,
+  resolveFluidRenderStyle,
+  resolveSmoothMeshAlgorithm,
+} from '../engine/renderStyle';
 import { MaterialId } from '../engine/voxelPlanet';
 import {
   BUILTIN_TOOLS,
@@ -291,9 +304,14 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
       </div>
 
       {/* Scrollable Fixed-Tile Compact Workspace */}
-      <div
-        data-radial-group="tools"
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-1.5 py-1.5 space-y-1.5"
+      <PagedScrollContainer
+        axis="vertical"
+        outwardSide="right"
+        pagerPlacement={expanded ? 'footer' : 'ends'}
+        dataRadialGroup="tools"
+        testId="left-tool-palette-scroller"
+        className="flex-1 min-h-0"
+        viewportClassName="px-1.5 py-1.5 space-y-1.5"
       >
         {/* Compact Category Filters (fixed cell width, never stretched) */}
         {expanded && (
@@ -594,9 +612,107 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
             >
               <Wrench className="w-3.5 h-3.5" />
             </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="left-action-render-style-terrain"
+              data-radial-group="render_style"
+              title={
+                config.terrainRenderMode === 'blocky'
+                  ? `轮切方块渲染算法：当前 ${getBlockyRenderMeta(resolveBlockyRenderAlgorithm(config.blockyRenderAlgorithm)).label} (右键/长按展开轮盘)`
+                  : `轮切平滑等值面算法：当前 ${getSmoothMeshMeta(resolveSmoothMeshAlgorithm(config.smoothMeshAlgorithm)).label} (右键/长按展开轮盘)`
+              }
+              aria-label="轮切地形渲染算法"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                if (config.terrainRenderMode === 'blocky') {
+                  onUpdateConfig({
+                    blockyRenderAlgorithm: getNextBlockyRenderAlgorithm(
+                      resolveBlockyRenderAlgorithm(config.blockyRenderAlgorithm),
+                    ),
+                  });
+                } else {
+                  onUpdateConfig({
+                    smoothMeshAlgorithm: getNextSmoothMeshAlgorithm(
+                      resolveSmoothMeshAlgorithm(config.smoothMeshAlgorithm),
+                    ),
+                  });
+                }
+              }}
+              className="w-7 h-7 rounded-xs border border-emerald-500/45 bg-[#0c1220] hover:border-emerald-400 text-emerald-300 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <Layers className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="left-action-render-style-fluid"
+              data-radial-group="render_style"
+              title={`轮切流体渲染风格：当前 ${getFluidRenderMeta(resolveFluidRenderStyle(config.fluidRenderStyle)).label} (右键/长按展开轮盘)`}
+              aria-label="轮切流体渲染风格"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUpdateConfig({
+                  fluidRenderStyle: getNextFluidRenderStyle(
+                    resolveFluidRenderStyle(config.fluidRenderStyle),
+                  ),
+                });
+              }}
+              className="w-7 h-7 rounded-xs border border-cyan-500/45 bg-[#0c1220] hover:border-cyan-400 text-cyan-300 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <Droplets className="w-3.5 h-3.5" />
+            </button>
           </div>
+          {expanded && effectiveWidth >= 140 && (
+            <div className="mt-1.5 grid grid-cols-2 gap-1 text-[9.5px]">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-radial-group="render_style"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  if (config.terrainRenderMode === 'blocky') {
+                    onUpdateConfig({
+                      blockyRenderAlgorithm: getNextBlockyRenderAlgorithm(
+                        resolveBlockyRenderAlgorithm(config.blockyRenderAlgorithm),
+                      ),
+                    });
+                  } else {
+                    onUpdateConfig({
+                      smoothMeshAlgorithm: getNextSmoothMeshAlgorithm(
+                        resolveSmoothMeshAlgorithm(config.smoothMeshAlgorithm),
+                      ),
+                    });
+                  }
+                }}
+                className="h-6 px-1.5 rounded-xs border border-slate-800 bg-[#0b1220] hover:border-emerald-400/70 text-emerald-200 truncate cursor-pointer text-left"
+                title="点击轮切地形算法，右键打开渲染风格轮盘"
+              >
+                {config.terrainRenderMode === 'blocky'
+                  ? getBlockyRenderMeta(resolveBlockyRenderAlgorithm(config.blockyRenderAlgorithm)).shortLabel
+                  : getSmoothMeshMeta(resolveSmoothMeshAlgorithm(config.smoothMeshAlgorithm)).shortLabel}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-radial-group="render_style"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onUpdateConfig({
+                    fluidRenderStyle: getNextFluidRenderStyle(
+                      resolveFluidRenderStyle(config.fluidRenderStyle),
+                    ),
+                  });
+                }}
+                className="h-6 px-1.5 rounded-xs border border-slate-800 bg-[#0b1220] hover:border-cyan-400/70 text-cyan-200 truncate cursor-pointer text-left"
+                title="点击轮切流体渲染风格，右键打开渲染风格轮盘"
+              >
+                {getFluidRenderMeta(resolveFluidRenderStyle(config.fluidRenderStyle)).shortLabel}
+              </button>
+            </div>
+          )}
         </div>
-      </div>
+      </PagedScrollContainer>
 
       {/* Compact Active Tool + Material + Radius Footer */}
       <div className="px-1.5 py-1 border-t border-slate-800 bg-[#0b101d] shrink-0 overflow-hidden">

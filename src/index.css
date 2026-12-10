@@ -152,3 +152,21 @@ input[type='number'].cad-num::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
+
+.no-scrollbar,
+#root .overflow-y-auto,
+#root .overflow-x-auto,
+#root .overflow-auto {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar,
+#root .overflow-y-auto::-webkit-scrollbar,
+#root .overflow-x-auto::-webkit-scrollbar,
+#root .overflow-auto::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+

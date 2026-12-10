@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { PagedScrollContainer } from './PagedScrollbar';
 import {
   COORD_SYSTEM_SPECS,
   CoordDatum,
@@ -284,7 +285,13 @@ export const SurveyPanel: React.FC<SurveyPanelProps> = ({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3 text-[11px]">
+      <PagedScrollContainer
+        outwardSide="left"
+        pagerPlacement="footer"
+        testId="survey-panel-scroller"
+        className="flex-1 min-h-0"
+        viewportClassName="p-3 space-y-3 text-[11px]"
+      >
         {/* TAB 1: SURVEY BENCHMARKS & SPHERICAL POLYGON AREA */}
         {activeTab === 'pins' && (
           <div className="space-y-2.5">
@@ -1185,7 +1192,7 @@ export const SurveyPanel: React.FC<SurveyPanelProps> = ({
             </div>
           </div>
         )}
-      </div>
+      </PagedScrollContainer>
     </aside>
   );
 };

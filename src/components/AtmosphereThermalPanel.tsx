@@ -6,6 +6,7 @@ import { DEFAULT_THERMAL_CONFIG, ThermalConfig } from '../engine/thermal';
 import { TerrainOverlayMode, TerrainRenderMode } from '../engine/voxelPlanet';
 import { SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
 import { NumericCadInput } from './NumericCadInput';
+import { PagedScrollContainer } from './PagedScrollbar';
 
 interface AtmosphereThermalPanelProps {
   telemetry: SandboxTelemetry;
@@ -48,7 +49,7 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
   return (
     <aside
       data-testid="atmos-thermal-panel"
-      className="flex-1 min-h-0 flex flex-col bg-[#080c15] text-slate-100 overflow-hidden"
+      className="flex-1 min-h-0 flex flex-col bg-[#080c15] text-slate-100 overflow-visible"
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2 bg-[#0b101d] shrink-0">
@@ -79,7 +80,13 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
       </div>
 
       {/* Scrollable CAD Inspector Body */}
-      <div className="p-2.5 overflow-y-auto flex flex-col gap-2.5 text-[11px]">
+      <PagedScrollContainer
+        outwardSide="left"
+        pagerPlacement="footer"
+        testId="atmos-thermal-scroller"
+        className="flex-1 min-h-0"
+        viewportClassName="p-2.5 flex flex-col gap-2.5 text-[11px]"
+      >
         {/* Live Local Weather & Thermal Telemetry */}
         <div className="grid grid-cols-2 gap-1.5 font-mono-tabular">
           <div className="rounded-xs border border-slate-800 bg-[#050810] px-2 py-1">
@@ -486,7 +493,7 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
             />
           </label>
         </div>
-      </div>
+      </PagedScrollContainer>
     </aside>
   );
 };

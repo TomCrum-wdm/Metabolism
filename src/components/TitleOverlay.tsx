@@ -33,7 +33,7 @@ import {
   FullscreenRuntimeMode,
   resolveBrowserAdaptConfig,
 } from '../engine/browserAdapt';
-import { PlayerLocomotionMode, UiLayoutMode } from '../engine/locomotion';
+import { getUiLayoutLabel, PlayerLocomotionMode, UiLayoutMode } from '../engine/locomotion';
 import { BackendDiagnosticInfo } from '../engine/perfMonitor';
 import {
   buildNewTabLaunchUrl,
@@ -554,7 +554,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       {tileSettingsSpec.title}
                     </h2>
                     <p className="text-xs text-slate-400 leading-relaxed">
-                      {gravityScale}g · {uiLayoutMode === 'spore' ? 'Spore 环状' : '工程工作台'} ·{' '}
+                      {gravityScale}g · {getUiLayoutLabel(uiLayoutMode)} ·{' '}
                       {qualityLabelMap[qualityTier]}
                     </p>
                   </div>

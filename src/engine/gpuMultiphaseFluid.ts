@@ -232,6 +232,7 @@ export class GpuMultiphaseFluidSolver {
   private readonly uRunSteam = uniform(1.0);
   private readonly uFluidRenderStyle = uniform(0.0); // 0=hybrid, 1=eulerian, 2=ssfr, 3=metaball, 4=spheres, 5=polyhedra
   private readonly uFluidSmoothScale = uniform(1.0);
+  private readonly uSsfrBlurRadius = uniform(3.0);
   private readonly uHasWaterSurfaceMesh = uniform(0.0);
   private readonly uSsfrActive = uniform(0.0);
 
@@ -1062,24 +1063,14 @@ export class GpuMultiphaseFluidSolver {
       const active = state.greaterThan(0.5).and(isSteam.not()).and(inCutaway.not()).and(volKeep);
 
       const smoothNorm = tslClamp(this.uFluidSmoothScale.sub(0.5).div(1.5), 0.0, 1.0);
-      const ssfrInflate = mix(float(1.22), float(2.05), smoothNorm);
+      const blurBoost = tslClamp(this.uSsfrBlurRadius.sub(3.0).mul(0.11), -0.22, 0.55);
+      const ssfrInflate = mix(float(1.18), float(2.05), smoothNorm).add(blurBoost);
       const phaseScale = select(isMagma, float(1.32), float(1.25));
       const rad = select(active, this.uParticleSize.mul(phaseScale).mul(ssfrInflate), float(0.0));
       return attribute('position', 'vec3').mul(rad).add(posSt.xyz);
     })();
 
-    ssfrMat.colorNode = Fn(() => {
-      const posSt = vPosPhase;
-      const vt = vVelTemp;
-      const state = posSt.w;
-      const tempK = vt.w;
-      const isMagma = state.greaterThanEqual(1.5).and(state.lessThan(2.5));
-      const tNorm = tslClamp(tempK.sub(780.0).div(980.0), 0.0, 1.0);
-      let magmaCol = mix(color(0x991b1b), color(0xf97316), smoothstep(0.0, 0.6, tNorm));
-      magmaCol = mix(magmaCol, color(0xfef08a), smoothstep(0.6, 1.0, tNorm));
-      const waterCol = color(0x0ea5e9);
-      return select(isMagma, magmaCol, waterCol);
-    })();
+    ssfrMat.colorNode = mat.colorNode;
 
     ssfrMat.opacityNode = Fn(() => {
       const state = vPosPhase.w;
@@ -1150,7 +1141,11 @@ export class GpuMultiphaseFluidSolver {
     return counts;
   }
 
-  public setFluidRenderStyle(style: FluidRenderStyle, smoothScale = 1.0): void {
+  public setFluidRenderStyle(
+    style: FluidRenderStyle,
+    smoothScale = 1.0,
+    ssfrBlurRadius = 3,
+  ): void {
     this.currentRenderStyle = style;
     const styleCode =
       style === 'eulerian_mesh'
@@ -1166,6 +1161,7 @@ export class GpuMultiphaseFluidSolver {
                 : 0.0;
     this.uFluidRenderStyle.value = styleCode;
     this.uFluidSmoothScale.value = Math.max(0.5, Math.min(2.0, smoothScale));
+    this.uSsfrBlurRadius.value = Math.max(1, Math.min(8, Math.round(ssfrBlurRadius)));
     const targetGeo = style === 'polyhedra' ? this.polyGeo : this.smoothSphereGeo;
     if (this.particleMesh.geometry !== targetGeo) {
       this.particleMesh.geometry = targetGeo;

@@ -1,4 +1,5 @@
 import React from 'react';
+import { PagedScrollContainer } from './PagedScrollbar';
 import {
   BookOpen,
   Cloud,
@@ -111,17 +112,22 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
           data-testid="right-inspector-pane"
           className={
             overlayMode
-              ? `absolute ${iconOnlyMode ? 'right-9' : 'right-11'} top-0 bottom-0 z-30 w-[388px] max-w-[calc(100vw-3rem)] border-l border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-2xl flex flex-col min-h-0 overflow-hidden`
-              : 'w-[388px] xl:w-[416px] max-w-[44vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col min-h-0 overflow-hidden'
+              ? `absolute ${iconOnlyMode ? 'right-9' : 'right-11'} top-0 bottom-0 z-30 w-[388px] max-w-[calc(100vw-3rem)] border-l border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-2xl flex flex-col min-h-0 overflow-visible`
+              : 'w-[388px] xl:w-[416px] max-w-[44vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col min-h-0 overflow-visible'
           }
         >
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col overflow-visible">
             {children}
           </div>
           {legendNode && (
-            <div className="shrink-0 max-h-[215px] overflow-y-auto">
+            <PagedScrollContainer
+              outwardSide="left"
+              pagerPlacement="footer"
+              testId="right-inspector-legend-scroller"
+              className="shrink-0 max-h-[215px]"
+            >
               {legendNode}
-            </div>
+            </PagedScrollContainer>
           )}
         </div>
       )}
@@ -132,14 +138,22 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
           data-testid="right-legend-dock"
           className={
             overlayMode
-              ? `absolute ${iconOnlyMode ? 'right-9' : 'right-11'} bottom-0 z-25 w-[292px] max-w-[calc(100vw-3rem)] max-h-[60vh] border-l border-t border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-xl flex flex-col justify-between overflow-y-auto`
-              : 'w-[292px] max-w-[34vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col justify-between overflow-y-auto'
+              ? `absolute ${iconOnlyMode ? 'right-9' : 'right-11'} bottom-0 z-25 w-[292px] max-w-[calc(100vw-3rem)] max-h-[60vh] border-l border-t border-slate-700 bg-[#080c15]/95 backdrop-blur-md shadow-xl flex flex-col min-h-0 overflow-visible`
+              : 'w-[292px] max-w-[34vw] h-full border-l border-slate-800 bg-[#080c15] flex flex-col min-h-0 overflow-visible'
           }
         >
-          <div className="p-2.5 text-[10px] text-slate-400 border-b border-slate-800 bg-[#0b101d] shrink-0">
-            实时物理场可视化已启用，体素数值图例停靠在侧边栏以避免遮挡 3D 视口。
-          </div>
-          <div className="mt-auto">{legendNode}</div>
+          <PagedScrollContainer
+            outwardSide="left"
+            pagerPlacement="footer"
+            testId="right-standalone-legend-scroller"
+            className="flex-1 min-h-0"
+            viewportClassName="flex flex-col justify-between"
+          >
+            <div className="p-2.5 text-[10px] text-slate-400 border-b border-slate-800 bg-[#0b101d] shrink-0">
+              实时物理场可视化已启用，体素数值图例停靠在侧边栏以避免遮挡 3D 视口。
+            </div>
+            <div className="mt-auto">{legendNode}</div>
+          </PagedScrollContainer>
         </div>
       )}
 

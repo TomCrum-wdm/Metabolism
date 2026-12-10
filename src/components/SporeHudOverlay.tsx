@@ -72,10 +72,18 @@ import {
   SandboxConfig,
   SandboxTelemetry,
 } from '../engine/webgpuScene';
+import {
+  formatRenderStyleSummary,
+  getNextFluidRenderStyle,
+  resolveBlockyRenderAlgorithm,
+  resolveFluidRenderStyle,
+  resolveSmoothMeshAlgorithm,
+} from '../engine/renderStyle';
 import { AppUpdateControl } from './AppUpdateControl';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { NumericCadInput } from './NumericCadInput';
 import { PWAInstallButton } from './PWAInstallButton';
+import { RenderStyleControls } from './RenderStyleControls';
 import { RightInspectorTab } from './RightInspectorDock';
 import { SmartRangeSlider } from './SmartRangeSlider';
 import {
@@ -234,6 +242,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
   inspectorContent,
 }) => {
   const [topCollapsed, setTopCollapsed] = useState(false);
+  const [renderStyleOpen, setRenderStyleOpen] = useState(false);
   const [toolboxCollapsed, setToolboxCollapsed] = useState(false);
   const [mobilePodDrawer, setMobilePodDrawer] = useState<'geo' | 'toolbox' | 'system' | null>(null);
   const [landscapeTab, setLandscapeTab] = useState<'geo' | 'toolbox' | 'params' | 'system'>(
@@ -359,6 +368,15 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 className="w-7 h-7 rounded-sm border border-sky-400/60 bg-sky-950/75 text-sky-200 flex items-center justify-center cursor-pointer"
               >
                 <Layers className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="切换至融合工坊（办公+CAD多布局）"
+                onClick={() => onChangeUiLayoutMode('studio_pro')}
+                className="w-7 h-7 rounded-sm border border-amber-400/60 bg-amber-950/70 text-amber-200 flex items-center justify-center cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
@@ -650,9 +668,19 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 </div>
               </div>
 
+              <div className="rounded-sm border border-slate-800 bg-[#0b1120] p-2">
+                <RenderStyleControls
+                  config={config}
+                  onUpdateConfig={onUpdateConfig}
+                  compact
+                  testIdPrefix="spore-land-render"
+                />
+              </div>
+
               <div className="grid grid-cols-3 gap-1.5 text-[11px]">
                 <button
                   type="button"
+                  data-radial-group="render_style"
                   onClick={() =>
                     onUpdateConfig({
                       terrainRenderMode:
@@ -895,6 +923,29 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             <button
               type="button"
               tabIndex={-1}
+              data-testid="spore-mobile-render-style-btn"
+              data-radial-group="render_style"
+              title={`渲染与流体风格：${formatRenderStyleSummary({
+                terrainRenderMode: config.terrainRenderMode,
+                smoothMeshAlgorithm: resolveSmoothMeshAlgorithm(config.smoothMeshAlgorithm),
+                blockyRenderAlgorithm: resolveBlockyRenderAlgorithm(config.blockyRenderAlgorithm),
+                fluidRenderStyle: resolveFluidRenderStyle(config.fluidRenderStyle),
+              })}（点击切换流体 / 右键长按展开圆环 / 工具箱抽屉可细调）`}
+              aria-label="渲染与流体风格"
+              onClick={() =>
+                onUpdateConfig({
+                  fluidRenderStyle: getNextFluidRenderStyle(
+                    resolveFluidRenderStyle(config.fluidRenderStyle),
+                  ),
+                })
+              }
+              className="w-7 h-7 rounded-sm border border-cyan-500/50 bg-[#0d1424] text-cyan-300 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
               data-radial-group="overlay"
               title={`物理场着色：${OVERLAY_LABEL[config.terrainOverlay]} [T · 长按/右键展开圆环]`}
               aria-label="切换物理着色场"
@@ -1125,6 +1176,23 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             >
               <Layers className="w-3 h-3 shrink-0" />
               {!iconOnlyMode && <span>工作台</span>}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="spore-to-studio-pro-btn"
+              title="切换至融合工坊"
+              aria-label="切换至融合工坊"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onChangeUiLayoutMode('studio_pro');
+              }}
+              className={`h-7 rounded-sm border border-amber-400/60 bg-amber-950/70 text-[10px] text-amber-200 cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 shrink-0 ${
+                iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3 shrink-0" />
+              {!iconOnlyMode && <span>工坊</span>}
             </button>
             <button
               type="button"
@@ -1597,9 +1665,19 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       </label>
                     </div>
 
+                    <div className="rounded-md border border-slate-800 bg-[#0b1120] p-2">
+                      <RenderStyleControls
+                        config={config}
+                        onUpdateConfig={onUpdateConfig}
+                        compact
+                        testIdPrefix="spore-mob-render"
+                      />
+                    </div>
+
                     <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-800 text-xs">
                       <button
                         type="button"
+                        data-radial-group="render_style"
                         onClick={() =>
                           onUpdateConfig({
                             terrainRenderMode:
@@ -1913,7 +1991,9 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
       <div className="flex items-start justify-between p-2.5 gap-2">
         <div
           data-testid="spore-top-capsule"
-          className="pointer-events-auto rounded-xl border border-cyan-500/35 bg-[#070b14]/86 backdrop-blur-md shadow-xl text-slate-200 max-w-[330px] overflow-hidden"
+          className={`pointer-events-auto rounded-xl border border-cyan-500/35 bg-[#070b14]/86 backdrop-blur-md shadow-xl text-slate-200 overflow-hidden transition-all ${
+            renderStyleOpen ? 'w-[356px] max-w-[92vw]' : 'max-w-[340px]'
+          }`}
         >
           <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0b1120]/85">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -1941,7 +2021,24 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 }`}
               >
                 <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
-                {!iconOnlyMode && <span>工作台 [F4]</span>}
+                {!iconOnlyMode && <span>工作台</span>}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="spore-to-studio-pro-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onChangeUiLayoutMode('studio_pro');
+                }}
+                title="切换至融合工坊（顶部菜单+办公Ribbon+多学科布局+快速操作）"
+                aria-label="切换至融合工坊"
+                className={`h-5 rounded-sm border border-amber-400/60 bg-amber-950/65 hover:bg-amber-900/75 text-[10px] text-amber-100 cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
+                  iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                }`}
+              >
+                <Layers className="w-2.5 h-2.5 shrink-0" />
+                {!iconOnlyMode && <span>融合工坊</span>}
               </button>
               <button
                 type="button"
@@ -2046,6 +2143,38 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   <Compass className="w-2.5 h-2.5" />
                   {!iconOnlyMode && <span>陀螺仪</span>}
                 </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="spore-render-style-btn"
+                  data-radial-group="render_style"
+                  aria-expanded={renderStyleOpen}
+                  title="切换地形网格算法与流体渲染风格 (右键/长按展开圆环)"
+                  aria-label="渲染风格"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setRenderStyleOpen((v) => !v);
+                  }}
+                  className={`h-5 rounded-sm border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                    iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                  } ${
+                    renderStyleOpen
+                      ? 'border-cyan-400 bg-cyan-950/80 text-cyan-100'
+                      : 'border-cyan-500/45 bg-[#0c1322] text-cyan-200 hover:border-cyan-400'
+                  }`}
+                >
+                  <Layers className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
+                  {!iconOnlyMode && (
+                    <span className="truncate max-w-[125px]">
+                      {formatRenderStyleSummary({
+                        terrainRenderMode: config.terrainRenderMode,
+                        smoothMeshAlgorithm: resolveSmoothMeshAlgorithm(config.smoothMeshAlgorithm),
+                        blockyRenderAlgorithm: resolveBlockyRenderAlgorithm(config.blockyRenderAlgorithm),
+                        fluidRenderStyle: resolveFluidRenderStyle(config.fluidRenderStyle),
+                      })}
+                    </span>
+                  )}
+                </button>
                 {onLevelHorizon && (
                   <button
                     type="button"
@@ -2122,6 +2251,19 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   {!iconOnlyMode && <span>暂停 [P]</span>}
                 </button>
               </div>
+              {renderStyleOpen && (
+                <div
+                  data-testid="spore-render-style-menu"
+                  className="pt-1.5 border-t border-slate-800/80"
+                >
+                  <RenderStyleControls
+                    config={config}
+                    onUpdateConfig={onUpdateConfig}
+                    compact
+                    testIdPrefix="spore-render"
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>

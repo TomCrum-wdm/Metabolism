@@ -24,6 +24,8 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { PagedScrollContainer } from './PagedScrollbar';
+import { RenderStyleControls } from './RenderStyleControls';
 import {
   BrowserAdaptConfig,
   BrowserCapabilities,
@@ -52,8 +54,10 @@ import {
   computeCharacterScaleMetrics,
   DEFAULT_PLAYER_SCALE,
   formatPlayerScaleLabel,
+  GYROSCOPE_STYLE_OPTIONS,
   MAX_PLAYER_SCALE,
   MIN_PLAYER_SCALE,
+  resolveGyroscopeStyle,
 } from '../engine/cameraMath';
 import {
   buildRenderQualityConfig,
@@ -69,6 +73,7 @@ import { TerrainOverlayMode, TerrainRenderMode } from '../engine/voxelPlanet';
 import {
   LOCOMOTION_MODES,
   PlayerLocomotionMode,
+  UI_LAYOUT_MODE_META,
   UiLayoutMode,
 } from '../engine/locomotion';
 import { LodMode, SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
@@ -246,7 +251,13 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       </div>
 
       {/* Scrollable Engineering Parameters */}
-      <div className={`flex-1 min-h-0 overflow-y-auto text-[11px] ${padClass}`}>
+      <PagedScrollContainer
+        outwardSide="left"
+        pagerPlacement="footer"
+        testId="system-settings-scroller"
+        className="flex-1 min-h-0"
+        viewportClassName={`text-[11px] ${padClass}`}
+      >
         {/* Section 1: Character Scale (Unrestricted) & Locomotion Kinematics */}
         <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-2">
           <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
@@ -517,6 +528,42 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
               </button>
             </div>
 
+            <div className="space-y-1 pt-0.5">
+              <div className="flex items-center justify-between text-[9.5px]">
+                <span className="text-slate-400">XYZ 陀螺仪样式</span>
+                <span className="font-mono-tabular text-cyan-300">
+                  {GYROSCOPE_STYLE_OPTIONS.find(
+                    (o) => o.id === resolveGyroscopeStyle(config.gyroscopeStyle),
+                  )?.label ?? '航空地平线球'}
+                </span>
+              </div>
+              <div className="grid grid-cols-6 gap-1">
+                {GYROSCOPE_STYLE_OPTIONS.map((opt) => {
+                  const active = resolveGyroscopeStyle(config.gyroscopeStyle) === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      tabIndex={-1}
+                      data-testid={`sys-gyro-style-${opt.id}`}
+                      title={opt.desc}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onUpdateConfig({ gyroscopeStyle: opt.id, showGyroscopeHud: true });
+                      }}
+                      className={`h-6 px-1 rounded-xs border text-[9px] cursor-pointer whitespace-nowrap truncate transition-colors ${
+                        active
+                          ? 'border-cyan-400 bg-cyan-950/80 text-cyan-100 font-semibold'
+                          : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {(onLevelHorizon || onTogglePointerLock) && (
               <div className="grid grid-cols-2 gap-1">
                 {onLevelHorizon && (
@@ -682,6 +729,16 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 ))}
               </select>
             </div>
+          </div>
+
+          {/* Explicit Render Style Selector Block (3-way synced with Top Bar & Radial Menu) */}
+          <div className="pt-2 border-t border-slate-800/80">
+            <RenderStyleControls
+              config={config}
+              onUpdateConfig={onUpdateConfig}
+              compact
+              testIdPrefix="sys-render"
+            />
           </div>
 
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 pt-1 border-t border-slate-800/80 text-[10.5px]">
@@ -941,24 +998,22 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 <LayoutPanelLeft className="w-3 h-3 text-cyan-400 shrink-0" />
                 <span className="truncate">界面布局 [F4]</span>
               </span>
-              <div className="grid grid-cols-2 gap-1">
-                {([
-                  { id: 'workstation', label: '工作台' },
-                  { id: 'spore', label: 'Spore' },
-                ] as const).map((item) => (
+              <div className="grid grid-cols-3 gap-1">
+                {UI_LAYOUT_MODE_META.map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     tabIndex={-1}
                     data-testid={`sys-ui-layout-${item.id}`}
+                    title={item.desc}
                     onClick={() => onChangeUiLayoutMode(item.id)}
-                    className={`h-6 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
+                    className={`h-6 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap px-1 ${
                       uiLayoutMode === item.id
                         ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200 font-semibold'
                         : 'border-slate-800 bg-[#080c15] text-slate-400 hover:text-white'
                     }`}
                   >
-                    {item.label}
+                    {item.shortLabel}
                   </button>
                 ))}
               </div>
@@ -1716,7 +1771,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             )}
           </div>
         </div>
-      </div>
+      </PagedScrollContainer>
     </section>
   );
 };

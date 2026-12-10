@@ -762,6 +762,240 @@ export function stepFreeFlightBasis(
 
 export type GyroPitchState = 'zenith' | 'pitch_up' | 'level' | 'pitch_down' | 'nadir';
 
+export type GyroscopeStyleId =
+  | 'horizon'
+  | 'triaxis_cube'
+  | 'gimbal_rings'
+  | 'navball_3d'
+  | 'hud_reticle'
+  | 'vector_axes';
+
+export type CardinalAxisId = '+x' | '-x' | '+y' | '-y' | '+z' | '-z';
+
+export const DEFAULT_GYROSCOPE_STYLE: GyroscopeStyleId = 'horizon';
+
+export const GYROSCOPE_STYLE_OPTIONS: ReadonlyArray<{
+  readonly id: GyroscopeStyleId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly desc: string;
+  readonly accentHex: string;
+}> = [
+  {
+    id: 'horizon',
+    label: '航空地平线球',
+    shortLabel: '地平线',
+    desc: '经典双色天空/大地俯仰滚转人工地平线仪',
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'triaxis_cube',
+    label: 'CAD 三轴坐标球',
+    shortLabel: 'XYZ球',
+    desc: '可点击 +X/-X/+Y/-Y/+Z/-Z 轴向的一键正交对齐三维坐标球',
+    accentHex: '#f43f5e',
+  },
+  {
+    id: 'gimbal_rings',
+    label: '机械三轴万向节',
+    shortLabel: '万向节',
+    desc: 'X(俯仰)/Y(偏航)/Z(滚转)三层同心机械陀螺仪万向节环',
+    accentHex: '#fbbf24',
+  },
+  {
+    id: 'navball_3d',
+    label: '航天3D经纬导航球',
+    shortLabel: '导航球',
+    desc: '实时三维经纬线网格投影 + XYZ空间矢量指针导航球',
+    accentHex: '#2dd4bf',
+  },
+  {
+    id: 'hud_reticle',
+    label: 'HUD 平视准星梯',
+    shortLabel: 'HUD梯',
+    desc: '战斗机级透明航向刻度带、滚转弧与姿态准星梯',
+    accentHex: '#34d399',
+  },
+  {
+    id: 'vector_axes',
+    label: '正交XYZ矢量读数仪',
+    shortLabel: 'XYZ矢量',
+    desc: '高精度三维 R/G/B 单位基矢投影与世界坐标系欧拉角实时读数',
+    accentHex: '#a78bfa',
+  },
+];
+
+export function resolveGyroscopeStyle(v: unknown): GyroscopeStyleId {
+  if (
+    v === 'horizon' ||
+    v === 'triaxis_cube' ||
+    v === 'gimbal_rings' ||
+    v === 'navball_3d' ||
+    v === 'hud_reticle' ||
+    v === 'vector_axes'
+  ) {
+    return v;
+  }
+  return DEFAULT_GYROSCOPE_STYLE;
+}
+
+export function getNextGyroscopeStyle(cur: GyroscopeStyleId): GyroscopeStyleId {
+  const idx = GYROSCOPE_STYLE_OPTIONS.findIndex((o) => o.id === cur);
+  const next = idx < 0 ? 0 : (idx + 1) % GYROSCOPE_STYLE_OPTIONS.length;
+  return GYROSCOPE_STYLE_OPTIONS[next].id;
+}
+
+export interface ProjectedWorldAxis {
+  readonly id: CardinalAxisId;
+  readonly label: string;
+  readonly color: string;
+  /** Screen horizontal component [-1..1] */
+  readonly sx: number;
+  /** Screen vertical component [-1..1] (+up) */
+  readonly sy: number;
+  /** Depth toward camera [-1..1] (+towards viewer) */
+  readonly depth: number;
+}
+
+export interface CameraBasisAxesProjection {
+  readonly camRight: [number, number, number];
+  readonly camUp: [number, number, number];
+  readonly camForward: [number, number, number];
+  readonly axes: readonly ProjectedWorldAxis[];
+  readonly eulerXDeg: number;
+  readonly eulerYDeg: number;
+  readonly eulerZDeg: number;
+}
+
+/**
+ * Projects world XYZ axes (+/-) into camera view basis so 3D gizmos (ViewCube, Triad, Navball)
+ * render exact frame-coherent 3D orientation with depth sorting and axis-snap mapping.
+ */
+export function computeCameraBasisAxes(
+  camForward: readonly [number, number, number],
+  camUp: readonly [number, number, number],
+): CameraBasisAxesProjection {
+  const fwd = normalizeVec3(camForward[0], camForward[1], camForward[2], 0, 0, -1);
+  const dotFU = fwd[0] * camUp[0] + fwd[1] * camUp[1] + fwd[2] * camUp[2];
+  let ux = camUp[0] - dotFU * fwd[0];
+  let uy = camUp[1] - dotFU * fwd[1];
+  let uz = camUp[2] - dotFU * fwd[2];
+  if (Math.hypot(ux, uy, uz) < 1e-5) {
+    ux = 0;
+    uy = Math.abs(fwd[1]) < 0.8 ? 1 : 0;
+    uz = Math.abs(fwd[1]) < 0.8 ? 0 : -1;
+  }
+  const cUp = normalizeVec3(ux, uy, uz, 0, 1, 0);
+  // right = fwd x cUp
+  const cRight = normalizeVec3(
+    fwd[1] * cUp[2] - fwd[2] * cUp[1],
+    fwd[2] * cUp[0] - fwd[0] * cUp[2],
+    fwd[0] * cUp[1] - fwd[1] * cUp[0],
+    1,
+    0,
+    0,
+  );
+
+  const projectVec = (
+    vx: number,
+    vy: number,
+    vz: number,
+  ): { sx: number; sy: number; depth: number } => ({
+    sx: vx * cRight[0] + vy * cRight[1] + vz * cRight[2],
+    sy: vx * cUp[0] + vy * cUp[1] + vz * cUp[2],
+    // +depth means pointing toward the camera (opposite fwd)
+    depth: -(vx * fwd[0] + vy * fwd[1] + vz * fwd[2]),
+  });
+
+  const axes: ProjectedWorldAxis[] = [
+    { id: '+x', label: 'X', color: '#f87171', ...projectVec(1, 0, 0) },
+    { id: '-x', label: '-X', color: '#991b1b', ...projectVec(-1, 0, 0) },
+    { id: '+y', label: 'Y', color: '#4ade80', ...projectVec(0, 1, 0) },
+    { id: '-y', label: '-Y', color: '#166534', ...projectVec(0, -1, 0) },
+    { id: '+z', label: 'Z', color: '#60a5fa', ...projectVec(0, 0, 1) },
+    { id: '-z', label: '-Z', color: '#1e40af', ...projectVec(0, 0, -1) },
+  ];
+
+  // World XYZ Euler approximation of camera view direction (YXZ style)
+  const eulerXDeg = Number(((Math.asin(clamp(fwd[1], -1, 1)) * 180) / Math.PI).toFixed(1));
+  const eulerYDeg = Number(
+    ((((Math.atan2(fwd[0], -fwd[2]) * 180) / Math.PI) + 360) % 360).toFixed(1),
+  );
+  const eulerZDeg = Number(
+    ((Math.atan2(cRight[1], cUp[1]) * 180) / Math.PI).toFixed(1),
+  );
+
+  return {
+    camRight: cRight,
+    camUp: cUp,
+    camForward: fwd,
+    axes,
+    eulerXDeg,
+    eulerYDeg,
+    eulerZDeg,
+  };
+}
+
+export function getCardinalAxisViewBasis(axis: CardinalAxisId): {
+  radialDir: [number, number, number];
+  upVec: [number, number, number];
+  yawRad: number;
+  pitchRad: number;
+  label: string;
+} {
+  switch (axis) {
+    case '+x':
+      return {
+        radialDir: [1, 0, 0],
+        upVec: [0, 1, 0],
+        yawRad: 0,
+        pitchRad: 0,
+        label: '右视 +X',
+      };
+    case '-x':
+      return {
+        radialDir: [-1, 0, 0],
+        upVec: [0, 1, 0],
+        yawRad: Math.PI,
+        pitchRad: 0,
+        label: '左视 -X',
+      };
+    case '+y':
+      return {
+        radialDir: [0, 1, 0],
+        upVec: [0, 0, -1],
+        yawRad: 0,
+        pitchRad: 1.48,
+        label: '顶视 +Y',
+      };
+    case '-y':
+      return {
+        radialDir: [0, -1, 0],
+        upVec: [0, 0, 1],
+        yawRad: 0,
+        pitchRad: -1.48,
+        label: '底视 -Y',
+      };
+    case '+z':
+      return {
+        radialDir: [0, 0, 1],
+        upVec: [0, 1, 0],
+        yawRad: Math.PI * 0.5,
+        pitchRad: 0,
+        label: '前视 +Z',
+      };
+    case '-z':
+    default:
+      return {
+        radialDir: [0, 0, -1],
+        upVec: [0, 1, 0],
+        yawRad: -Math.PI * 0.5,
+        pitchRad: 0,
+        label: '后视 -Z',
+      };
+  }
+}
+
 export interface CameraGyroscopeAttitude {
   /** Signed pitch angle relative to local spherical horizon in degrees (-90° looking straight down .. +90° looking straight up) */
   pitchDeg: number;
@@ -901,6 +1135,27 @@ export function computeSmartCameraSpringDistance(
   }
   const extendAlpha = 1 - Math.exp(-5.5 * clampedDt);
   return prev + (obstructedTarget - prev) * extendAlpha;
+}
+
+export function clampGyroHudOffset(
+  offset: { x: number; y: number } | null | undefined,
+  containerWidth: number,
+  containerHeight: number,
+  hudWidth: number,
+  hudHeight: number,
+  margin = 4,
+): { x: number; y: number } | null {
+  if (!offset || !Number.isFinite(offset.x) || !Number.isFinite(offset.y)) {
+    return null;
+  }
+  const safeW = Math.max(margin * 2 + 1, containerWidth);
+  const safeH = Math.max(margin * 2 + 1, containerHeight);
+  const maxX = Math.max(margin, safeW - Math.max(24, hudWidth) - margin);
+  const maxY = Math.max(margin, safeH - Math.max(24, hudHeight) - margin);
+  return {
+    x: Math.round(clamp(offset.x, margin, maxX)),
+    y: Math.round(clamp(offset.y, margin, maxY)),
+  };
 }
 
 

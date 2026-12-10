@@ -35,6 +35,7 @@ import {
   buildLocomotionRadialSectors,
   buildOverlayRadialSectors,
   buildRadialWedgePath,
+  buildRenderStyleRadialSectors,
   buildToolsRadialSectors,
   buildUiHubRadialSectors,
   computeRadialSectorAngle,
@@ -42,8 +43,13 @@ import {
   RadialSectorItem,
   resolveRadialSelection,
 } from '../engine/radialMenu';
-import { TerrainOverlayMode } from '../engine/voxelPlanet';
+import { TerrainOverlayMode, TerrainRenderMode } from '../engine/voxelPlanet';
 import { CameraMode } from '../engine/webgpuScene';
+import {
+  BlockyRenderAlgorithm,
+  FluidRenderStyle,
+  SmoothMeshAlgorithm,
+} from '../engine/renderStyle';
 import {
   RadialGestureCallbacks,
   RadialMenuState,
@@ -70,6 +76,13 @@ interface RadialMarkingMenuProps {
   onToggleSimPause: () => void;
   onShowNativeBrowserMenu: (x: number, y: number) => void;
   onToggleFluidRadialDrag: () => void;
+  terrainRenderMode: TerrainRenderMode;
+  smoothMeshAlgorithm: SmoothMeshAlgorithm;
+  blockyRenderAlgorithm: BlockyRenderAlgorithm;
+  fluidRenderStyle: FluidRenderStyle;
+  onCycleSmoothMeshAlgorithm: () => void;
+  onCycleBlockyRenderAlgorithm: () => void;
+  onSelectFluidRenderStyle: (style: FluidRenderStyle) => void;
   onSwitchGroup: (
     group: RadialMenuGroup,
     opts?: { keepGestureActive?: boolean; recenterAtPointer?: boolean },
@@ -84,6 +97,7 @@ const GROUP_TITLE: Record<RadialMenuGroup, string> = {
   locomotion: '运动模式圆环',
   overlay: '物理场着色圆环',
   tools: '快捷工具圆环',
+  render_style: '渲染风格圆环',
   ui_hub: 'UI 多功能圆盘',
 };
 
@@ -151,6 +165,17 @@ function renderSectorIcon(id: string) {
       return <Thermometer className="w-3.5 h-3.5" />;
     case 'sub:tools':
       return <Hammer className="w-3.5 h-3.5" />;
+    case 'sub:render_style':
+    case 'terrain_algo:smooth_cycle':
+    case 'terrain_algo:blocky_cycle':
+      return <Sparkles className="w-3.5 h-3.5" />;
+    case 'fluid:hybrid_surface':
+    case 'fluid:eulerian_mesh':
+    case 'fluid:ssfr':
+    case 'fluid:metaball':
+    case 'fluid:spheres':
+    case 'fluid:polyhedra':
+      return <Droplets className="w-3.5 h-3.5" />;
     case 'action:share':
       return <Share2 className="w-3.5 h-3.5" />;
     case 'action:fullscreen':
@@ -188,6 +213,13 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
   onSwitchGroup,
   onRegisterGestureCallbacks,
   onReleaseGesturePin,
+  terrainRenderMode,
+  smoothMeshAlgorithm,
+  blockyRenderAlgorithm,
+  fluidRenderStyle,
+  onCycleSmoothMeshAlgorithm,
+  onCycleBlockyRenderAlgorithm,
+  onSelectFluidRenderStyle,
   onClose,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -204,6 +236,13 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
         return buildOverlayRadialSectors(terrainOverlay);
       case 'tools':
         return buildToolsRadialSectors(activeToolId);
+      case 'render_style':
+        return buildRenderStyleRadialSectors({
+          terrainRenderMode,
+          smoothMeshAlgorithm,
+          blockyRenderAlgorithm,
+          fluidRenderStyle,
+        });
       case 'ui_hub':
       default:
         return buildUiHubRadialSectors({
@@ -214,13 +253,17 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
     }
   }, [
     activeToolId,
+    blockyRenderAlgorithm,
     cameraMode,
+    fluidRenderStyle,
     groupKey,
     iconOnlyMode,
     isFullscreen,
     locomotionMode,
     simPaused,
+    smoothMeshAlgorithm,
     terrainOverlay,
+    terrainRenderMode,
   ]);
 
   const activeDeadzone = state?.trigger === 'fluid_drag' ? FLUID_DEADZONE_R : DEADZONE_R;
@@ -263,6 +306,20 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
     }
     if (kind === 'tool') {
       onSelectToolId(value);
+      onClose();
+      return;
+    }
+    if (kind === 'terrain_algo') {
+      if (value === 'smooth_cycle') {
+        onCycleSmoothMeshAlgorithm();
+      } else if (value === 'blocky_cycle') {
+        onCycleBlockyRenderAlgorithm();
+      }
+      onClose();
+      return;
+    }
+    if (kind === 'fluid') {
+      onSelectFluidRenderStyle(value as FluidRenderStyle);
       onClose();
       return;
     }

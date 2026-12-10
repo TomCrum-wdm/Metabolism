@@ -19,6 +19,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { PagedScrollContainer } from './PagedScrollbar';
 import {
   ActiveTreasureHunt,
   bearingToChineseCompass,
@@ -538,7 +539,13 @@ export const ParentChildCompanionPanel: React.FC<
       </div>
 
       {/* Scrollable Sub-Module Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2.5 text-[11px]">
+      <PagedScrollContainer
+        outwardSide="left"
+        pagerPlacement="footer"
+        testId="companion-panel-scroller"
+        className="flex-1 min-h-0"
+        viewportClassName="p-2.5 space-y-2.5 text-[11px]"
+      >
         {/* 1. Interactive 3D Planet Science Storybook */}
         {subTab === 'stories' && (
           <div className="space-y-2.5" data-testid="companion-stories-view">
@@ -1073,7 +1080,7 @@ export const ParentChildCompanionPanel: React.FC<
             </div>
           </div>
         )}
-      </div>
+      </PagedScrollContainer>
     </section>
   );
 };

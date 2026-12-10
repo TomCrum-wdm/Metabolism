@@ -21,6 +21,7 @@ import {
   Globe2,
   Grid,
   Hand,
+  Layers,
   LayoutGrid,
   Lock,
   Magnet,
@@ -51,7 +52,9 @@ import { FullscreenRuntimeMode } from '../engine/browserAdapt';
 import { COORD_SYSTEM_SPECS, CoordSystemId } from '../engine/coordinates';
 import {
   formatSpeedMetric,
+  getUiLayoutLabel,
   LOCOMOTION_MODES,
+  NEXT_UI_LAYOUT_MODE,
   PlayerLocomotionMode,
   UiLayoutMode,
 } from '../engine/locomotion';
@@ -69,9 +72,16 @@ import {
   SandboxConfig,
   SandboxTelemetry,
 } from '../engine/webgpuScene';
+import {
+  formatRenderStyleSummary,
+  resolveBlockyRenderAlgorithm,
+  resolveFluidRenderStyle,
+  resolveSmoothMeshAlgorithm,
+} from '../engine/renderStyle';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { ToolIcon } from './ToolIcon';
 import { NumericCadInput } from './NumericCadInput';
+import { RenderStyleControls } from './RenderStyleControls';
 import { SmartRangeSlider } from './SmartRangeSlider';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -224,6 +234,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onPause,
 }) => {
   const [camMenuOpen, setCamMenuOpen] = useState(false);
+  const [renderStyleMenuOpen, setRenderStyleMenuOpen] = useState(false);
   const backendInfo = telemetry.backendInfo;
   const isDowngraded = backendInfo.isDowngraded || telemetry.backend === 'WebGL2';
   const showBackendAlert = isDowngraded || backendInfo.downgradeSeverity !== 'none';
@@ -597,29 +608,48 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          tabIndex={-1}
-          data-testid="hud-ui-layout-toggle-btn"
-          title="切换界面主题：工程工作台 ↔ Spore 探索HUD (F4)"
-          aria-label={uiLayoutMode === 'spore' ? '工作台视图' : 'Spore 视图'}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onChangeUiLayoutMode(uiLayoutMode === 'spore' ? 'workstation' : 'spore');
-          }}
-          className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
-          } ${
-            uiLayoutMode === 'spore'
-              ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
-              : 'border-slate-700/80 bg-[#0d1322] text-cyan-200 hover:border-cyan-400/80'
-          }`}
-        >
-          <LayoutGrid className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          {!iconOnlyMode && (
-            <span>{uiLayoutMode === 'spore' ? '工作台 [F4]' : 'Spore 视图 [F4]'}</span>
-          )}
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-ui-layout-toggle-btn"
+            title={`当前：${getUiLayoutLabel(uiLayoutMode)}，点击轮换至下一界面形态 (F4)`}
+            aria-label="切换界面主题"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onChangeUiLayoutMode(NEXT_UI_LAYOUT_MODE[uiLayoutMode]);
+            }}
+            className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            } ${
+              uiLayoutMode === 'spore'
+                ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                : 'border-slate-700/80 bg-[#0d1322] text-cyan-200 hover:border-cyan-400/80'
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            {!iconOnlyMode && (
+              <span>{uiLayoutMode === 'spore' ? '融合工坊 [F4]' : 'Spore [F4]'}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-enter-studio-pro-btn"
+            title="切换至融合工坊（顶部菜单 + 办公功能区 + 布局切换 + 快速操作菜单）"
+            aria-label="进入融合工坊视图"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onChangeUiLayoutMode('studio_pro');
+            }}
+            className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            } border-sky-500/60 bg-sky-950/60 hover:bg-sky-900/70 text-sky-100`}
+          >
+            <Layers className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            {!iconOnlyMode && <span>融合工坊</span>}
+          </button>
+        </div>
 
         <div className="flex items-center">
           <button
@@ -756,6 +786,69 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             </span>
           )}
         </button>
+
+        {/* Explicit Render Style & Fluid Algorithm Popover Button */}
+        <div className="relative">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-render-style-btn"
+            data-radial-group="render_style"
+            aria-expanded={renderStyleMenuOpen}
+            aria-label="渲染风格与流体模式切换"
+            title="显式切换网格算法 (MC / Surface Nets / MT / DDA) 与水体流体渲染风格 (右键/长按展开径向轮盘)"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setCamMenuOpen(false);
+              setRenderStyleMenuOpen((v) => !v);
+            }}
+            className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            } ${
+              renderStyleMenuOpen
+                ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
+                : 'border-cyan-500/45 bg-[#0d1526] text-cyan-200 hover:border-cyan-400'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            {!iconOnlyMode && (
+              <span className="truncate max-w-[168px]">
+                {formatRenderStyleSummary({
+                  terrainRenderMode: config.terrainRenderMode,
+                  smoothMeshAlgorithm: resolveSmoothMeshAlgorithm(config.smoothMeshAlgorithm),
+                  blockyRenderAlgorithm: resolveBlockyRenderAlgorithm(config.blockyRenderAlgorithm),
+                  fluidRenderStyle: resolveFluidRenderStyle(config.fluidRenderStyle),
+                })}
+              </span>
+            )}
+            {!iconOnlyMode && <ChevronDown className="w-3 h-3 shrink-0" />}
+          </button>
+
+          {renderStyleMenuOpen && (
+            <div
+              data-testid="hud-render-style-menu"
+              className="absolute right-0 top-8 z-30 w-80 max-w-[92vw] rounded-sm border border-cyan-500/50 bg-[#090d18] p-2.5 shadow-2xl space-y-2"
+            >
+              <RenderStyleControls
+                config={config}
+                onUpdateConfig={onUpdateConfig}
+                compact
+                testIdPrefix="hud-render"
+              />
+              <div className="pt-1 border-t border-slate-800/80 flex items-center justify-between text-[10px]">
+                <span className="text-slate-500">右键/长按此按钮可唤出圆环轮盘</span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setRenderStyleMenuOpen(false)}
+                  className="px-2 py-0.5 rounded-xs border border-slate-700 bg-[#0d1322] text-slate-300 hover:text-white cursor-pointer"
+                >
+                  收起
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

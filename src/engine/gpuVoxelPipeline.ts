@@ -193,9 +193,11 @@ export function raymarchVoxelGridDda(params: {
   dir: readonly [number, number, number];
   cutawayActive?: boolean;
   maxSteps?: number;
+  densityThreshold?: number;
 }): DdaRaycastResult {
   const { axisSize, worldHalf, voxelSize, density, origin, dir } = params;
   const cutaway = Boolean(params.cutawayActive);
+  const densityThreshold = params.densityThreshold ?? 0;
   const boxMin = -worldHalf - voxelSize * 0.5;
   const boxMax = boxMin + axisSize * voxelSize;
   const safeInv = (v: number) => 1 / (Math.abs(v) < 1e-6 ? (v >= 0 ? 1e-6 : -1e-6) : v);
@@ -263,7 +265,7 @@ export function raymarchVoxelGridDda(params: {
     const wy = -worldHalf + iy * voxelSize;
     const wz = -worldHalf + iz * voxelSize;
     const inCut = cutaway && wx > 0 && wy > 0 && wz > 0;
-    if ((density[idx] ?? -1) > 0 && !inCut) {
+    if ((density[idx] ?? -1) > densityThreshold && !inCut) {
       return { hit: true, dist: curT, voxelIndex: idx, ix, iy, iz, normal, steps };
     }
 
@@ -328,7 +330,10 @@ export class GpuVoxelPipeline {
   private readonly uLiveInstanceCount = uniform(0.0);
   private readonly uGpuOverlayMode = uniform(0.0); // 0=material, 1=temp, 2=density, 3=metab, 4=pressure
   private readonly uVoxelEdges = uniform(1.0);
+  private readonly uVoxelEdgeWidth = uniform(0.068);
   private readonly uBloomBoost = uniform(0.0);
+  private readonly uDdaMaxSteps = uniform(160);
+  private readonly uDdaDensityThreshold = uniform(0.0);
 
   // Brush uniforms for direct GPU sculpting
   private readonly uBrushCenter = uniform(new THREE.Vector3(0, 0, 0));
@@ -737,7 +742,7 @@ export class GpuVoxelPipeline {
       // Block face crisp bevel border via uv()
       const blockUv = uv();
       const edgeDist = min(min(blockUv.x, float(1.0).sub(blockUv.x)), min(blockUv.y, float(1.0).sub(blockUv.y)));
-      const borderMask = smoothstep(0.0, 0.068, edgeDist);
+      const borderMask = smoothstep(0.0, max(float(0.002), this.uVoxelEdgeWidth), edgeDist);
       const borderShade = mix(float(1.0), mix(float(0.54), float(1.0), borderMask), this.uVoxelEdges);
       return outRgb.mul(borderShade).saturate();
     };
@@ -806,7 +811,7 @@ export class GpuVoxelPipeline {
     const ddaAxisI = int(this.axisSize);
     const ddaAxisMaxI = int(this.axisSize - 1);
     const ddaAxisSqI = int(this.axisSize * this.axisSize);
-    const ddaMaxSteps = this.axisSize * 3 + 6;
+    const ddaHardCap = Math.max(256, this.axisSize * 3 + 16);
 
     const traceDdaOnce = Fn(() => {
       const ro = cameraPosition;
@@ -833,9 +838,9 @@ export class GpuVoxelPipeline {
         const pEntry = ro.add(rd.mul(tEnter.add(hVal.mul(0.0005))));
         const gEntry = pEntry.sub(vec3(ddaBoxMin)).div(hVal);
 
-        const ix = tslClamp(int(floor(gEntry.x)), int(0), ddaAxisMaxI).toVar();
-        const iy = tslClamp(int(floor(gEntry.y)), int(0), ddaAxisMaxI).toVar();
-        const iz = tslClamp(int(floor(gEntry.z)), int(0), ddaAxisMaxI).toVar();
+        const ix = int(tslClamp(floor(gEntry.x), float(0.0), float(this.axisSize - 1))).toVar();
+        const iy = int(tslClamp(floor(gEntry.y), float(0.0), float(this.axisSize - 1))).toVar();
+        const iz = int(tslClamp(floor(gEntry.z), float(0.0), float(this.axisSize - 1))).toVar();
 
         const stepX = select(rd.x.greaterThanEqual(0.0), int(1), int(-1));
         const stepY = select(rd.y.greaterThanEqual(0.0), int(1), int(-1));
@@ -865,7 +870,12 @@ export class GpuVoxelPipeline {
           ),
         ).toVar();
 
-        Loop(ddaMaxSteps, () => {
+        const ddaStep = int(0).toVar();
+        Loop(ddaHardCap, () => {
+          If(float(ddaStep).greaterThanEqual(this.uDdaMaxSteps), () => {
+            Break();
+          });
+          ddaStep.addAssign(int(1));
           If(
             ix.lessThan(int(0))
               .or(iy.lessThan(int(0)))
@@ -889,7 +899,7 @@ export class GpuVoxelPipeline {
             .and(wy.greaterThan(0.0))
             .and(wz.greaterThan(0.0));
 
-          If(dens.greaterThan(0.0).and(inCut.not()), () => {
+          If(dens.greaterThan(this.uDdaDensityThreshold).and(inCut.not()), () => {
             hitDist.assign(curT);
             hitIdxF.assign(float(vIdx));
             hitFaceF.assign(curFace);
@@ -999,7 +1009,7 @@ export class GpuVoxelPipeline {
         select(fCode.lessThan(3.5), vec2(frac.x, frac.z), vec2(frac.x, frac.y)),
       );
       const edgeDist = min(min(faceUv.x, float(1.0).sub(faceUv.x)), min(faceUv.y, float(1.0).sub(faceUv.y)));
-      const borderMask = smoothstep(0.0, 0.068, edgeDist);
+      const borderMask = smoothstep(0.0, max(float(0.002), this.uVoxelEdgeWidth), edgeDist);
       const borderShade = mix(float(1.0), mix(float(0.54), float(1.0), borderMask), this.uVoxelEdges);
       return outRgb.mul(borderShade).saturate();
     };
@@ -1322,6 +1332,9 @@ export class GpuVoxelPipeline {
     overlayMode: TerrainOverlayMode;
     voxelEdges: boolean;
     bloomEnabled: boolean;
+    ddaMaxSteps?: number;
+    ddaDensityThreshold?: number;
+    voxelEdgeWidth?: number;
   }): void {
     this.uPlanetRadius.value = params.planetRadius;
     this.uSurfaceAtm.value = Math.max(0.01, params.surfaceAtm);
@@ -1361,6 +1374,15 @@ export class GpuVoxelPipeline {
               : 0.0;
     this.uVoxelEdges.value = params.voxelEdges ? 1.0 : 0.0;
     this.uBloomBoost.value = params.bloomEnabled ? 1.0 : 0.0;
+    if (typeof params.ddaMaxSteps === 'number' && Number.isFinite(params.ddaMaxSteps)) {
+      this.uDdaMaxSteps.value = Math.max(16, Math.min(256, Math.round(params.ddaMaxSteps)));
+    }
+    if (typeof params.ddaDensityThreshold === 'number' && Number.isFinite(params.ddaDensityThreshold)) {
+      this.uDdaDensityThreshold.value = Math.max(-0.25, Math.min(0.25, params.ddaDensityThreshold));
+    }
+    if (typeof params.voxelEdgeWidth === 'number' && Number.isFinite(params.voxelEdgeWidth)) {
+      this.uVoxelEdgeWidth.value = Math.max(0.0, Math.min(0.18, params.voxelEdgeWidth));
+    }
   }
 
   public dispatchStep(

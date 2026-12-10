@@ -1,4 +1,5 @@
 import { BrowserAdaptConfig } from './browserAdapt';
+import { GyroscopeStyleId } from './cameraMath';
 import { CoordSystemId } from './coordinates';
 import { FluidSnapshot } from './fluidSim';
 import { PlayerLocomotionMode, UiLayoutMode } from './locomotion';
@@ -113,6 +114,9 @@ export interface StoredUserPrefs {
   orbitCameraUnlocked?: boolean;
   smartCameraEnabled?: boolean;
   showGyroscopeHud?: boolean;
+  gyroscopeStyle?: GyroscopeStyleId;
+  gyroMinimalMode?: boolean;
+  gyroHudOffset?: { x: number; y: number } | null;
   simSubsystems?: Partial<SimulationSubsystemsConfig>;
   browserAdapt?: Partial<BrowserAdaptConfig>;
   terrainRenderMode?: 'smooth' | 'blocky';
@@ -120,6 +124,15 @@ export interface StoredUserPrefs {
   blockyRenderAlgorithm?: BlockyRenderAlgorithm;
   fluidRenderStyle?: FluidRenderStyle;
   fluidSmoothScale?: number;
+  renderResolutionScale?: number;
+  adaptiveResolutionEnabled?: boolean;
+  ddaMaxSteps?: number;
+  ddaDensityThreshold?: number;
+  voxelEdgeWidth?: number;
+  surfaceNetsRelaxation?: number;
+  isoSurfaceLevel?: number;
+  ssfrBlurRadius?: number;
+  metaballIsoLevel?: number;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -293,6 +306,16 @@ export function loadStoredPrefs(): StoredUserPrefs {
       orbitCameraUnlocked: parsed.orbitCameraUnlocked,
       smartCameraEnabled: parsed.smartCameraEnabled,
       showGyroscopeHud: parsed.showGyroscopeHud,
+      gyroscopeStyle: parsed.gyroscopeStyle,
+      gyroMinimalMode: parsed.gyroMinimalMode,
+      gyroHudOffset:
+        parsed.gyroHudOffset &&
+        typeof parsed.gyroHudOffset.x === 'number' &&
+        Number.isFinite(parsed.gyroHudOffset.x) &&
+        typeof parsed.gyroHudOffset.y === 'number' &&
+        Number.isFinite(parsed.gyroHudOffset.y)
+          ? { x: Math.round(parsed.gyroHudOffset.x), y: Math.round(parsed.gyroHudOffset.y) }
+          : null,
       simSubsystems: parsed.simSubsystems,
       browserAdapt: parsed.browserAdapt,
       terrainRenderMode: parsed.terrainRenderMode,
@@ -300,6 +323,15 @@ export function loadStoredPrefs(): StoredUserPrefs {
       blockyRenderAlgorithm: parsed.blockyRenderAlgorithm,
       fluidRenderStyle: parsed.fluidRenderStyle,
       fluidSmoothScale: parsed.fluidSmoothScale,
+      renderResolutionScale: parsed.renderResolutionScale,
+      adaptiveResolutionEnabled: parsed.adaptiveResolutionEnabled,
+      ddaMaxSteps: parsed.ddaMaxSteps,
+      ddaDensityThreshold: parsed.ddaDensityThreshold,
+      voxelEdgeWidth: parsed.voxelEdgeWidth,
+      surfaceNetsRelaxation: parsed.surfaceNetsRelaxation,
+      isoSurfaceLevel: parsed.isoSurfaceLevel,
+      ssfrBlurRadius: parsed.ssfrBlurRadius,
+      metaballIsoLevel: parsed.metaballIsoLevel,
     };
   } catch {
     return { autoSaveEnabled: true };

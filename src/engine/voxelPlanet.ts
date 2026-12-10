@@ -3284,6 +3284,7 @@ export class VoxelPlanet {
     cz: number,
     lod: ChunkLodLevel = 0,
     smoothAlgo: SmoothMeshAlgorithm = 'marching_cubes',
+    smoothOpts?: { isoLevel?: number; relaxation?: number },
   ): ChunkMeshData {
     const stride = 1 << lod; // 1, 2, or 4 (all divide CHUNK_CELLS=8 cleanly)
     const stepSize = this.voxelSize * stride;
@@ -3294,6 +3295,8 @@ export class VoxelPlanet {
     const cellsPerAxis = this.cellsPerAxis;
     const sY = this.gridN;
     const sZ = sY * sY;
+    const isoLevel = smoothOpts?.isoLevel ?? 0.0;
+    const snRelaxation = smoothOpts?.relaxation ?? 0.12;
 
     // Fast uniform-sign chunk early-out (skips pure-air / pure-core chunks in microseconds)
     let anySolid = false;
@@ -3303,7 +3306,7 @@ export class VoxelPlanet {
       for (let dy = 0; dy <= CHUNK_CELLS; dy++) {
         const byz = bz + (startY + dy) * sY + startX;
         for (let dx = 0; dx <= CHUNK_CELLS; dx++) {
-          if (this.density[byz + dx] > 0) anySolid = true;
+          if (this.density[byz + dx] > isoLevel) anySolid = true;
           else anyAir = true;
           if (anySolid && anyAir) break;
         }
@@ -3340,6 +3343,8 @@ export class VoxelPlanet {
         originZ: this.gridToWorld(startZ),
         stepSize,
         maxVertices: maxVerts,
+        relaxation: snRelaxation,
+        isoLevel: isoLevel,
         sampleCornerDensity: (lx, ly, lz) => {
           const gx = clamp(startX + lx * stride, 0, cellsPerAxis);
           const gy = clamp(startY + ly * stride, 0, cellsPerAxis);
@@ -3390,13 +3395,14 @@ export class VoxelPlanet {
               this.cornerPos[c * 3] = wx0 + off[0] * stepSize;
               this.cornerPos[c * 3 + 1] = wy0 + off[1] * stepSize;
               this.cornerPos[c * 3 + 2] = wz0 + off[2] * stepSize;
-              if (d > 0) posCnt++;
+              if (d > isoLevel) posCnt++;
             }
             if (posCnt === 0 || posCnt === 8) continue;
             if (vCount + 36 > maxVerts) break;
             extractMarchingTetrahedraCube({
               cornerDensity: this.cornerDensity,
               cornerPos: this.cornerPos,
+              isoLevel,
               sampleWorldNormal: (wx, wy, wz, out) => {
                 this.sampleDensityAndNormal(wx, wy, wz, out);
               },
@@ -3444,7 +3450,7 @@ export class VoxelPlanet {
             this.cornerPos[c * 3] = wx0 + off[0] * stepSize;
             this.cornerPos[c * 3 + 1] = wy0 + off[1] * stepSize;
             this.cornerPos[c * 3 + 2] = wz0 + off[2] * stepSize;
-            if (d > 0) {
+            if (d > isoLevel) {
               cubeIndex |= 1 << c;
             }
           }
@@ -3459,7 +3465,7 @@ export class VoxelPlanet {
             const dA = this.cornerDensity[cA];
             const dB = this.cornerDensity[cB];
             const denom = dB - dA;
-            const t = Math.abs(denom) > 1e-6 ? clamp(-dA / denom, 0, 1) : 0.5;
+            const t = Math.abs(denom) > 1e-6 ? clamp((isoLevel - dA) / denom, 0, 1) : 0.5;
             this.edgeVerts[e * 3] =
               this.cornerPos[cA * 3] +
               (this.cornerPos[cB * 3] - this.cornerPos[cA * 3]) * t;
@@ -4433,16 +4439,19 @@ export class VoxelPlanet {
     blocky: boolean,
     lodSeamMask = 0,
     smoothAlgo: SmoothMeshAlgorithm = 'marching_cubes',
+    smoothOpts?: { isoLevel?: number; relaxation?: number },
   ): ChunkMeshData {
     const dArr = chunk.density;
     const mArr = chunk.material;
     const len = dArr.length;
+    const isoLevel = smoothOpts?.isoLevel ?? 0.0;
+    const snRelaxation = smoothOpts?.relaxation ?? 0.12;
 
     // Fast pure-air / pure-interior skip
     let hasSolid = false;
     let hasAir = false;
     for (let i = 0; i < len; i++) {
-      if (dArr[i] > 0) hasSolid = true;
+      if (dArr[i] > isoLevel) hasSolid = true;
       else hasAir = true;
       if (hasSolid && hasAir) break;
     }
@@ -4858,6 +4867,8 @@ export class VoxelPlanet {
           originZ: 0,
           stepSize,
           maxVertices: maxVerts,
+          relaxation: snRelaxation,
+          isoLevel: isoLevel,
           sampleCornerDensity: (cx, cy, cz) => {
             const px = clamp(cx + SPARSE_PAD, 0, SPARSE_N - 1);
             const py = clamp(cy + SPARSE_PAD, 0, SPARSE_N - 1);
@@ -4891,13 +4902,14 @@ export class VoxelPlanet {
                 this.cornerPos[c * 3] = lx0 + off[0] * stepSize;
                 this.cornerPos[c * 3 + 1] = ly0 + off[1] * stepSize;
                 this.cornerPos[c * 3 + 2] = lz0 + off[2] * stepSize;
-                if (d > 0) posCnt++;
+                if (d > isoLevel) posCnt++;
               }
               if (posCnt === 0 || posCnt === 8) continue;
               if (vCount + 36 > maxVerts) break;
               extractMarchingTetrahedraCube({
                 cornerDensity: this.cornerDensity,
                 cornerPos: this.cornerPos,
+                isoLevel,
                 sampleWorldNormal: (lvx, lvy, lvz, out) => {
                   const gx = clamp(lvx / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
                   const gy = clamp(lvy / stepSize + SPARSE_PAD, 1, SPARSE_N - 2.001);
@@ -4960,7 +4972,7 @@ export class VoxelPlanet {
               this.cornerPos[c * 3] = lx0 + off[0] * stepSize;
               this.cornerPos[c * 3 + 1] = ly0 + off[1] * stepSize;
               this.cornerPos[c * 3 + 2] = lz0 + off[2] * stepSize;
-              if (d > 0) cubeIndex |= 1 << c;
+              if (d > isoLevel) cubeIndex |= 1 << c;
             }
 
             const edgeMask = EDGE_TABLE[cubeIndex];
@@ -4973,7 +4985,7 @@ export class VoxelPlanet {
               const dA = this.cornerDensity[cA];
               const dB = this.cornerDensity[cB];
               const denom = dB - dA;
-              const t = Math.abs(denom) > 1e-6 ? clamp(-dA / denom, 0, 1) : 0.5;
+              const t = Math.abs(denom) > 1e-6 ? clamp((isoLevel - dA) / denom, 0, 1) : 0.5;
               this.edgeVerts[e * 3] =
                 this.cornerPos[cA * 3] +
                 (this.cornerPos[cB * 3] - this.cornerPos[cA * 3]) * t;
@@ -5263,10 +5275,16 @@ export class VoxelPlanet {
       timeBudgetMs?: number;
       distantHorizon?: boolean;
       smoothMeshAlgorithm?: SmoothMeshAlgorithm;
+      isoLevel?: number;
+      relaxation?: number;
     },
   ): HighResStreamBatch {
     this.streamFrame++;
     const smoothAlgo = lodOptions?.smoothMeshAlgorithm ?? 'marching_cubes';
+    const smoothOpts = {
+      isoLevel: lodOptions?.isoLevel,
+      relaxation: lodOptions?.relaxation,
+    };
     const desiredKeys = new Set<string>();
     const retainKeys = new Set<string>();
     const rebuiltMeshes: HighResStreamBatch['rebuiltMeshes'] = [];
@@ -5370,7 +5388,7 @@ export class VoxelPlanet {
             key: ch.key,
             tier: 'native',
             scaleMult: 1,
-            mesh: this.extractSparseChunkMesh(ch, blocky, 0, smoothAlgo),
+            mesh: this.extractSparseChunkMesh(ch, blocky, 0, smoothAlgo, smoothOpts),
           });
           pending = Math.max(0, pending - 1);
         }
@@ -6175,7 +6193,7 @@ export class VoxelPlanet {
           key: ch.key,
           tier: lf.tier,
           scaleMult: ch.scaleMult,
-          mesh: this.extractSparseChunkMesh(ch, blocky, seamMask, smoothAlgo),
+          mesh: this.extractSparseChunkMesh(ch, blocky, seamMask, smoothAlgo, smoothOpts),
         });
       }
     }

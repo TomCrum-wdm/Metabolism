@@ -1,5 +1,41 @@
 export type PlayerLocomotionMode = 'walk_jetpack' | 'vector_flight' | 'xyz_ortho';
-export type UiLayoutMode = 'workstation' | 'spore';
+export type UiLayoutMode = 'workstation' | 'spore' | 'studio_pro';
+
+export const UI_LAYOUT_MODE_META: ReadonlyArray<{
+  id: UiLayoutMode;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}> = [
+  {
+    id: 'workstation',
+    label: '工程工作台',
+    shortLabel: '工作台',
+    desc: '经典三栏精密工程体素工作台',
+  },
+  {
+    id: 'spore',
+    label: 'Spore 探索 HUD',
+    shortLabel: 'Spore',
+    desc: '轻量角落胶囊探索游戏 HUD',
+  },
+  {
+    id: 'studio_pro',
+    label: '融合工坊 (Office+CAD)',
+    shortLabel: '融合工坊',
+    desc: '顶部菜单栏 + 办公功能区 + 多学科布局切换 + 大纲属性 + 快速操作菜单',
+  },
+];
+
+export const NEXT_UI_LAYOUT_MODE: Record<UiLayoutMode, UiLayoutMode> = {
+  workstation: 'spore',
+  spore: 'studio_pro',
+  studio_pro: 'workstation',
+};
+
+export function getUiLayoutLabel(mode: UiLayoutMode): string {
+  return UI_LAYOUT_MODE_META.find((m) => m.id === mode)?.label ?? '工程工作台';
+}
 
 export interface LocomotionModeMeta {
   id: PlayerLocomotionMode;

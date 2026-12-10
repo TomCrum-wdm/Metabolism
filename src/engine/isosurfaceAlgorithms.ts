@@ -120,6 +120,8 @@ export interface SurfaceNetsOptions {
   maxVertices?: number;
   /** Pull factor towards cell center (0 = pure edge-crossing centroid, 0.35 = elastic regularization) */
   relaxation?: number;
+  /** Scalar isosurface threshold (default 0) */
+  isoLevel?: number;
 }
 
 /**
@@ -142,6 +144,7 @@ export function extractSurfaceNetsRegion(opts: SurfaceNetsOptions): number {
   } = opts;
   const maxVertices = opts.maxVertices ?? 220000;
   const relax = opts.relaxation ?? 0.12;
+  const iso = opts.isoLevel ?? 0.0;
 
   // Dual cells span [-1 .. cells] => count = cells + 1 along each axis
   const dxN = cellsX + 1;
@@ -189,7 +192,7 @@ export function extractSurfaceNetsRegion(opts: SurfaceNetsOptions): number {
           const off = CORNER_OFFSETS[c];
           const d = corners[cBase + off[0] + off[1] * gSY + off[2] * gSZ];
           cornerD[c] = d;
-          if (d > 0) posCount++;
+          if (d > iso) posCount++;
         }
         if (posCount === 0 || posCount === 8) continue;
 
@@ -201,9 +204,9 @@ export function extractSurfaceNetsRegion(opts: SurfaceNetsOptions): number {
           const [a, b] = CUBE_EDGE_TABLE_12[e];
           const da = cornerD[a];
           const db = cornerD[b];
-          if ((da > 0) === (db > 0)) continue;
+          if ((da > iso) === (db > iso)) continue;
           const denom = db - da;
-          const t = Math.abs(denom) > 1e-6 ? Math.max(0, Math.min(1, -da / denom)) : 0.5;
+          const t = Math.abs(denom) > 1e-6 ? Math.max(0, Math.min(1, (iso - da) / denom)) : 0.5;
           const oa = CORNER_OFFSETS[a];
           const ob = CORNER_OFFSETS[b];
           sx += oa[0] + (ob[0] - oa[0]) * t;
@@ -323,11 +326,11 @@ export function extractSurfaceNetsRegion(opts: SurfaceNetsOptions): number {
         const dx0 = lx;     // cell x = lx - 1
         const cIdx = gx + gy * gSY + gz * gSZ;
         const d0 = corners[cIdx];
-        const s0 = d0 > 0;
+        const s0 = d0 > iso;
 
         // X-edge: (lx,ly,lz) -> (lx+1,ly,lz)
         const dX = corners[cIdx + 1];
-        if (s0 !== (dX > 0)) {
+        if (s0 !== (dX > iso)) {
           const outSign = s0 ? 1 : -1;
           emitQuad(
             dx1 + dy0 * dSY + dz0 * dSZ,
@@ -340,7 +343,7 @@ export function extractSurfaceNetsRegion(opts: SurfaceNetsOptions): number {
 
         // Y-edge: (lx,ly,lz) -> (lx,ly+1,lz)
         const dY = corners[cIdx + gSY];
-        if (s0 !== (dY > 0)) {
+        if (s0 !== (dY > iso)) {
           const outSign = s0 ? 1 : -1;
           emitQuad(
             dx0 + dy1 * dSY + dz0 * dSZ,
@@ -353,7 +356,7 @@ export function extractSurfaceNetsRegion(opts: SurfaceNetsOptions): number {
 
         // Z-edge: (lx,ly,lz) -> (lx,ly,lz+1)
         const dZ = corners[cIdx + gSZ];
-        if (s0 !== (dZ > 0)) {
+        if (s0 !== (dZ > iso)) {
           const outSign = s0 ? 1 : -1;
           emitQuad(
             dx0 + dy0 * dSY + dz1 * dSZ,
@@ -378,6 +381,7 @@ export interface MarchingTetrahedraCellInput {
     wx: number, wy: number, wz: number,
     nx: number, ny: number, nz: number,
   ) => void;
+  isoLevel?: number;
 }
 
 const tetEdgePos = new Float32Array(18);
@@ -388,6 +392,7 @@ const tetEdgeNorm = new Float32Array(18);
  */
 export function extractMarchingTetrahedraCube(input: MarchingTetrahedraCellInput): number {
   const { cornerDensity, cornerPos, sampleWorldNormal, emitVertex } = input;
+  const iso = input.isoLevel ?? 0.0;
   let count = 0;
 
   for (let tIdx = 0; tIdx < 6; tIdx++) {
@@ -402,10 +407,10 @@ export function extractMarchingTetrahedraCube(input: MarchingTetrahedraCellInput
     const d3 = cornerDensity[c3];
 
     let mask = 0;
-    if (d0 > 0) mask |= 1;
-    if (d1 > 0) mask |= 2;
-    if (d2 > 0) mask |= 4;
-    if (d3 > 0) mask |= 8;
+    if (d0 > iso) mask |= 1;
+    if (d1 > iso) mask |= 2;
+    if (d2 > iso) mask |= 4;
+    if (d3 > iso) mask |= 8;
     if (mask === 0 || mask === 15) continue;
 
     // Outward reference vector from solid centroid to air centroid inside this tetrahedron
@@ -414,7 +419,7 @@ export function extractMarchingTetrahedraCube(input: MarchingTetrahedraCellInput
     for (let k = 0; k < 4; k++) {
       const ci = tet[k];
       const ci3 = ci * 3;
-      if (cornerDensity[ci] > 0) {
+      if (cornerDensity[ci] > iso) {
         sx += cornerPos[ci3]; sy += cornerPos[ci3 + 1]; sz += cornerPos[ci3 + 2];
         sCnt++;
       } else {
@@ -443,7 +448,7 @@ export function extractMarchingTetrahedraCube(input: MarchingTetrahedraCellInput
       const da = ds[la];
       const db = ds[lb];
       const denom = db - da;
-      const u = Math.abs(denom) > 1e-6 ? Math.max(0, Math.min(1, -da / denom)) : 0.5;
+      const u = Math.abs(denom) > 1e-6 ? Math.max(0, Math.min(1, (iso - da) / denom)) : 0.5;
       const ca3 = ca * 3;
       const cb3 = cb * 3;
       const vx = cornerPos[ca3] + (cornerPos[cb3] - cornerPos[ca3]) * u;

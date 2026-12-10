@@ -8,6 +8,7 @@ import {
 import { NumericCadInput } from './NumericCadInput';
 import { SmartRangeSlider } from './SmartRangeSlider';
 import { MaterialDonutChart } from './MaterialDonutChart';
+import { PagedScrollContainer } from './PagedScrollbar';
 import { PerformanceMonitorSection } from './PerformanceMonitorSection';
 import {
   buildRenderQualityConfig,
@@ -62,7 +63,7 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
   return (
     <aside
       data-testid="debug-menu"
-      className="flex-1 min-h-0 flex flex-col bg-[#080c15] text-slate-200 overflow-hidden"
+      className="flex-1 min-h-0 flex flex-col bg-[#080c15] text-slate-200 overflow-visible"
     >
       {/* Header */}
       <div className="flex items-center justify-between px-3 py-2 border-b border-slate-800 bg-[#0b101d] shrink-0">
@@ -112,7 +113,13 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
         </button>
       </div>
 
-      <div className="overflow-y-auto p-3 space-y-2.5 text-xs">
+      <PagedScrollContainer
+        outwardSide="left"
+        pagerPlacement="footer"
+        testId="debug-menu-scroller"
+        className="flex-1 min-h-0"
+        viewportClassName="p-3 space-y-2.5 text-xs"
+      >
         {tab === 'lod' ? (
           <>
             {/* Comprehensive Backend & Hardware GPU/CPU Performance Monitor */}
@@ -637,7 +644,7 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
 
         {/* D3 Donut Chart: Real-time active voxel grid material composition */}
         <MaterialDonutChart voxelStats={voxelStats} />
-      </div>
+      </PagedScrollContainer>
     </aside>
   );
 };

@@ -51,6 +51,8 @@ export interface LiquidSurfaceOptions {
   mode?: 'hybrid_surface' | 'eulerian_mesh' | 'metaball';
   smoothAlgo?: SmoothMeshAlgorithm;
   smoothScale?: number;
+  relaxation?: number;
+  isoLevel?: number;
 }
 
 export interface LiquidSurfaceParticleSource {
@@ -1603,6 +1605,8 @@ export class FluidSim {
     const mode = options?.mode ?? 'hybrid_surface';
     const smoothAlgo: SmoothMeshAlgorithm = options?.smoothAlgo ?? 'marching_cubes';
     const smoothScale = clamp(options?.smoothScale ?? 1.0, 0.5, 2.0);
+    const iso = clamp(options?.isoLevel ?? 0.0, -0.22, 0.25);
+    const relax = clamp(options?.relaxation ?? (mode === 'metaball' ? 0.16 : 0.12), 0.0, 0.5);
 
     if (n <= 0) {
       return {
@@ -1799,7 +1803,7 @@ export class FluidSim {
           this.waterField[base + sZ + 1] +
           this.waterField[base + sZ + sY] +
           this.waterField[base + sZ + sY + 1];
-        return avg > 0;
+        return avg > iso * 8;
       };
 
       const FACES: ReadonlyArray<{
@@ -1874,7 +1878,8 @@ export class FluidSim {
         sampleWorldNormal: (wx, wy, wz, out) => this.sampleWaterFieldNormal(wx, wy, wz, out),
         emitVertex,
         maxVertices: maxVerts,
-        relaxation: isMetaball ? 0.16 : 0.12,
+        relaxation: relax,
+        isoLevel: iso,
       });
 
       return {
@@ -1902,7 +1907,7 @@ export class FluidSim {
             this.cornerPos[c * 3] = wx0 + off[0] * waterVoxel;
             this.cornerPos[c * 3 + 1] = wy0 + off[1] * waterVoxel;
             this.cornerPos[c * 3 + 2] = wz0 + off[2] * waterVoxel;
-            if (d > 0) cubeIndex |= 1 << c;
+            if (d > iso) cubeIndex |= 1 << c;
           }
 
           if (cubeIndex === 0 || cubeIndex === 255) continue;
@@ -1914,6 +1919,7 @@ export class FluidSim {
                 cornerPos: this.cornerPos,
                 sampleWorldNormal: (wx, wy, wz, out) => this.sampleWaterFieldNormal(wx, wy, wz, out),
                 emitVertex,
+                isoLevel: iso,
               });
             }
             continue;
@@ -1928,7 +1934,7 @@ export class FluidSim {
             const dA = this.cornerDensity[cA];
             const dB = this.cornerDensity[cB];
             const denom = dB - dA;
-            const t = Math.abs(denom) > 1e-6 ? clamp(-dA / denom, 0, 1) : 0.5;
+            const t = Math.abs(denom) > 1e-6 ? clamp((iso - dA) / denom, 0, 1) : 0.5;
             this.edgeVerts[e * 3] =
               this.cornerPos[cA * 3] +
               (this.cornerPos[cB * 3] - this.cornerPos[cA * 3]) * t;

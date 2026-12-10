@@ -54,6 +54,32 @@ import {
   saveStoredPrefs,
   upsertSaveSummaryInList,
 } from './engine/persistence';
+import {
+  BlockyRenderAlgorithm,
+  clampDdaDensityThreshold,
+  clampDdaMaxSteps,
+  clampIsoSurfaceLevel,
+  clampMetaballIsoLevel,
+  clampRenderResolutionScale,
+  clampSsfrBlurRadius,
+  clampSurfaceNetsRelaxation,
+  clampVoxelEdgeWidth,
+  DEFAULT_DDA_DENSITY_THRESHOLD,
+  DEFAULT_DDA_MAX_STEPS,
+  DEFAULT_ISO_SURFACE_LEVEL,
+  DEFAULT_METABALL_ISO_LEVEL,
+  DEFAULT_RENDER_RESOLUTION_SCALE,
+  DEFAULT_SSFR_BLUR_RADIUS,
+  DEFAULT_SURFACE_NETS_RELAXATION,
+  DEFAULT_VOXEL_EDGE_WIDTH,
+  FluidRenderStyle,
+  getBlockyRenderMeta,
+  getFluidRenderMeta,
+  getNextBlockyRenderAlgorithm,
+  getNextSmoothMeshAlgorithm,
+  getSmoothMeshMeta,
+  SmoothMeshAlgorithm,
+} from './engine/renderStyle';
 import { DEFAULT_ATMOS_CONFIG } from './engine/atmosphere';
 import { DEFAULT_THERMAL_CONFIG } from './engine/thermal';
 import { resolveSimSubsystems } from './engine/perfMonitor';
@@ -94,7 +120,7 @@ import {
   buildRenderQualityConfig,
   DEFAULT_RENDER_QUALITY,
 } from './engine/renderQuality';
-import { clampPlayerScale, DEFAULT_PLAYER_SCALE } from './engine/cameraMath';
+import { clampPlayerScale, DEFAULT_PLAYER_SCALE, resolveGyroscopeStyle } from './engine/cameraMath';
 import {
   CoordDatum,
   lonLatRadiusToWorld,
@@ -112,11 +138,24 @@ import { MetabolismPanel, MetabolismPanelTab } from './components/MetabolismPane
 import { VoxelFieldLegend } from './components/VoxelFieldLegend';
 import {
   getLocomotionMeta,
+  getUiLayoutLabel,
   NEXT_LOCOMOTION_MODE,
+  NEXT_UI_LAYOUT_MODE,
   PlayerLocomotionMode,
   UiLayoutMode,
 } from './engine/locomotion';
 import { SporeHudOverlay } from './components/SporeHudOverlay';
+import {
+  StudioMultiViewportOverlays,
+  StudioProBottomTimeline,
+  StudioProDialogs,
+  StudioProLeftRail,
+  StudioProRightDock,
+  StudioProTopChrome,
+  StudioProViewportHeader,
+  StudioProViewportOverlays,
+  useStudioProController,
+} from './components/StudioProWorkspace';
 import { ParentChildCompanionPanel } from './components/ParentChildCompanionPanel';
 import {
   CompanionProgress,
@@ -219,7 +258,26 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     wireframe: false,
     showChunkBounds: false,
     debugProbeEnabled: false,
-    terrainRenderMode: 'smooth',
+    terrainRenderMode: prefs.terrainRenderMode ?? 'smooth',
+    smoothMeshAlgorithm: prefs.smoothMeshAlgorithm ?? 'marching_cubes',
+    blockyRenderAlgorithm: prefs.blockyRenderAlgorithm ?? 'triangles',
+    fluidRenderStyle: prefs.fluidRenderStyle ?? 'hybrid_surface',
+    fluidSmoothScale: prefs.fluidSmoothScale ?? 1.0,
+    renderResolutionScale: clampRenderResolutionScale(
+      prefs.renderResolutionScale ?? DEFAULT_RENDER_RESOLUTION_SCALE,
+    ),
+    adaptiveResolutionEnabled: prefs.adaptiveResolutionEnabled ?? true,
+    ddaMaxSteps: clampDdaMaxSteps(prefs.ddaMaxSteps ?? DEFAULT_DDA_MAX_STEPS),
+    ddaDensityThreshold: clampDdaDensityThreshold(
+      prefs.ddaDensityThreshold ?? DEFAULT_DDA_DENSITY_THRESHOLD,
+    ),
+    voxelEdgeWidth: clampVoxelEdgeWidth(prefs.voxelEdgeWidth ?? DEFAULT_VOXEL_EDGE_WIDTH),
+    surfaceNetsRelaxation: clampSurfaceNetsRelaxation(
+      prefs.surfaceNetsRelaxation ?? DEFAULT_SURFACE_NETS_RELAXATION,
+    ),
+    isoSurfaceLevel: clampIsoSurfaceLevel(prefs.isoSurfaceLevel ?? DEFAULT_ISO_SURFACE_LEVEL),
+    ssfrBlurRadius: clampSsfrBlurRadius(prefs.ssfrBlurRadius ?? DEFAULT_SSFR_BLUR_RADIUS),
+    metaballIsoLevel: clampMetaballIsoLevel(prefs.metaballIsoLevel ?? DEFAULT_METABALL_ISO_LEVEL),
     terrainOverlay: 'material',
     voxelEdges: prefs.voxelEdges ?? true,
     coordSystem: prefs.coordSystem ?? 'geo_dd',
@@ -248,6 +306,7 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     orbitCameraUnlocked: prefs.orbitCameraUnlocked ?? false,
     smartCameraEnabled: prefs.smartCameraEnabled ?? true,
     showGyroscopeHud: prefs.showGyroscopeHud ?? true,
+    gyroscopeStyle: resolveGyroscopeStyle(prefs.gyroscopeStyle),
     browserAdapt: prefs.browserAdapt
       ? { ...DEFAULT_BROWSER_ADAPT_CONFIG, ...prefs.browserAdapt }
       : { ...DEFAULT_BROWSER_ADAPT_CONFIG },
@@ -338,6 +397,9 @@ const INITIAL_TELEMETRY: SandboxTelemetry = {
   gyroInverted: false,
   gyroPitchState: 'level',
   gyroPitchLabel: '平视地平',
+  gyroCamForward: [0, 0, -1],
+  gyroCamUp: [0, 1, 0],
+  gyroCamRight: [1, 0, 0],
   orbitCameraUnlocked: false,
   smartCameraEnabled: true,
   pointerLocked: false,
@@ -409,6 +471,12 @@ export default function App() {
   );
   const [iconOnlyMode, setIconOnlyMode] = useState<boolean>(
     () => loadStoredPrefs().iconOnlyMode ?? false,
+  );
+  const [gyroMinimalMode, setGyroMinimalMode] = useState<boolean>(
+    () => loadStoredPrefs().gyroMinimalMode ?? false,
+  );
+  const [gyroHudOffset, setGyroHudOffset] = useState<{ x: number; y: number } | null>(
+    () => loadStoredPrefs().gyroHudOffset ?? null,
   );
   const [mobileIconOnlyOverride, setMobileIconOnlyOverride] = useState<boolean | null>(null);
   const [mobileWidgetRackOpen, setMobileWidgetRackOpen] = useState<boolean>(true);
@@ -840,8 +908,25 @@ export default function App() {
       orbitCameraUnlocked: config.orbitCameraUnlocked ?? false,
       smartCameraEnabled: config.smartCameraEnabled ?? true,
       showGyroscopeHud: config.showGyroscopeHud ?? true,
+      gyroscopeStyle: resolveGyroscopeStyle(config.gyroscopeStyle),
+      gyroMinimalMode,
+      gyroHudOffset,
       simSubsystems: resolveSimSubsystems(config.simSubsystems),
       browserAdapt: browserAdapt.adaptConfig,
+      terrainRenderMode: config.terrainRenderMode,
+      smoothMeshAlgorithm: config.smoothMeshAlgorithm,
+      blockyRenderAlgorithm: config.blockyRenderAlgorithm,
+      fluidRenderStyle: config.fluidRenderStyle,
+      fluidSmoothScale: config.fluidSmoothScale,
+      renderResolutionScale: config.renderResolutionScale,
+      adaptiveResolutionEnabled: config.adaptiveResolutionEnabled,
+      ddaMaxSteps: config.ddaMaxSteps,
+      ddaDensityThreshold: config.ddaDensityThreshold,
+      voxelEdgeWidth: config.voxelEdgeWidth,
+      surfaceNetsRelaxation: config.surfaceNetsRelaxation,
+      isoSurfaceLevel: config.isoSurfaceLevel,
+      ssfrBlurRadius: config.ssfrBlurRadius,
+      metaballIsoLevel: config.metaballIsoLevel,
     });
   }, [
     autoSaveEnabled,
@@ -853,6 +938,8 @@ export default function App() {
     workspaceDensity,
     uiLayoutMode,
     iconOnlyMode,
+    gyroMinimalMode,
+    gyroHudOffset,
     config.gravityScale,
     config.sunElevationDeg,
     config.sunAzimuthDeg,
@@ -875,7 +962,22 @@ export default function App() {
     config.orbitCameraUnlocked,
     config.smartCameraEnabled,
     config.showGyroscopeHud,
+    config.gyroscopeStyle,
     config.simSubsystems,
+    config.terrainRenderMode,
+    config.smoothMeshAlgorithm,
+    config.blockyRenderAlgorithm,
+    config.fluidRenderStyle,
+    config.fluidSmoothScale,
+    config.renderResolutionScale,
+    config.adaptiveResolutionEnabled,
+    config.ddaMaxSteps,
+    config.ddaDensityThreshold,
+    config.voxelEdgeWidth,
+    config.surfaceNetsRelaxation,
+    config.isoSurfaceLevel,
+    config.ssfrBlurRadius,
+    config.metaballIsoLevel,
     browserAdapt.adaptConfig,
   ]);
 
@@ -1207,7 +1309,7 @@ export default function App() {
 
   const handleChangeUiLayoutMode = useCallback((mode: UiLayoutMode) => {
     setUiLayoutMode(mode);
-    setShotToast(mode === 'spore' ? '已切换至 Spore 探索 HUD 界面 [F4]' : '已切换至精密工程工作台 [F4]');
+    setShotToast(`已切换至${getUiLayoutLabel(mode)} [F4]`);
     window.setTimeout(() => setShotToast(null), 1900);
   }, []);
 
@@ -1609,6 +1711,68 @@ export default function App() {
     }
   }, []);
 
+  const handleDropBenchmarkAtPlayer = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const pos = lonLatRadiusToWorld(
+      telemetry.playerLatDeg,
+      telemetry.playerLonDeg,
+      telemetry.planetRadius + telemetry.altitude,
+    );
+    const rLen = Math.hypot(pos[0], pos[1], pos[2]) || telemetry.planetRadius;
+    const surfR = eng.planet.findSurfaceRadiusAlongRay(
+      pos[0] / rLen,
+      pos[1] / rLen,
+      pos[2] / rLen,
+    );
+    const surfPos: [number, number, number] = [
+      (pos[0] / rLen) * surfR,
+      (pos[1] / rLen) * surfR,
+      (pos[2] / rLen) * surfR,
+    ];
+    const att = eng.sampleAttitudeAt(surfPos[0], surfPos[1], surfPos[2]);
+    const hasWater = eng.fluid.sampleWaterAt(surfPos[0], surfPos[1], surfPos[2]) > 0.02;
+    setBenchmarks((prev) => {
+      const code = `BM-${String(prev.length + 1).padStart(2, '0')}`;
+      return [
+        ...prev,
+        {
+          id: `bm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          code,
+          name: `控制点 ${code}`,
+          createdAt: Date.now(),
+          worldPos: surfPos,
+          normal: att.normal,
+          elevationM: att.elevationM,
+          material: att.material,
+          slopeDeg: att.slopeDeg,
+          dipDirectionDeg: att.dipDirectionDeg,
+          strikeDeg: att.strikeDeg,
+          gravityMs2: att.gravityMs2,
+          tempC: att.tempC,
+          hasWater,
+        },
+      ];
+    });
+  }, [telemetry.altitude, telemetry.planetRadius, telemetry.playerLatDeg, telemetry.playerLonDeg]);
+
+  const handleDrillBoreholeAtPlayer = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const pos = lonLatRadiusToWorld(
+      telemetry.playerLatDeg,
+      telemetry.playerLonDeg,
+      telemetry.planetRadius,
+    );
+    const bh = eng.sampleBoreholeAt(
+      pos[0],
+      pos[1],
+      pos[2],
+      eng.planet.baseRadius * boreholeDepthRatio,
+    );
+    setBoreholeReport(bh);
+  }, [boreholeDepthRatio, telemetry.planetRadius, telemetry.playerLatDeg, telemetry.playerLonDeg]);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1783,8 +1947,8 @@ export default function App() {
       } else if (e.code === 'F4') {
         e.preventDefault();
         setUiLayoutMode((prev) => {
-          const next: UiLayoutMode = prev === 'spore' ? 'workstation' : 'spore';
-          setShotToast(next === 'spore' ? '已切换至 Spore 探索 HUD [F4]' : '已切换至工程工作台 [F4]');
+          const next = NEXT_UI_LAYOUT_MODE[prev];
+          setShotToast(`已切换至${getUiLayoutLabel(next)} [F4]`);
           window.setTimeout(() => setShotToast(null), 1900);
           return next;
         });
@@ -2012,50 +2176,7 @@ export default function App() {
           lockedAttitude={lockedAttitude}
           onUpdateConfig={handleUpdateConfig}
           onSelectSurveyTool={(toolId) => handleSelectToolById(toolId)}
-          onDropBenchmarkAtPlayer={() => {
-            const eng = engineRef.current;
-            if (!eng) return;
-            const pos = lonLatRadiusToWorld(
-              telemetry.playerLatDeg,
-              telemetry.playerLonDeg,
-              telemetry.planetRadius + telemetry.altitude,
-            );
-            const rLen = Math.hypot(pos[0], pos[1], pos[2]) || telemetry.planetRadius;
-            const surfR = eng.planet.findSurfaceRadiusAlongRay(
-              pos[0] / rLen,
-              pos[1] / rLen,
-              pos[2] / rLen,
-            );
-            const surfPos: [number, number, number] = [
-              (pos[0] / rLen) * surfR,
-              (pos[1] / rLen) * surfR,
-              (pos[2] / rLen) * surfR,
-            ];
-            const att = eng.sampleAttitudeAt(surfPos[0], surfPos[1], surfPos[2]);
-            const hasWater = eng.fluid.sampleWaterAt(surfPos[0], surfPos[1], surfPos[2]) > 0.02;
-            setBenchmarks((prev) => {
-              const code = `BM-${String(prev.length + 1).padStart(2, '0')}`;
-              return [
-                ...prev,
-                {
-                  id: `bm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                  code,
-                  name: `控制点 ${code}`,
-                  createdAt: Date.now(),
-                  worldPos: surfPos,
-                  normal: att.normal,
-                  elevationM: att.elevationM,
-                  material: att.material,
-                  slopeDeg: att.slopeDeg,
-                  dipDirectionDeg: att.dipDirectionDeg,
-                  strikeDeg: att.strikeDeg,
-                  gravityMs2: att.gravityMs2,
-                  tempC: att.tempC,
-                  hasWater,
-                },
-              ];
-            });
-          }}
+          onDropBenchmarkAtPlayer={handleDropBenchmarkAtPlayer}
           onDeleteBenchmark={(id) =>
             setBenchmarks((prev) => prev.filter((b) => b.id !== id))
           }
@@ -2083,22 +2204,7 @@ export default function App() {
             setTransectReport(rep);
             setPendingTransectA(null);
           }}
-          onDrillBoreholeAtPlayer={() => {
-            const eng = engineRef.current;
-            if (!eng) return;
-            const pos = lonLatRadiusToWorld(
-              telemetry.playerLatDeg,
-              telemetry.playerLonDeg,
-              telemetry.planetRadius,
-            );
-            const bh = eng.sampleBoreholeAt(
-              pos[0],
-              pos[1],
-              pos[2],
-              eng.planet.baseRadius * boreholeDepthRatio,
-            );
-            setBoreholeReport(bh);
-          }}
+          onDrillBoreholeAtPlayer={handleDrillBoreholeAtPlayer}
           onChangeBoreholeDepthRatio={(ratio) => {
             setBoreholeDepthRatio(ratio);
             const eng = engineRef.current;
@@ -2241,8 +2347,190 @@ export default function App() {
   const showDesktopWorkstationChrome = showWorkstationChrome && !isMobileUi;
   const showMobileWorkstationChrome = showWorkstationChrome && isMobileUi;
   const showSporeHud = showHud && uiLayoutMode === 'spore';
+  const showStudioProChrome = showHud && uiLayoutMode === 'studio_pro';
   const isDirectorProgramPinned =
     phase === 'playing' && directorOpen && Boolean(directorProgramRect);
+
+  const studioCtrl = useStudioProController({
+    enabled: showStudioProChrome,
+    telemetry,
+    config,
+    tools: allTools,
+    activeTool,
+    rightTab,
+    benchmarkCount: benchmarks.length,
+    touchEnabled,
+    isMobileUi,
+    kidSafeGuard: companionProgress.kidSafeGuard,
+    stageBoxSize,
+    onSelectRightTab: (tab) => {
+      setRightTab(tab);
+      handleUpdateConfig({ debugProbeEnabled: tab === 'debug' });
+    },
+    onSelectTool: handleSelectTool,
+    onSelectToolById: handleSelectToolById,
+    onUpdateConfig: handleUpdateConfig,
+    onChangeLocomotionMode: handleChangeLocomotionMode,
+    onChangeUiLayoutMode: handleChangeUiLayoutMode,
+    onChangeQualityPreset: (preset) =>
+      handleUpdateConfig({
+        renderQuality: buildRenderQualityConfig(
+          preset,
+          telemetry.backendInfo.isSoftwareRenderer,
+        ),
+      }),
+    onToggleTouch: handleToggleTouch,
+    onToggleFullscreen: () => void browserAdapt.toggleFullscreen(),
+    onToggleZenViewport: () => void browserAdapt.toggleZenViewport(),
+    onOpenShare: () => setShareModalOpen(true),
+    onOpenSeedModal: () => setSeedModalOpen(true),
+    onToggleMaps: () => setMapsOpen((v) => !v),
+    onToggleDirector: () => setDirectorOpen((v) => !v),
+    onQuickSave: () => void handleQuickSave(),
+    onQuickScreenshot: () => void handleQuickScreenshot(),
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    onStepOnce: () => engineRef.current?.stepSimulationOnce(),
+    onClearWater: handleClearWater,
+    onResetPlanet: () => void handleResetPlanet(),
+    onPauseModal: () => setPhase('paused'),
+    onFocusCamera: () => engineRef.current?.focusCameraAtPointer(),
+    onLevelHorizon: () => engineRef.current?.levelCameraHorizon(),
+    onToggleCutaway: () => engineRef.current?.togglePlanetInteriorCutaway(),
+    onDropBenchmarkAtPlayer: handleDropBenchmarkAtPlayer,
+    onDrillBoreholeAtPlayer: handleDrillBoreholeAtPlayer,
+    onRunDeepTimeEpoch: (deltaMyr) => engineRef.current?.runDeepTimeGeologicalEpoch(deltaMyr),
+    onInjectMetabolismPerturbation: () =>
+      engineRef.current?.injectMetabolismPerturbation(1, 1.8),
+    onNotify: notifyPrecisionToast,
+  });
+
+  const startViewportFrameDrag = useCallback(
+    (axis: 'x' | 'y' | 'xy', e: React.PointerEvent<HTMLDivElement>) => {
+      if (!showStudioProChrome || isMobileUi) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const maxW = Math.max(220, stageBoxSize.width || 1920);
+      const maxH = Math.max(180, stageBoxSize.height || 1080);
+      const startW = studioCtrl.viewportFrameRect.width || maxW;
+      const startH = studioCtrl.viewportFrameRect.height || maxH;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const centeredSymmetric = !isMobileLandscape;
+
+      studioCtrl.setViewportDragActive(true);
+      studioCtrl.setStudioPrefs((prev) => ({
+        ...prev,
+        viewportFrameMode: 'free',
+        viewportCustomWidthPx: startW,
+        viewportCustomHeightPx: startH,
+      }));
+
+      const onMove = (mv: PointerEvent) => {
+        const dx = (mv.clientX - startX) * (centeredSymmetric ? 2 : 1);
+        const dy = (mv.clientY - startY) * 2;
+        const nextW =
+          axis === 'x' || axis === 'xy'
+            ? Math.max(Math.min(220, maxW), Math.min(maxW, Math.round(startW + dx)))
+            : startW;
+        const nextH =
+          axis === 'y' || axis === 'xy'
+            ? Math.max(Math.min(180, maxH), Math.min(maxH, Math.round(startH + dy)))
+            : startH;
+        studioCtrl.setStudioPrefs((prev) => ({
+          ...prev,
+          viewportFrameMode: 'free',
+          viewportCustomWidthPx: nextW,
+          viewportCustomHeightPx: nextH,
+        }));
+      };
+
+      const onUp = () => {
+        studioCtrl.setViewportDragActive(false);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [isMobileLandscape, isMobileUi, showStudioProChrome, stageBoxSize.height, stageBoxSize.width, studioCtrl],
+  );
+
+  const resetViewportFrameFill = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      studioCtrl.setStudioPrefs((prev) => ({
+        ...prev,
+        viewportFrameMode: 'fill',
+        viewportCustomWidthPx: null,
+        viewportCustomHeightPx: null,
+      }));
+    },
+    [studioCtrl],
+  );
+
+  useEffect(() => {
+    if (
+      studioCtrl.quickPopupOpen ||
+      studioCtrl.quickManagerOpen ||
+      studioCtrl.shortcutsHelpOpen ||
+      Boolean(studioCtrl.openViewportPopover)
+    ) {
+      document.documentElement.dataset.tsViewportBlocked = 'true';
+      engineRef.current?.cancelActiveViewportInteractions();
+    } else if (!uiBlocksViewport) {
+      delete document.documentElement.dataset.tsViewportBlocked;
+    }
+  }, [
+    studioCtrl.openViewportPopover,
+    studioCtrl.quickManagerOpen,
+    studioCtrl.quickPopupOpen,
+    studioCtrl.shortcutsHelpOpen,
+    uiBlocksViewport,
+  ]);
+
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    if (showStudioProChrome && !directorOpen && phase === 'playing') {
+      eng.setMultiViewportPanes(
+        studioCtrl.studioPrefs.viewportPanes,
+        studioCtrl.studioPrefs.activeViewportPaneId,
+        (paneId, patch) => {
+          studioCtrl.setStudioPrefs((prev) => ({
+            ...prev,
+            activeViewportPaneId: paneId,
+            viewportPanes: prev.viewportPanes.map((p) =>
+              p.id === paneId
+                ? {
+                    ...p,
+                    ...(patch.yawOffsetDeg !== undefined ? { yawOffsetDeg: patch.yawOffsetDeg } : {}),
+                    ...(patch.pitchOffsetDeg !== undefined ? { pitchOffsetDeg: patch.pitchOffsetDeg } : {}),
+                    ...(patch.orthoZoom !== undefined ? { orthoZoom: patch.orthoZoom } : {}),
+                  }
+                : p,
+            ),
+          }));
+        },
+      );
+    } else {
+      eng.setMultiViewportPanes([]);
+    }
+  }, [
+    directorOpen,
+    engineBootRequested,
+    phase,
+    seedVersion,
+    showStudioProChrome,
+    studioCtrl.setStudioPrefs,
+    studioCtrl.studioPrefs.activeViewportPaneId,
+    studioCtrl.studioPrefs.viewportPanes,
+  ]);
 
   return (
     <main
@@ -2290,6 +2578,8 @@ export default function App() {
           onPause={() => setPhase('paused')}
         />
       )}
+
+      {showStudioProChrome && <StudioProTopChrome ctrl={studioCtrl} />}
 
       {showMobileWorkstationChrome && !isMobileLandscape && (
         <MobileCompactTopBar
@@ -2345,7 +2635,10 @@ export default function App() {
         )}
 
       {/* Main Docked Middle Workstation Area (Canvas stays continuously mounted) */}
-      <div className="flex-1 min-h-0 flex overflow-hidden relative">
+      <div
+        key="main-middle-stage-row"
+        className="flex-1 min-h-0 flex overflow-hidden relative"
+      >
         {showDesktopWorkstationChrome && leftDockOpen && (
           <LeftToolPalette
             config={config}
@@ -2371,6 +2664,8 @@ export default function App() {
             onRedo={handleRedo}
           />
         )}
+
+        {showStudioProChrome && <StudioProLeftRail ctrl={studioCtrl} />}
 
         {showMobileWorkstationChrome && isMobileLandscape && (
           <MobileLandscapeLeftDeck
@@ -2444,6 +2739,7 @@ export default function App() {
 
         {/* Center Pane: Docked Telemetry Header + 1:1 Square 3D Viewport Stage */}
         <div
+          key="center-stage-pane"
           className={`flex-1 min-w-0 min-h-0 flex flex-col relative bg-[#04070e] ${
             showSporeHud && isMobileUi && !isMobileLandscape ? 'pt-9 pb-11' : ''
           }`}
@@ -2470,8 +2766,11 @@ export default function App() {
             />
           )}
 
+          {showStudioProChrome && <StudioProViewportHeader ctrl={studioCtrl} />}
+
           {/* Unobstructed Centered / Landscape Right-Docked 1:1 Square 3D Canvas Stage (only mounted when 3D requested) */}
           <div
+            key="planet-stage-wrapper"
             ref={stageBoxRef}
             data-testid="planet-stage-wrapper"
             className={`flex-1 min-w-0 min-h-0 flex items-center ${
@@ -2495,14 +2794,25 @@ export default function App() {
               ) : (
                 <div
                   data-testid="planet-square-frame"
-                  className="relative shrink-0 border border-slate-800/60 bg-[#03050a]"
+                  className={`relative shrink-0 bg-[#03050a] ${
+                    showStudioProChrome && !studioCtrl.viewportFrameRect.isFill
+                      ? 'border border-sky-500/45 shadow-[0_0_0_1px_rgba(56,189,248,0.16)]'
+                      : 'border border-slate-800/60'
+                  }`}
                   style={
-                    stageSquarePx > 0
-                      ? {
-                          width: `${stageSquarePx}px`,
-                          height: `${stageSquarePx}px`,
-                        }
-                      : { width: '100%', height: '100%' }
+                    showStudioProChrome && !isMobileUi
+                      ? studioCtrl.viewportFrameRect.width > 0
+                        ? {
+                            width: `${studioCtrl.viewportFrameRect.width}px`,
+                            height: `${studioCtrl.viewportFrameRect.height}px`,
+                          }
+                        : { width: '100%', height: '100%' }
+                      : stageSquarePx > 0
+                        ? {
+                            width: `${stageSquarePx}px`,
+                            height: `${stageSquarePx}px`,
+                          }
+                        : { width: '100%', height: '100%' }
                   }
                 >
                   <div
@@ -2511,6 +2821,35 @@ export default function App() {
                     className="w-full h-full"
                     style={{ touchAction: 'none' }}
                   />
+
+                  {showStudioProChrome && !isMobileUi && (
+                    <>
+                      <div
+                        data-testid="studio-viewport-resize-right"
+                        data-ui-viewport-shield="true"
+                        title="向右/左拖拽实时调节视口宽度 · 双击重置铺满"
+                        onPointerDown={(e) => startViewportFrameDrag('x', e)}
+                        onDoubleClick={resetViewportFrameFill}
+                        className="absolute top-3 bottom-4 right-0 w-1.5 cursor-ew-resize z-[22] hover:bg-sky-400/65 active:bg-sky-400/90 transition-colors"
+                      />
+                      <div
+                        data-testid="studio-viewport-resize-bottom"
+                        data-ui-viewport-shield="true"
+                        title="向上/下拖拽实时调节视口高度 · 双击重置铺满"
+                        onPointerDown={(e) => startViewportFrameDrag('y', e)}
+                        onDoubleClick={resetViewportFrameFill}
+                        className="absolute left-3 right-4 bottom-0 h-1.5 cursor-ns-resize z-[22] hover:bg-sky-400/65 active:bg-sky-400/90 transition-colors"
+                      />
+                      <div
+                        data-testid="studio-viewport-resize-corner"
+                        data-ui-viewport-shield="true"
+                        title="斜向拖拽同时调节视口宽高 · 双击重置铺满"
+                        onPointerDown={(e) => startViewportFrameDrag('xy', e)}
+                        onDoubleClick={resetViewportFrameFill}
+                        className="absolute right-0 bottom-0 w-3.5 h-3.5 cursor-nwse-resize z-[23] border-r-2 border-b-2 border-sky-400/80 hover:border-white bg-sky-500/20 hover:bg-sky-400/40 transition-colors"
+                      />
+                    </>
+                  )}
 
                 {showHud && (
                   <div
@@ -2524,20 +2863,30 @@ export default function App() {
                 {phase === 'playing' &&
                   showHud &&
                   !directorPreviewing &&
-                  (config.showGyroscopeHud ?? true) && (
+                  (config.showGyroscopeHud ?? true) &&
+                  !(showStudioProChrome && studioCtrl.studioPrefs.viewportHudCompact) && (
                     <div
-                      className={`absolute z-[15] pointer-events-none ${
-                        isMobileUi
-                          ? isMobileLandscape || showSporeHud
-                            ? 'top-2 right-2'
-                            : mobileWidgetRackOpen
-                              ? 'top-12 left-2'
-                              : 'top-2 left-2'
-                          : showSporeHud
-                            ? rightTab
-                              ? 'top-3 right-[405px]'
-                              : 'top-14 right-2.5'
-                            : 'top-2.5 right-2.5'
+                      style={
+                        gyroHudOffset
+                          ? { left: `${gyroHudOffset.x}px`, top: `${gyroHudOffset.y}px` }
+                          : undefined
+                      }
+                      className={`absolute z-[24] pointer-events-none ${
+                        gyroHudOffset
+                          ? ''
+                          : isMobileUi
+                            ? isMobileLandscape || showSporeHud
+                              ? 'top-2 right-2'
+                              : mobileWidgetRackOpen
+                                ? 'top-12 left-2'
+                                : 'top-2 left-2'
+                            : showSporeHud
+                              ? rightTab
+                                ? 'top-3 right-[405px]'
+                                : 'top-14 right-2.5'
+                              : showStudioProChrome && studioCtrl.studioPrefs.viewportPanes.length > 1
+                                ? 'top-7 right-2.5'
+                                : 'top-2.5 right-2.5'
                       }`}
                     >
                       <GyroscopeAttitudeIndicator
@@ -2550,8 +2899,12 @@ export default function App() {
                         orbitCameraUnlocked={Boolean(config.orbitCameraUnlocked)}
                         smartCameraEnabled={config.smartCameraEnabled ?? true}
                         pointerLocked={telemetry.pointerLocked}
+                        styleId={config.gyroscopeStyle}
+                        camForward={telemetry.gyroCamForward}
+                        camUp={telemetry.gyroCamUp}
                         compact={isMobileUi}
                         iconOnlyMode={effectiveIconOnlyMode}
+                        minimalMode={gyroMinimalMode}
                         onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
                         onToggleOrbitUnlock={() =>
                           handleUpdateConfig({
@@ -2568,12 +2921,26 @@ export default function App() {
                             ? undefined
                             : () => engineRef.current?.togglePointerLock()
                         }
+                        onChangeStyle={(nextStyle) =>
+                          handleUpdateConfig({ gyroscopeStyle: nextStyle, showGyroscopeHud: true })
+                        }
+                        onSnapAxis={(axis) => engineRef.current?.snapCameraToAxis(axis)}
+                        onToggleMinimal={() => setGyroMinimalMode((v) => !v)}
+                        onClose={() => handleUpdateConfig({ showGyroscopeHud: false })}
+                        onPositionChange={(next) => setGyroHudOffset(next)}
                       />
                     </div>
+                  )}
+
+                  {showStudioProChrome && !directorOpen && phase === 'playing' && (
+                    <StudioMultiViewportOverlays ctrl={studioCtrl} />
                   )}
                 </div>
               )
             ) : null}
+            {showStudioProChrome && !directorOpen && (
+              <StudioProViewportOverlays ctrl={studioCtrl} />
+            )}
           </div>
         </div>
 
@@ -2589,6 +2956,14 @@ export default function App() {
           >
             {renderActiveInspectorContent()}
           </RightInspectorDock>
+        )}
+
+        {showStudioProChrome && (
+          <StudioProRightDock
+            ctrl={studioCtrl}
+            legendNode={legendElement}
+            inspectorContent={renderActiveInspectorContent()}
+          />
         )}
       </div>
 
@@ -2608,6 +2983,8 @@ export default function App() {
           onResetPlanet={handleResetPlanet}
         />
       )}
+
+      {showStudioProChrome && <StudioProBottomTimeline ctrl={studioCtrl} />}
 
       {showMobileWorkstationChrome && !isMobileLandscape && (
         <>
@@ -2913,6 +3290,8 @@ export default function App() {
         onClose={() => setShareModalOpen(false)}
       />
 
+      {showStudioProChrome && <StudioProDialogs ctrl={studioCtrl} />}
+
       <CustomContextMenu
         position={browserAdapt.contextMenu}
         telemetry={telemetry}
@@ -2927,9 +3306,7 @@ export default function App() {
         }
         onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
         onOpenRadialMenu={(group, x, y) => browserAdapt.openRadialMenu(group, x, y, 'menu')}
-        onToggleUiLayout={() =>
-          handleChangeUiLayoutMode(uiLayoutMode === 'spore' ? 'workstation' : 'spore')
-        }
+        onToggleUiLayout={() => handleChangeUiLayoutMode(NEXT_UI_LAYOUT_MODE[uiLayoutMode])}
         onShowNativeBrowserMenu={(x, y) => browserAdapt.openNativeBrowserMenuPanel(x, y)}
         onUndo={handleUndo}
         onRedo={handleRedo}
@@ -3008,6 +3385,27 @@ export default function App() {
         onSwitchGroup={browserAdapt.switchRadialGroup}
         onRegisterGestureCallbacks={browserAdapt.registerRadialGestureCallbacks}
         onReleaseGesturePin={browserAdapt.releaseRadialGesturePin}
+        terrainRenderMode={config.terrainRenderMode}
+        smoothMeshAlgorithm={config.smoothMeshAlgorithm}
+        blockyRenderAlgorithm={config.blockyRenderAlgorithm}
+        fluidRenderStyle={config.fluidRenderStyle}
+        onCycleSmoothMeshAlgorithm={() => {
+          const next = getNextSmoothMeshAlgorithm(configRef.current.smoothMeshAlgorithm);
+          handleUpdateConfig({ terrainRenderMode: 'smooth', smoothMeshAlgorithm: next });
+          const meta = getSmoothMeshMeta(next);
+          notifyPrecisionToast(`平滑等值面算法：${meta.label}`);
+        }}
+        onCycleBlockyRenderAlgorithm={() => {
+          const next = getNextBlockyRenderAlgorithm(configRef.current.blockyRenderAlgorithm);
+          handleUpdateConfig({ terrainRenderMode: 'blocky', blockyRenderAlgorithm: next });
+          const meta = getBlockyRenderMeta(next);
+          notifyPrecisionToast(`方块渲染算法：${meta.label}`);
+        }}
+        onSelectFluidRenderStyle={(style) => {
+          handleUpdateConfig({ fluidRenderStyle: style });
+          const meta = getFluidRenderMeta(style);
+          notifyPrecisionToast(`流体渲染模式：${meta.label}`);
+        }}
         onClose={browserAdapt.closeRadialMenu}
       />
 

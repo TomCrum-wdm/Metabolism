@@ -22,8 +22,11 @@ import {
 } from 'lucide-react';
 import { formatPlayerScaleLabel } from '../engine/cameraMath';
 import {
+  getUiLayoutLabel,
   LOCOMOTION_MODES,
+  NEXT_UI_LAYOUT_MODE,
   PlayerLocomotionMode,
+  UI_LAYOUT_MODE_META,
   UiLayoutMode,
 } from '../engine/locomotion';
 import { BackendDiagnosticInfo } from '../engine/perfMonitor';
@@ -635,13 +638,13 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
             data-no-drag="true"
             onClick={(e) => {
               e.stopPropagation();
-              onChangeUiLayoutMode?.(uiLayoutMode === 'spore' ? 'workstation' : 'spore');
+              onChangeUiLayoutMode?.(NEXT_UI_LAYOUT_MODE[uiLayoutMode]);
             }}
             className="w-full h-full flex flex-col items-center justify-center gap-1 cursor-pointer"
           >
             <LayoutGrid className="w-4 h-4 text-purple-300" />
-            <span className="text-[10px] text-white">
-              {uiLayoutMode === 'spore' ? 'Spore' : '工作台'}
+            <span className="text-[10px] text-white truncate max-w-full px-1">
+              {getUiLayoutLabel(uiLayoutMode)}
             </span>
           </button>
         );
@@ -649,13 +652,8 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
       return (
         <div className="h-full flex flex-col justify-between min-w-0">
           {tileTitleLine}
-          <div className="grid grid-cols-2 gap-1">
-            {(
-              [
-                { id: 'workstation', label: '工作台' },
-                { id: 'spore', label: 'SporeHUD' },
-              ] as const
-            ).map((mode) => (
+          <div className="grid grid-cols-3 gap-1">
+            {UI_LAYOUT_MODE_META.map((mode) => (
               <button
                 key={mode.id}
                 type="button"
@@ -664,13 +662,13 @@ export const DesktopLiveTileCard: React.FC<DesktopLiveTileCardProps> = ({
                   e.stopPropagation();
                   onChangeUiLayoutMode?.(mode.id);
                 }}
-                className={`h-6 rounded-xs border text-[10px] cursor-pointer ${
+                className={`h-6 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap px-0.5 ${
                   uiLayoutMode === mode.id
                     ? 'border-purple-400 bg-purple-950/75 text-white'
                     : 'border-slate-800 bg-[#070b15] text-slate-400 hover:text-white'
                 }`}
               >
-                {mode.label}
+                {mode.shortLabel}
               </button>
             ))}
           </div>

@@ -72,12 +72,47 @@ import {
   VoxelPlanetSnapshot,
 } from './voxelPlanet';
 import {
+  BlockyRenderAlgorithm,
+  clampDdaDensityThreshold,
+  clampDdaMaxSteps,
+  clampFluidSmoothScale,
+  clampIsoSurfaceLevel,
+  clampMetaballIsoLevel,
+  clampRenderResolutionScale,
+  clampSsfrBlurRadius,
+  clampSurfaceNetsRelaxation,
+  clampVoxelEdgeWidth,
+  computeEffectiveDprWithScale,
+  computeSafeDrawingBufferDpr,
+  DEFAULT_DDA_DENSITY_THRESHOLD,
+  DEFAULT_DDA_MAX_STEPS,
+  DEFAULT_ISO_SURFACE_LEVEL,
+  DEFAULT_METABALL_ISO_LEVEL,
+  DEFAULT_RENDER_RESOLUTION_SCALE,
+  DEFAULT_SSFR_BLUR_RADIUS,
+  DEFAULT_SURFACE_NETS_RELAXATION,
+  DEFAULT_VOXEL_EDGE_WIDTH,
+  FluidRenderStyle,
+  resolveBlockyRenderAlgorithm,
+  resolveFluidRenderStyle,
+  resolveSmoothMeshAlgorithm,
+  SmoothMeshAlgorithm,
+} from './renderStyle';
+import {
+  clampPanePitchDeg,
+  clampPaneYawDeg,
+  computeMultiViewportPaneRects,
+  computeSubPaneDirectionVectors,
+  ViewportPaneConfig,
+} from './studioWorkspace';
+import {
   ActiveFluidTractorField,
   FluidSim,
   FluidSnapshot,
   MAX_FLUID_PARTICLES,
 } from './fluidSim';
 import {
+  evaluateBlackbodyMagmaRgb,
   GpuVoxelPipeline,
   GpuVoxelTelemetry,
   MAX_GPU_VOXEL_AXIS,
@@ -124,8 +159,10 @@ import {
 } from './toolRegistry';
 import { dirToLonLat, lonLatToDir } from './cartography';
 import {
+  CardinalAxisId,
   clampDetailJoystickSensitivity,
   clampPlayerScale,
+  computeCameraBasisAxes,
   computeCameraGyroscopeAttitude,
   computeCharacterScaleMetrics,
   computeDetailCameraOptics,
@@ -134,10 +171,14 @@ import {
   computeFirstPersonEyePose,
   computeSafeClipPlanes,
   computeSmartCameraSpringDistance,
+  DEFAULT_GYROSCOPE_STYLE,
   DEFAULT_PLAYER_SCALE,
   DetailCameraOptics,
   evaluateLandingDescentPose,
+  getCardinalAxisViewBasis,
   GyroPitchState,
+  GyroscopeStyleId,
+  resolveGyroscopeStyle,
   resolveScaledSurfaceContact,
   resolveSphericalCoreUp,
   stabilizeRadialAnchor,
@@ -396,6 +437,9 @@ export interface SandboxTelemetry {
   gyroInverted: boolean;
   gyroPitchState: GyroPitchState;
   gyroPitchLabel: string;
+  gyroCamForward: [number, number, number];
+  gyroCamUp: [number, number, number];
+  gyroCamRight: [number, number, number];
   orbitCameraUnlocked: boolean;
   smartCameraEnabled: boolean;
   pointerLocked: boolean;
@@ -426,6 +470,19 @@ export interface SandboxConfig {
   showChunkBounds: boolean;
   debugProbeEnabled: boolean;
   terrainRenderMode: TerrainRenderMode;
+  smoothMeshAlgorithm: SmoothMeshAlgorithm;
+  blockyRenderAlgorithm: BlockyRenderAlgorithm;
+  fluidRenderStyle: FluidRenderStyle;
+  fluidSmoothScale: number;
+  renderResolutionScale?: number;
+  adaptiveResolutionEnabled?: boolean;
+  ddaMaxSteps?: number;
+  ddaDensityThreshold?: number;
+  voxelEdgeWidth?: number;
+  surfaceNetsRelaxation?: number;
+  isoSurfaceLevel?: number;
+  ssfrBlurRadius?: number;
+  metaballIsoLevel?: number;
   terrainOverlay: TerrainOverlayMode;
   voxelEdges: boolean;
   coordSystem: CoordSystemId;
@@ -456,6 +513,7 @@ export interface SandboxConfig {
   orbitCameraUnlocked?: boolean;
   smartCameraEnabled?: boolean;
   showGyroscopeHud?: boolean;
+  gyroscopeStyle?: GyroscopeStyleId;
   browserAdapt?: Partial<import('./browserAdapt').BrowserAdaptConfig>;
 }
 
@@ -602,6 +660,28 @@ export class PlanetarySandboxEngine {
   private gpuSsaaWeightNode = uniform(1.0);
   private gpuSsaaSizeKey = '';
 
+  // Multi-viewport sub-camera & pane state
+  private multiViewportPanes: ViewportPaneConfig[] = [];
+  private activeViewportPaneId = 'vp_main';
+  private pointerHoverPaneId: string | null = null;
+  private pointerDownPaneId: string | null = null;
+  private multiViewportOrthoZoomOverrides = new Map<string, number>();
+  private multiViewportAngleOverrides = new Map<string, { yawDeg: number; pitchDeg: number }>();
+  private onPaneAdjustedCb:
+    | ((paneId: string, patch: { yawOffsetDeg?: number; pitchOffsetDeg?: number; orthoZoom?: number }) => void)
+    | null = null;
+  private paneOrthoCamera: THREE.OrthographicCamera | null = null;
+  private panePerspCamera: THREE.PerspectiveCamera | null = null;
+  private paneRtPool: Array<{
+    rt: THREE.RenderTarget;
+    texNode: ReturnType<typeof tslTexture>;
+    blitMat: THREE.MeshBasicNodeMaterial;
+    quad: THREE.QuadMesh;
+    w: number;
+    h: number;
+    nearest: boolean;
+  } | null> = [];
+
   private sunOrbMesh!: THREE.Mesh;
   private starPoints!: THREE.Points;
   private moonGroup!: THREE.Group;
@@ -646,6 +726,7 @@ export class PlanetarySandboxEngine {
   private lastStreamLodMode: LodMode | null = null;
   private lastStreamLod0Dist = -1;
   private lastStreamRenderMode: TerrainRenderMode | null = null;
+  private lastStreamSmoothAlgo: SmoothMeshAlgorithm | null = null;
   private lastStreamVoxelRevision = -1;
   private lastStreamOverrideActive = false;
   private totalTerrainVertices = 0;
@@ -681,12 +762,18 @@ export class PlanetarySandboxEngine {
   private waterMesh!: THREE.Mesh;
   private oceanSeaMesh: THREE.Mesh | null = null;
   private waterMaterial!: THREE.MeshPhysicalNodeMaterial;
+  private waterMetaballMaterial!: THREE.MeshPhysicalNodeMaterial;
   private oceanMaterial: THREE.MeshPhysicalNodeMaterial | null = null;
   private cutawayActiveNode = uniform(0.0);
   private splashMesh!: THREE.InstancedMesh;
+  private splashSphereGeo!: THREE.BufferGeometry;
+  private splashPolyGeo!: THREE.BufferGeometry;
   private readonly _splashColor = new THREE.Color();
+  private readonly _rgbTmp: [number, number, number] = [0, 0, 0];
   private waterMeshDirty = true;
   private waterRebuildCooldown = 0;
+  private lastGpuWaterVersion = -1;
+  private lastWaterStyleKey = '';
   private lastSeaRadius = -1;
   private lastSeaHidden = false;
 
@@ -777,7 +864,7 @@ export class PlanetarySandboxEngine {
     if (
       this.gpuVoxelPipeline &&
       this.gpuVoxelPipeline.gpuHealthy &&
-      this.isGpuVoxelInstancingActive() &&
+      this.isAnyGpuVoxelMeshActive() &&
       (isVoxelSpecific || (!isMetabolismError && !isFluidSpecific && isGenericGpuError))
     ) {
       this.gpuVoxelFaulted = true;
@@ -1151,6 +1238,19 @@ export class PlanetarySandboxEngine {
     showChunkBounds: false,
     debugProbeEnabled: false,
     terrainRenderMode: 'smooth',
+    smoothMeshAlgorithm: 'marching_cubes',
+    blockyRenderAlgorithm: 'triangles',
+    fluidRenderStyle: 'hybrid_surface',
+    fluidSmoothScale: 1.0,
+    renderResolutionScale: DEFAULT_RENDER_RESOLUTION_SCALE,
+    adaptiveResolutionEnabled: true,
+    ddaMaxSteps: DEFAULT_DDA_MAX_STEPS,
+    ddaDensityThreshold: DEFAULT_DDA_DENSITY_THRESHOLD,
+    voxelEdgeWidth: DEFAULT_VOXEL_EDGE_WIDTH,
+    surfaceNetsRelaxation: DEFAULT_SURFACE_NETS_RELAXATION,
+    isoSurfaceLevel: DEFAULT_ISO_SURFACE_LEVEL,
+    ssfrBlurRadius: DEFAULT_SSFR_BLUR_RADIUS,
+    metaballIsoLevel: DEFAULT_METABALL_ISO_LEVEL,
     terrainOverlay: 'material',
     voxelEdges: true,
     coordSystem: 'geo_dd',
@@ -1181,6 +1281,7 @@ export class PlanetarySandboxEngine {
     orbitCameraUnlocked: false,
     smartCameraEnabled: true,
     showGyroscopeHud: true,
+    gyroscopeStyle: DEFAULT_GYROSCOPE_STYLE,
   };
 
   private lastTime = 0;
@@ -1387,12 +1488,15 @@ export class PlanetarySandboxEngine {
       trackTimestamp: true,
     });
     this.isMobileViewport = detectMobileTouchViewport();
-    const initialDpr = resolveAdaptiveDprCap(
-      typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1,
-      this.isMobileViewport,
-      this.isSoftware,
-      this.adaptiveDprScale,
-    );
+    const initialDpr = computeEffectiveDprWithScale({
+      rawDevicePixelRatio:
+        typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1,
+      isMobile: this.isMobileViewport,
+      isSoftware: this.isSoftware,
+      adaptiveScale: this.adaptiveDprScale,
+      adaptiveEnabled: this.config.adaptiveResolutionEnabled ?? true,
+      resolutionScale: this.config.renderResolutionScale,
+    });
     this.appliedPixelRatio = initialDpr;
     this.renderer.setPixelRatio(initialDpr);
     this.renderer.setSize(w, h);
@@ -2211,8 +2315,14 @@ export class PlanetarySandboxEngine {
     this.highResMidMaterial = this.terrainMaterial;
     this.highResNativeMaterial = this.terrainMaterial;
 
-    const buildCalmReflectiveWaterMat = (isHydrostaticOcean: boolean): THREE.MeshPhysicalNodeMaterial => {
+    const buildCalmReflectiveWaterMat = (
+      isHydrostaticOcean: boolean,
+      useMetaballVertexColors = false,
+    ): THREE.MeshPhysicalNodeMaterial => {
       const wMat = new THREE.MeshPhysicalNodeMaterial();
+      if (useMetaballVertexColors) {
+        wMat.vertexColors = true;
+      }
       const sunDirNode = this.sunDirNode;
       const cutawayNode = this.cutawayActiveNode;
       wMat.colorNode = Fn(() => {
@@ -2235,11 +2345,22 @@ export class PlanetarySandboxEngine {
 
         const reflDir = n.mul(nDotV.mul(2.0)).sub(viewDir);
         const sunGlint = pow(max(0.0, dot(reflDir, sunDirNode)), float(92.0)).mul(0.58);
-        const baseTint = mix(deepWater, midWater, ripple.mul(0.35).add(0.2));
-        return mix(baseTint, skyReflect, tslClamp(fresnel.mul(0.88), 0.0, 0.92)).add(
-          sunGlintCol.mul(sunGlint),
-        );
+        const baseTint = useMetaballVertexColors
+          ? mix(vertexColor().rgb, vertexColor().rgb.mul(1.15), ripple.mul(0.35))
+          : mix(deepWater, midWater, ripple.mul(0.35).add(0.2));
+        return mix(
+          baseTint,
+          skyReflect,
+          tslClamp(fresnel.mul(useMetaballVertexColors ? 0.56 : 0.88), 0.0, 0.92),
+        ).add(sunGlintCol.mul(sunGlint));
       })();
+      if (useMetaballVertexColors) {
+        wMat.emissiveNode = Fn(() => {
+          const vc = vertexColor().rgb;
+          const magmaMask = smoothstep(0.42, 0.82, vc.r).mul(float(1.0).sub(smoothstep(0.38, 0.72, vc.b)));
+          return vc.mul(magmaMask.mul(1.25));
+        })();
+      }
       wMat.normalNode = buildWaterWaveNormalNode({
         simTimeNode: this.simTimeNode,
         windSpeedNode: this.windSpeedNode,
@@ -2255,7 +2376,7 @@ export class PlanetarySandboxEngine {
           float(1.0).sub(tslClamp(dot(normalWorld.normalize(), viewDir), 0.0, 1.0)),
           float(2.4),
         );
-        const baseAlpha = mix(float(0.68), float(0.96), fres);
+        const baseAlpha = mix(float(useMetaballVertexColors ? 0.82 : 0.68), float(0.96), fres);
         if (!isHydrostaticOcean) {
           return baseAlpha;
         }
@@ -2277,8 +2398,9 @@ export class PlanetarySandboxEngine {
       return wMat;
     };
 
-    this.waterMaterial = buildCalmReflectiveWaterMat(false);
-    this.oceanMaterial = buildCalmReflectiveWaterMat(true);
+    this.waterMaterial = buildCalmReflectiveWaterMat(false, false);
+    this.waterMetaballMaterial = buildCalmReflectiveWaterMat(false, true);
+    this.oceanMaterial = buildCalmReflectiveWaterMat(true, false);
   }
 
   private setupChunkBoundsOverlay(): void {
@@ -3746,6 +3868,7 @@ export class PlanetarySandboxEngine {
     const posMoveTol = Math.max(this.planet.nativeVoxelSize * 0.5, camDistToFocus * 0.008);
     const focusMoveTol = Math.max(this.planet.nativeVoxelSize * 0.5, camDistToFocus * 0.01);
     const angDotTol = this.lastStreamPendingTotal === 0 ? 0.992 : 0.9985;
+    const smoothAlgo = resolveSmoothMeshAlgorithm(this.config.smoothMeshAlgorithm);
     const canIdleSkip =
       !this.highResStreamDirty &&
       this.lastStreamPendingTotal === 0 &&
@@ -3753,6 +3876,7 @@ export class PlanetarySandboxEngine {
       this.lastStreamLodMode === activeLodMode &&
       this.lastStreamLod0Dist === this.config.lod0Dist &&
       this.lastStreamRenderMode === this.config.terrainRenderMode &&
+      this.lastStreamSmoothAlgo === smoothAlgo &&
       this.lastStreamVoxelRevision === this.planet.voxelRevision &&
       this.lastStreamOverrideActive === Boolean(explicitOverride) &&
       this.lastStreamFocusCheck.distanceTo(this.lastHighResFocus) <= focusMoveTol &&
@@ -3780,6 +3904,9 @@ export class PlanetarySandboxEngine {
         lod0Dist: this.config.lod0Dist,
         timeBudgetMs,
         distantHorizon: true,
+        smoothMeshAlgorithm: smoothAlgo,
+        isoLevel: clampIsoSurfaceLevel(this.config.isoSurfaceLevel),
+        relaxation: clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation),
       },
     );
 
@@ -3796,6 +3923,7 @@ export class PlanetarySandboxEngine {
     this.lastStreamLodMode = activeLodMode;
     this.lastStreamLod0Dist = this.config.lod0Dist;
     this.lastStreamRenderMode = this.config.terrainRenderMode;
+    this.lastStreamSmoothAlgo = smoothAlgo;
     this.lastStreamVoxelRevision = this.planet.voxelRevision;
     this.lastStreamOverrideActive = Boolean(explicitOverride);
 
@@ -3869,13 +3997,13 @@ export class PlanetarySandboxEngine {
       }
     }
 
-    const gpuInstancingOn = this.isGpuVoxelInstancingActive();
-    const showMacro = !gpuInstancingOn && !batch.hideMacro;
+    const gpuVoxelMeshOn = this.isAnyGpuVoxelMeshActive();
+    const showMacro = !gpuVoxelMeshOn && !batch.hideMacro;
     for (const m of this.chunkMeshes) {
       if (m) m.visible = showMacro;
     }
     if (this.highResGroup) {
-      this.highResGroup.visible = !gpuInstancingOn && this.hasWorld;
+      this.highResGroup.visible = !gpuVoxelMeshOn && this.hasWorld;
     }
 
     let verts = 0;
@@ -3884,7 +4012,7 @@ export class PlanetarySandboxEngine {
     let svoC1 = 0;
     let svoC2 = 0;
     for (const [key, mesh] of this.highResMeshes.entries()) {
-      const vis = !gpuInstancingOn && batch.desiredKeys.has(key);
+      const vis = !gpuVoxelMeshOn && batch.desiredKeys.has(key);
       mesh.visible = vis;
       if (vis) {
         verts += mesh.geometry.getAttribute('position').count;
@@ -3909,31 +4037,29 @@ export class PlanetarySandboxEngine {
 
   private setPlanetRigVisible(visible: boolean): void {
     const gpuInstancingOn = visible && this.isGpuVoxelInstancingActive();
-    const gpuFluidOn = visible && this.isGpuMultiphaseFluidActive();
+    const gpuDdaOn = visible && this.isGpuVoxelDdaActive();
+    const gpuVoxelMeshOn = gpuInstancingOn || gpuDdaOn;
     if (this.gpuVoxelPipeline) {
       this.gpuVoxelPipeline.instancedMesh.visible = gpuInstancingOn;
-    }
-    if (this.gpuMultiphaseFluid) {
-      this.gpuMultiphaseFluid.particleMesh.visible = gpuFluidOn;
+      this.gpuVoxelPipeline.ddaMesh.visible = gpuDdaOn;
     }
     if (this.atmoMesh) this.atmoMesh.visible = visible;
     if (this.atmoInnerMesh) this.atmoInnerMesh.visible = visible;
     if (this.cloudShellMesh) this.cloudShellMesh.visible = visible;
     if (this.cloudPuffsMesh) this.cloudPuffsMesh.visible = visible;
-    if (this.waterMesh) this.waterMesh.visible = visible && !gpuFluidOn;
     if (this.oceanSeaMesh) {
       // Dynamic fluid simulation (GPU multiphase solver / CPU SPH waterMesh) owns all planetary liquid water
       this.oceanSeaMesh.visible = false;
     }
-    if (this.splashMesh) this.splashMesh.visible = visible && !gpuFluidOn;
-    if (this.highResGroup) this.highResGroup.visible = visible && !gpuInstancingOn;
+    this.syncFluidVisualsForCurrentMode(visible, false);
+    if (this.highResGroup) this.highResGroup.visible = visible && !gpuVoxelMeshOn;
     if (this.surveyOverlayGroup) this.surveyOverlayGroup.visible = visible;
     if (this.coordGridGroup) this.coordGridGroup.visible = visible && this.config.showCoordGrid;
     if (this.playerGroup) {
       this.playerGroup.visible = visible && this.phase !== 'title';
     }
     if (visible) {
-      const showMacro = !gpuInstancingOn && (!this.planet.isHighResStreaming || !this.lastHighResHideMacro);
+      const showMacro = !gpuVoxelMeshOn && (!this.planet.isHighResStreaming || !this.lastHighResHideMacro);
       for (const m of this.chunkMeshes) {
         if (m) m.visible = showMacro;
       }
@@ -4020,10 +4146,15 @@ export class PlanetarySandboxEngine {
       this.planet.dirtyChunks[ci] = 0;
       this.chunkLod[ci] = lod;
 
+      const smoothAlgo = resolveSmoothMeshAlgorithm(this.config.smoothMeshAlgorithm);
+      const smoothOpts = {
+        isoLevel: clampIsoSurfaceLevel(this.config.isoSurfaceLevel),
+        relaxation: clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation),
+      };
       const data =
         this.config.terrainRenderMode === 'blocky'
           ? this.planet.extractBlockyChunkMesh(cx, cy, cz, lod)
-          : this.planet.extractChunkMesh(cx, cy, cz, lod);
+          : this.planet.extractChunkMesh(cx, cy, cz, lod, smoothAlgo, smoothOpts);
       const existing = this.chunkMeshes[ci];
 
       if (data.vertexCount === 0) {
@@ -4042,7 +4173,7 @@ export class PlanetarySandboxEngine {
         geo.computeBoundingSphere();
 
         const showMacro =
-          !this.isGpuVoxelInstancingActive() &&
+          !this.isAnyGpuVoxelMeshActive() &&
           (!this.planet.isHighResStreaming || !this.lastHighResHideMacro);
         if (existing) {
           existing.geometry.dispose();
@@ -4101,7 +4232,8 @@ export class PlanetarySandboxEngine {
     this.waterMesh.frustumCulled = false;
     this.scene.add(this.waterMesh);
 
-    const dropGeo = new THREE.IcosahedronGeometry(0.17, 1);
+    this.splashSphereGeo = new THREE.SphereGeometry(0.17, 10, 8);
+    this.splashPolyGeo = new THREE.IcosahedronGeometry(0.17, 0);
     const dropMat = new THREE.MeshPhysicalNodeMaterial();
     dropMat.color = new THREE.Color(0xffffff);
     dropMat.roughnessNode = float(0.18);
@@ -4117,7 +4249,7 @@ export class PlanetarySandboxEngine {
     this.scene.add(this.oceanSeaMesh);
     this.syncOceanSeaMeshScale();
 
-    this.splashMesh = new THREE.InstancedMesh(dropGeo, dropMat, MAX_FLUID_PARTICLES);
+    this.splashMesh = new THREE.InstancedMesh(this.splashSphereGeo, dropMat, MAX_FLUID_PARTICLES);
     this.splashMesh.setColorAt(0, new THREE.Color(0x7dd3fc));
     this.splashMesh.frustumCulled = false;
     this.splashMesh.count = 0;
@@ -4132,37 +4264,225 @@ export class PlanetarySandboxEngine {
     this.oceanSeaMesh.visible = false;
   }
 
+  private applyWaterMeshData(wData: ReturnType<FluidSim['extractWaterSurface']>): void {
+    if (!this.waterMesh) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(wData.positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(wData.normals, 3));
+    if (wData.colors && wData.vertexCount > 0) {
+      geo.setAttribute('color', new THREE.BufferAttribute(wData.colors, 3));
+      if (this.waterMesh.material !== this.waterMetaballMaterial) {
+        this.waterMesh.material = this.waterMetaballMaterial;
+      }
+    } else if (this.waterMesh.material !== this.waterMaterial) {
+      this.waterMesh.material = this.waterMaterial;
+    }
+    if (wData.vertexCount > 0) {
+      geo.computeBoundingSphere();
+    }
+    this.waterMesh.geometry.dispose();
+    this.waterMesh.geometry = geo;
+  }
+
+  private syncFluidVisualsForCurrentMode(visible = this.hasWorld, forceSurfaceRebuild = false): void {
+    const style = resolveFluidRenderStyle(this.config.fluidRenderStyle);
+    const smoothScale = clampFluidSmoothScale(this.config.fluidSmoothScale);
+    const smoothAlgo = resolveSmoothMeshAlgorithm(this.config.smoothMeshAlgorithm);
+    const snRelax = clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation);
+    const ssfrBlurRadius = clampSsfrBlurRadius(this.config.ssfrBlurRadius);
+    const metaballIso = clampMetaballIsoLevel(this.config.metaballIsoLevel);
+    const isoLevel = style === 'metaball' ? metaballIso : clampIsoSurfaceLevel(this.config.isoSurfaceLevel);
+    const blocky = this.config.terrainRenderMode === 'blocky';
+
+    if (this.splashMesh) {
+      const targetSplashGeo = style === 'polyhedra' ? this.splashPolyGeo : this.splashSphereGeo;
+      if (targetSplashGeo && this.splashMesh.geometry !== targetSplashGeo) {
+        this.splashMesh.geometry = targetSplashGeo;
+      }
+    }
+
+    if (this.gpuMultiphaseFluid) {
+      this.gpuMultiphaseFluid.setFluidRenderStyle(style, smoothScale, ssfrBlurRadius);
+    }
+
+    const gpuFluidOn = this.isGpuMultiphaseFluidActive() && Boolean(this.gpuMultiphaseFluid);
+    if (gpuFluidOn && this.gpuMultiphaseFluid) {
+      if (this.splashMesh) {
+        this.splashMesh.count = 0;
+        this.splashMesh.visible = false;
+      }
+      if (style === 'spheres' || style === 'polyhedra') {
+        this.gpuMultiphaseFluid.setSsfrPipelineActive(false);
+        this.gpuMultiphaseFluid.setSurfaceMeshActive(false);
+        this.gpuMultiphaseFluid.ssfrProxyMesh.visible = false;
+        this.gpuMultiphaseFluid.particleMesh.visible = visible;
+        if (this.waterMesh) this.waterMesh.visible = false;
+        this.waterMeshDirty = false;
+      } else if (style === 'ssfr') {
+        this.gpuMultiphaseFluid.setSsfrPipelineActive(true);
+        this.gpuMultiphaseFluid.setSurfaceMeshActive(false);
+        this.gpuMultiphaseFluid.ssfrProxyMesh.visible = visible;
+        this.gpuMultiphaseFluid.particleMesh.visible = visible;
+        if (this.waterMesh) this.waterMesh.visible = false;
+        this.waterMeshDirty = false;
+      } else {
+        this.gpuMultiphaseFluid.setSsfrPipelineActive(false);
+        this.gpuMultiphaseFluid.ssfrProxyMesh.visible = false;
+        this.gpuMultiphaseFluid.particleMesh.visible = visible;
+        if (this.renderer && visible && !this.lastSeaHidden) {
+          this.gpuMultiphaseFluid.scheduleSurfaceReadback(this.renderer);
+        }
+        const snap = this.gpuMultiphaseFluid.getCachedSurfaceSnapshot();
+        const styleKey = `${style}|${smoothAlgo}|${smoothScale.toFixed(2)}|${snRelax.toFixed(2)}|${isoLevel.toFixed(3)}|${blocky ? 1 : 0}`;
+        if (
+          forceSurfaceRebuild ||
+          this.waterMeshDirty ||
+          this.lastGpuWaterVersion !== snap.version ||
+          this.lastWaterStyleKey !== styleKey
+        ) {
+          const wData =
+            snap.activeCount > 0 && !this.lastSeaHidden
+              ? this.fluid.extractLiquidSurfaceFromParticles(
+                  this.planet,
+                  {
+                    activeCount: snap.activeCount,
+                    posPhase: snap.posPhase,
+                    velTemp: snap.velTemp,
+                  },
+                  blocky,
+                  {
+                    mode: style,
+                    smoothAlgo,
+                    smoothScale,
+                    relaxation: snRelax,
+                    isoLevel,
+                  },
+                )
+              : {
+                  positions: new Float32Array(0),
+                  normals: new Float32Array(0),
+                  vertexCount: 0,
+                };
+          this.applyWaterMeshData(wData);
+          this.lastGpuWaterVersion = snap.version;
+          this.lastWaterStyleKey = styleKey;
+          this.waterMeshDirty = false;
+        }
+        const hasSurfVerts =
+          (this.waterMesh?.geometry.getAttribute('position')?.count ?? 0) > 0;
+        this.gpuMultiphaseFluid.setSurfaceMeshActive(hasSurfVerts);
+        if (this.waterMesh) {
+          this.waterMesh.visible = visible && hasSurfVerts;
+        }
+      }
+      this.syncOceanSeaMeshScale();
+      return;
+    }
+
+    if (this.gpuMultiphaseFluid) {
+      this.gpuMultiphaseFluid.particleMesh.visible = false;
+      this.gpuMultiphaseFluid.ssfrProxyMesh.visible = false;
+      this.gpuMultiphaseFluid.setSsfrPipelineActive(false);
+      this.gpuMultiphaseFluid.setSurfaceMeshActive(false);
+    }
+
+    const particleOnlyCpu = style === 'spheres' || style === 'polyhedra';
+    if (this.waterMesh) {
+      this.waterMesh.visible = visible && !particleOnlyCpu;
+    }
+    if (this.splashMesh) {
+      this.splashMesh.visible = visible;
+    }
+    this.syncOceanSeaMeshScale();
+  }
+
   private rebuildWaterMesh(): void {
+    const style = resolveFluidRenderStyle(this.config.fluidRenderStyle);
+    const smoothScale = clampFluidSmoothScale(this.config.fluidSmoothScale);
+    const smoothAlgo = resolveSmoothMeshAlgorithm(this.config.smoothMeshAlgorithm);
     if (this.isGpuMultiphaseFluidActive()) {
+      this.syncFluidVisualsForCurrentMode(this.hasWorld, true);
+      return;
+    }
+    if (style === 'spheres' || style === 'polyhedra') {
       this.waterMesh.visible = false;
       this.syncOceanSeaMeshScale();
       this.waterMeshDirty = false;
       return;
     }
-    this.waterMesh.visible = true;
+    this.waterMesh.visible = this.hasWorld;
     const blocky = this.config.terrainRenderMode === 'blocky';
-    const wData = this.fluid.extractWaterSurface(this.planet, blocky);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(wData.positions, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(wData.normals, 3));
-    geo.computeBoundingSphere();
-    this.waterMesh.geometry.dispose();
-    this.waterMesh.geometry = geo;
+    const cpuMode: FluidRenderStyle = style === 'ssfr' ? 'hybrid_surface' : style;
+    const cpuScale = style === 'ssfr' ? clampFluidSmoothScale(smoothScale * 1.18) : smoothScale;
+    const snRelax = clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation);
+    const isoLevel =
+      style === 'metaball'
+        ? clampMetaballIsoLevel(this.config.metaballIsoLevel)
+        : clampIsoSurfaceLevel(this.config.isoSurfaceLevel);
+    const wData = this.fluid.extractWaterSurface(this.planet, blocky, {
+      mode: cpuMode,
+      smoothAlgo,
+      smoothScale: cpuScale,
+      relaxation: snRelax,
+      isoLevel,
+    });
+    this.applyWaterMeshData(wData);
     this.syncOceanSeaMeshScale();
     this.waterMeshDirty = false;
   }
 
   private updateSplashInstances(): void {
+    const style = resolveFluidRenderStyle(this.config.fluidRenderStyle);
+    const smoothScale = clampFluidSmoothScale(this.config.fluidSmoothScale);
+    if (this.splashMesh) {
+      const targetSplashGeo = style === 'polyhedra' ? this.splashPolyGeo : this.splashSphereGeo;
+      if (targetSplashGeo && this.splashMesh.geometry !== targetSplashGeo) {
+        this.splashMesh.geometry = targetSplashGeo;
+      }
+    }
     if (this.isGpuMultiphaseFluidActive()) {
       this.splashMesh.count = 0;
       this.splashMesh.visible = false;
       return;
     }
-    this.splashMesh.visible = true;
-    const count = Math.min(this.fluid.splashCount, MAX_FLUID_PARTICLES);
-    this.splashMesh.count = count;
+    this.splashMesh.visible = this.hasWorld;
     const scale = this.getPlanetScale();
     const invSqrtScale = 1 / Math.sqrt(scale);
+
+    if (style === 'spheres' || style === 'polyhedra') {
+      const count = Math.min(this.fluid.activeCount, MAX_FLUID_PARTICLES);
+      this.splashMesh.count = count;
+      const smoothSize = 0.88 + ((smoothScale - 0.5) / 1.5) * 0.42;
+      for (let i = 0; i < count; i++) {
+        this._v1.set(this.fluid.px[i], this.fluid.py[i], this.fluid.pz[i]);
+        const ph = (this.fluid.phase[i] ?? FluidPhase.Water) as FluidPhase;
+        const phaseBoost =
+          ph === FluidPhase.Magma ? 1.32 : ph === FluidPhase.Steam ? 1.48 : 1.18;
+        const sc = 1.05 * scale * phaseBoost * smoothSize;
+        this._s1.set(sc, sc, sc);
+        this._q1.identity();
+        this._m4.compose(this._v1, this._q1, this._s1);
+        this.splashMesh.setMatrixAt(i, this._m4);
+        if (ph === FluidPhase.Magma) {
+          const [mr, mg, mb] = evaluateBlackbodyMagmaRgb(this.fluid.temperatureK[i] ?? 1380);
+          this._splashColor.setRGB(mr, mg, mb);
+        } else if (ph === FluidPhase.Steam) {
+          this._splashColor.setRGB(0.85, 0.91, 0.98);
+        } else {
+          this._splashColor.setRGB(0.14, 0.65, 0.96);
+        }
+        this.splashMesh.setColorAt(i, this._splashColor);
+      }
+      this.splashMesh.instanceMatrix.needsUpdate = true;
+      if (this.splashMesh.instanceColor) {
+        this.splashMesh.instanceColor.needsUpdate = true;
+      }
+      return;
+    }
+
+    const count = Math.min(this.fluid.splashCount, MAX_FLUID_PARTICLES);
+    this.splashMesh.count = count;
+    const dropletScale = 0.85 + ((smoothScale - 0.5) / 1.5) * 0.35;
     for (let i = 0; i < count; i++) {
       const i3 = i * 3;
       this._v1.set(
@@ -4170,14 +4490,15 @@ export class PlanetarySandboxEngine {
         this.fluid.splashPositions[i3 + 1],
         this.fluid.splashPositions[i3 + 2],
       );
-      const spd = Math.hypot(
-        this.fluid.splashVelocities[i3],
-        this.fluid.splashVelocities[i3 + 1],
-        this.fluid.splashVelocities[i3 + 2],
-      ) * invSqrtScale;
+      const spd =
+        Math.hypot(
+          this.fluid.splashVelocities[i3],
+          this.fluid.splashVelocities[i3 + 1],
+          this.fluid.splashVelocities[i3 + 2],
+        ) * invSqrtScale;
       const ph = this.fluid.splashPhases[i] ?? 0;
       const phaseBoost = ph === FluidPhase.Magma ? 1.45 : ph === FluidPhase.Steam ? 1.85 : 1.0;
-      const sc = clamp(0.65 + spd * 0.14, 0.65, 1.35) * scale * phaseBoost;
+      const sc = clamp(0.65 + spd * 0.14, 0.65, 1.35) * scale * phaseBoost * dropletScale;
       this._s1.set(sc, sc, sc);
       this._q1.identity();
       this._m4.compose(this._v1, this._q1, this._s1);
@@ -5839,10 +6160,15 @@ export class PlanetarySandboxEngine {
       this.planet.dirtyChunks[ci] = 0;
       this.chunkLod[ci] = lod;
 
+      const smoothAlgo = resolveSmoothMeshAlgorithm(this.config.smoothMeshAlgorithm);
+      const smoothOpts = {
+        isoLevel: clampIsoSurfaceLevel(this.config.isoSurfaceLevel),
+        relaxation: clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation),
+      };
       const data =
         this.config.terrainRenderMode === 'blocky'
           ? this.planet.extractBlockyChunkMesh(cx, cy, cz, lod)
-          : this.planet.extractChunkMesh(cx, cy, cz, lod);
+          : this.planet.extractChunkMesh(cx, cy, cz, lod, smoothAlgo, smoothOpts);
 
       if (data.vertexCount > 0) {
         const geo = new THREE.BufferGeometry();
@@ -5857,7 +6183,7 @@ export class PlanetarySandboxEngine {
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         mesh.visible =
-          !this.isGpuVoxelInstancingActive() &&
+          !this.isAnyGpuVoxelMeshActive() &&
           (!this.planet.isHighResStreaming || !this.lastHighResHideMacro);
         this.scene.add(mesh);
         this.chunkMeshes[ci] = mesh;
@@ -6704,6 +7030,19 @@ export class PlanetarySandboxEngine {
     const prevChunkBounds = this.config.showChunkBounds;
     const prevLodMode = this.config.lodMode;
     const prevRenderMode = this.config.terrainRenderMode;
+    const prevSmoothAlgo = resolveSmoothMeshAlgorithm(this.config.smoothMeshAlgorithm);
+    const prevBlockyAlgo = resolveBlockyRenderAlgorithm(this.config.blockyRenderAlgorithm);
+    const prevFluidStyle = resolveFluidRenderStyle(this.config.fluidRenderStyle);
+    const prevFluidSmoothScale = clampFluidSmoothScale(this.config.fluidSmoothScale);
+    const prevResScale = clampRenderResolutionScale(this.config.renderResolutionScale);
+    const prevAdaptiveRes = this.config.adaptiveResolutionEnabled ?? true;
+    const prevDdaMaxSteps = clampDdaMaxSteps(this.config.ddaMaxSteps);
+    const prevDdaThreshold = clampDdaDensityThreshold(this.config.ddaDensityThreshold);
+    const prevVoxelEdgeWidth = clampVoxelEdgeWidth(this.config.voxelEdgeWidth);
+    const prevSnRelax = clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation);
+    const prevIsoLevel = clampIsoSurfaceLevel(this.config.isoSurfaceLevel);
+    const prevSsfrBlur = clampSsfrBlurRadius(this.config.ssfrBlurRadius);
+    const prevMetaballIso = clampMetaballIsoLevel(this.config.metaballIsoLevel);
     const prevCoordSystem = this.config.coordSystem;
     const prevShowCoordGrid = this.config.showCoordGrid;
     const prevEnuOrigin = this.config.enuOrigin;
@@ -6719,6 +7058,7 @@ export class PlanetarySandboxEngine {
 
     const prevOrbitUnlocked = Boolean(this.config.orbitCameraUnlocked);
     const prevSmartCam = Boolean(this.config.smartCameraEnabled);
+    const prevGyroStyle = resolveGyroscopeStyle(this.config.gyroscopeStyle);
     const prevSimPaused = Boolean(this.config.simPaused);
     const prevPauseLivePreview = Boolean(this.config.pauseModalLivePreview);
     const prevGpuFluidActive = this.isGpuMultiphaseFluidActive();
@@ -6731,6 +7071,45 @@ export class PlanetarySandboxEngine {
     this.config = {
       ...this.config,
       ...partial,
+      smoothMeshAlgorithm: resolveSmoothMeshAlgorithm(
+        partial.smoothMeshAlgorithm ?? this.config.smoothMeshAlgorithm,
+      ),
+      blockyRenderAlgorithm: resolveBlockyRenderAlgorithm(
+        partial.blockyRenderAlgorithm ?? this.config.blockyRenderAlgorithm,
+      ),
+      fluidRenderStyle: resolveFluidRenderStyle(
+        partial.fluidRenderStyle ?? this.config.fluidRenderStyle,
+      ),
+      fluidSmoothScale: clampFluidSmoothScale(
+        partial.fluidSmoothScale ?? this.config.fluidSmoothScale,
+      ),
+      renderResolutionScale: clampRenderResolutionScale(
+        partial.renderResolutionScale ?? this.config.renderResolutionScale,
+      ),
+      adaptiveResolutionEnabled:
+        partial.adaptiveResolutionEnabled ?? this.config.adaptiveResolutionEnabled ?? true,
+      ddaMaxSteps: clampDdaMaxSteps(partial.ddaMaxSteps ?? this.config.ddaMaxSteps),
+      ddaDensityThreshold: clampDdaDensityThreshold(
+        partial.ddaDensityThreshold ?? this.config.ddaDensityThreshold,
+      ),
+      voxelEdgeWidth: clampVoxelEdgeWidth(
+        partial.voxelEdgeWidth ?? this.config.voxelEdgeWidth,
+      ),
+      surfaceNetsRelaxation: clampSurfaceNetsRelaxation(
+        partial.surfaceNetsRelaxation ?? this.config.surfaceNetsRelaxation,
+      ),
+      isoSurfaceLevel: clampIsoSurfaceLevel(
+        partial.isoSurfaceLevel ?? this.config.isoSurfaceLevel,
+      ),
+      ssfrBlurRadius: clampSsfrBlurRadius(
+        partial.ssfrBlurRadius ?? this.config.ssfrBlurRadius,
+      ),
+      metaballIsoLevel: clampMetaballIsoLevel(
+        partial.metaballIsoLevel ?? this.config.metaballIsoLevel,
+      ),
+      gyroscopeStyle: resolveGyroscopeStyle(
+        partial.gyroscopeStyle ?? this.config.gyroscopeStyle,
+      ),
       simSubsystems: nextSubsystems,
       playerScale: nextPlayerScale,
       atmosphere: partial.atmosphere
@@ -6767,9 +7146,7 @@ export class PlanetarySandboxEngine {
           }
         }
         if (!this.gpuFluidFaulted && this.gpuMultiphaseFluid.gpuHealthy) {
-          this.waterMesh.visible = false;
-          this.splashMesh.visible = false;
-          this.splashMesh.count = 0;
+          this.syncFluidVisualsForCurrentMode(this.hasWorld, true);
         }
       } else {
         if (this.fluid.activeCount === 0 && !this.lastSeaHidden) {
@@ -6802,7 +7179,11 @@ export class PlanetarySandboxEngine {
           }
         });
       }
-    } else if (prevSmartCam !== Boolean(this.config.smartCameraEnabled) || simSubChanged) {
+    } else if (
+      prevSmartCam !== Boolean(this.config.smartCameraEnabled) ||
+      prevGyroStyle !== resolveGyroscopeStyle(this.config.gyroscopeStyle) ||
+      simSubChanged
+    ) {
       if (this.hasWorld && this.renderer) {
         queueMicrotask(() => {
           if (!this.isDisposed && this.hasWorld && this.renderer) {
@@ -6997,10 +7378,78 @@ export class PlanetarySandboxEngine {
     this.syncMetabolismReadOnlyVisuals(false);
     this.syncGpuVoxelMeshVisibility();
 
-    if (this.config.terrainRenderMode !== prevRenderMode && this.scene) {
+    const nextSmoothAlgo = resolveSmoothMeshAlgorithm(this.config.smoothMeshAlgorithm);
+    const nextBlockyAlgo = resolveBlockyRenderAlgorithm(this.config.blockyRenderAlgorithm);
+    const nextFluidStyle = resolveFluidRenderStyle(this.config.fluidRenderStyle);
+    const nextFluidSmoothScale = clampFluidSmoothScale(this.config.fluidSmoothScale);
+    const nextResScale = clampRenderResolutionScale(this.config.renderResolutionScale);
+    const nextAdaptiveRes = this.config.adaptiveResolutionEnabled ?? true;
+    const nextDdaMaxSteps = clampDdaMaxSteps(this.config.ddaMaxSteps);
+    const nextDdaThreshold = clampDdaDensityThreshold(this.config.ddaDensityThreshold);
+    const nextVoxelEdgeWidth = clampVoxelEdgeWidth(this.config.voxelEdgeWidth);
+    const nextSnRelax = clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation);
+    const nextIsoLevel = clampIsoSurfaceLevel(this.config.isoSurfaceLevel);
+    const nextSsfrBlur = clampSsfrBlurRadius(this.config.ssfrBlurRadius);
+    const nextMetaballIso = clampMetaballIsoLevel(this.config.metaballIsoLevel);
+
+    const resolutionChanged =
+      Math.abs(nextResScale - prevResScale) > 1e-8 || nextAdaptiveRes !== prevAdaptiveRes;
+    if (resolutionChanged && this.renderer) {
+      if (nextAdaptiveRes && !prevAdaptiveRes) {
+        this.adaptiveDprScale = 1.0;
+      }
+      this.applyEffectivePixelRatio(true);
+      if (!this.isOfflineRendering && !this.isGenerating) {
+        this.renderActiveScene();
+      }
+      if (this.hasWorld) {
+        queueMicrotask(() => {
+          if (!this.isDisposed && this.hasWorld && this.renderer) {
+            this.emitTelemetrySnapshot();
+          }
+        });
+      }
+    }
+
+    const gpuVoxelParamsChanged =
+      nextDdaMaxSteps !== prevDdaMaxSteps ||
+      Math.abs(nextDdaThreshold - prevDdaThreshold) > 1e-4 ||
+      Math.abs(nextVoxelEdgeWidth - prevVoxelEdgeWidth) > 1e-4;
+    if (gpuVoxelParamsChanged && this.gpuVoxelPipeline && this.renderer) {
+      this.syncGpuVoxelMeshVisibility();
+      if (!this.isOfflineRendering && !this.isGenerating) {
+        this.renderActiveScene();
+      }
+    }
+
+    const smoothParamsChanged =
+      Math.abs(nextSnRelax - prevSnRelax) > 1e-3 || Math.abs(nextIsoLevel - prevIsoLevel) > 1e-4;
+    if (smoothParamsChanged) {
+      this.planet.invalidateAllSparseChunks();
+    }
+
+    const renderModeChanged = this.config.terrainRenderMode !== prevRenderMode;
+    const smoothAlgoChanged = nextSmoothAlgo !== prevSmoothAlgo;
+    const blockyAlgoChanged = nextBlockyAlgo !== prevBlockyAlgo;
+    const fluidStyleChanged =
+      nextFluidStyle !== prevFluidStyle ||
+      Math.abs(nextFluidSmoothScale - prevFluidSmoothScale) > 1e-3 ||
+      nextSsfrBlur !== prevSsfrBlur ||
+      Math.abs(nextMetaballIso - prevMetaballIso) > 1e-4 ||
+      smoothParamsChanged;
+
+    if (
+      this.scene &&
+      (renderModeChanged ||
+        (this.config.terrainRenderMode === 'smooth' && (smoothAlgoChanged || smoothParamsChanged)) ||
+        (this.config.terrainRenderMode === 'blocky' && blockyAlgoChanged && nextBlockyAlgo === 'triangles'))
+    ) {
       this.terrainMeshForceDirty = true;
+      this.highResStreamDirty = true;
       this.rebuildAllChunks();
+      this.waterMeshDirty = true;
       this.rebuildWaterMesh();
+      this.updateSplashInstances();
       this.syncGpuVoxelMeshVisibility();
     } else if (
       (this.config.lodMode !== prevLodMode ||
@@ -7016,6 +7465,15 @@ export class PlanetarySandboxEngine {
           if (!b || b.pendingTotal === 0) break;
         }
       }
+      this.syncGpuVoxelMeshVisibility();
+    }
+
+    if (this.scene && (fluidStyleChanged || (smoothAlgoChanged && !renderModeChanged))) {
+      this.waterMeshDirty = true;
+      this.rebuildWaterMesh();
+      this.updateSplashInstances();
+      this.syncFluidVisualsForCurrentMode(this.hasWorld, true);
+    } else if (blockyAlgoChanged && this.scene) {
       this.syncGpuVoxelMeshVisibility();
     }
 
@@ -7498,8 +7956,584 @@ export class PlanetarySandboxEngine {
     this.syncEnvironmentUniforms();
   }
 
+  public setMultiViewportPanes(
+    panes: ReadonlyArray<ViewportPaneConfig>,
+    activePaneId?: string,
+    onPaneAdjusted?: (
+      paneId: string,
+      patch: { yawOffsetDeg?: number; pitchOffsetDeg?: number; orthoZoom?: number },
+    ) => void,
+  ): void {
+    if (onPaneAdjusted !== undefined) {
+      this.onPaneAdjustedCb = onPaneAdjusted;
+    }
+    const prevById = new Map(this.multiViewportPanes.map((p) => [p.id, p]));
+    const nextPanes = panes.map((p) => {
+      const prev = prevById.get(p.id);
+      if (prev) {
+        // Explicit UI updates overwrite live pointer overrides
+        if (Math.abs((prev.orthoZoom ?? 1) - (p.orthoZoom ?? 1)) > 1e-4) {
+          this.multiViewportOrthoZoomOverrides.set(p.id, p.orthoZoom ?? 1);
+        }
+        if (
+          Math.abs((prev.yawOffsetDeg ?? 0) - (p.yawOffsetDeg ?? 0)) > 1e-4 ||
+          Math.abs((prev.pitchOffsetDeg ?? 0) - (p.pitchOffsetDeg ?? 0)) > 1e-4
+        ) {
+          this.multiViewportAngleOverrides.set(p.id, {
+            yawDeg: clampPaneYawDeg(p.yawOffsetDeg),
+            pitchDeg: clampPanePitchDeg(p.pitchOffsetDeg),
+          });
+        }
+      } else {
+        this.multiViewportOrthoZoomOverrides.set(p.id, p.orthoZoom ?? 1);
+        this.multiViewportAngleOverrides.set(p.id, {
+          yawDeg: clampPaneYawDeg(p.yawOffsetDeg),
+          pitchDeg: clampPanePitchDeg(p.pitchOffsetDeg),
+        });
+      }
+      const zoomOv = this.multiViewportOrthoZoomOverrides.get(p.id) ?? p.orthoZoom ?? 1.0;
+      const angOv = this.multiViewportAngleOverrides.get(p.id);
+      return {
+        ...p,
+        orthoZoom: zoomOv,
+        yawOffsetDeg: angOv?.yawDeg ?? clampPaneYawDeg(p.yawOffsetDeg),
+        pitchOffsetDeg: angOv?.pitchDeg ?? clampPanePitchDeg(p.pitchOffsetDeg),
+      };
+    });
+    const validIds = new Set(nextPanes.map((p) => p.id));
+    for (const k of Array.from(this.multiViewportOrthoZoomOverrides.keys())) {
+      if (!validIds.has(k)) {
+        this.multiViewportOrthoZoomOverrides.delete(k);
+      }
+    }
+    for (const k of Array.from(this.multiViewportAngleOverrides.keys())) {
+      if (!validIds.has(k)) {
+        this.multiViewportAngleOverrides.delete(k);
+      }
+    }
+    const prevCount = this.multiViewportPanes.length;
+    this.multiViewportPanes = nextPanes;
+    if (activePaneId && validIds.has(activePaneId)) {
+      this.activeViewportPaneId = activePaneId;
+    } else if (nextPanes.length > 0 && !validIds.has(this.activeViewportPaneId)) {
+      this.activeViewportPaneId = nextPanes[0].id;
+    }
+    if (nextPanes.length <= 1) {
+      this.disposePaneRenderTargets();
+    }
+    if (this.renderer && (prevCount > 1 || nextPanes.length > 1)) {
+      this.applyEffectivePixelRatio(true);
+      if (!this.isOfflineRendering && !this.isGenerating) {
+        this.renderActiveScene();
+      }
+    }
+  }
+
+  public setActiveViewportPane(paneId: string): void {
+    this.activeViewportPaneId = paneId;
+  }
+
+  private disposePaneRenderTargets(): void {
+    for (const slot of this.paneRtPool) {
+      if (!slot) continue;
+      slot.rt.dispose();
+      slot.blitMat.dispose();
+    }
+    this.paneRtPool = [];
+  }
+
+  private ensurePaneRenderTargetSlot(
+    idx: number,
+    width: number,
+    height: number,
+    nearest: boolean,
+  ) {
+    if (!this.renderer) return null;
+    const existing = this.paneRtPool[idx];
+    const filter = nearest ? THREE.NearestFilter : THREE.LinearFilter;
+    if (
+      existing &&
+      existing.w === width &&
+      existing.h === height &&
+      existing.nearest === nearest
+    ) {
+      return existing;
+    }
+    if (existing) {
+      existing.rt.dispose();
+      existing.blitMat.dispose();
+    }
+    const rt = new THREE.RenderTarget(width, height, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      colorSpace: THREE.NoColorSpace,
+      depthBuffer: true,
+      stencilBuffer: false,
+      generateMipmaps: false,
+      minFilter: filter,
+      magFilter: filter,
+      samples: 0,
+    });
+    const texNode = tslTexture(rt.texture);
+    const blitMat = new THREE.MeshBasicNodeMaterial();
+    blitMat.name = `PaneResBlit_${idx}`;
+    blitMat.toneMapped = true;
+    blitMat.depthTest = false;
+    blitMat.depthWrite = false;
+    blitMat.blending = THREE.NoBlending;
+    blitMat.colorNode = texNode.sample(uv());
+    const quad = new THREE.QuadMesh(blitMat);
+    const entry = { rt, texNode, blitMat, quad, w: width, h: height, nearest };
+    this.paneRtPool[idx] = entry;
+    return entry;
+  }
+
+  private getEffectiveMultiPaneCanvasScale(): number {
+    let effScale = clampRenderResolutionScale(this.config.renderResolutionScale);
+    if (this.multiViewportPanes.length > 1) {
+      for (const p of this.multiViewportPanes) {
+        if (typeof p.resolutionScale === 'number' && Number.isFinite(p.resolutionScale)) {
+          effScale = Math.max(effScale, clampRenderResolutionScale(p.resolutionScale));
+        }
+      }
+    }
+    return effScale;
+  }
+
+  private getPaneLookTarget(out: THREE.Vector3): THREE.Vector3 {
+    if (this.config.cameraMode === 'detail') {
+      return out.copy(this.detailTarget);
+    }
+    if (this.config.cameraMode === 'perspective') {
+      return out.copy(this.perspTarget);
+    }
+    if (this.config.cameraMode === 'orbit') {
+      return out.set(0, 0, 0);
+    }
+    if (this.config.cameraMode === 'explorer' || this.config.cameraMode === 'firstPerson') {
+      return out.copy(this.playerPos);
+    }
+    return out.set(0, 0, 0);
+  }
+
+  private configureSubPaneCamera(
+    pane: ViewportPaneConfig,
+    aspect: number,
+  ): THREE.Camera {
+    const angOv = this.multiViewportAngleOverrides.get(pane.id);
+    const yawDeg = angOv?.yawDeg ?? pane.yawOffsetDeg ?? 0;
+    const pitchDeg = angOv?.pitchDeg ?? pane.pitchOffsetDeg ?? 0;
+    const zoom = Math.max(
+      0.15,
+      Math.min(24, this.multiViewportOrthoZoomOverrides.get(pane.id) ?? pane.orthoZoom ?? 1.0),
+    );
+    const hasCustomAngle = Math.abs(yawDeg) > 1e-4 || Math.abs(pitchDeg) > 1e-4;
+
+    if (
+      pane.viewPreset === 'active' &&
+      pane.projection === 'perspective' &&
+      !hasCustomAngle &&
+      Math.abs(zoom - 1.0) < 1e-4
+    ) {
+      this.camera.aspect = Math.max(0.05, aspect);
+      this.camera.updateProjectionMatrix();
+      return this.camera;
+    }
+
+    const scale = this.getPlanetScale();
+    const radius = Math.max(0.5, this.planet.baseRadius);
+    const target = this.getPaneLookTarget(this._v1);
+    const standOff = Math.max(radius * 2.5, this.perspDist || radius * 2.2);
+
+    const dir = this._v2;
+    const up = this._v3;
+    if (pane.viewPreset === 'active') {
+      this.camera.getWorldDirection(dir).negate();
+      up.copy(this.camera.up);
+      if (this.camera.position.distanceTo(target) > 1e-4) {
+        dir.copy(this.camera.position).sub(target).normalize();
+      }
+    } else if (pane.viewPreset === 'perspective') {
+      dir.copy(this.perspDir).normalize();
+      up.copy(this.perspUpVec).normalize();
+    } else if (pane.viewPreset === 'top') {
+      dir.set(0, 1, 0);
+      up.set(0, 0, -1);
+    } else if (pane.viewPreset === 'bottom') {
+      dir.set(0, -1, 0);
+      up.set(0, 0, 1);
+    } else if (pane.viewPreset === 'front') {
+      dir.set(0, 0, 1);
+      up.set(0, 1, 0);
+    } else if (pane.viewPreset === 'back') {
+      dir.set(0, 0, -1);
+      up.set(0, 1, 0);
+    } else if (pane.viewPreset === 'right') {
+      dir.set(1, 0, 0);
+      up.set(0, 1, 0);
+    } else if (pane.viewPreset === 'left') {
+      dir.set(-1, 0, 0);
+      up.set(0, 1, 0);
+    } else {
+      dir.set(1, 0.82, 1).normalize();
+      up.set(0, 1, 0);
+    }
+
+    if (hasCustomAngle) {
+      const rotated = computeSubPaneDirectionVectors(
+        [dir.x, dir.y, dir.z],
+        [up.x, up.y, up.z],
+        yawDeg,
+        pitchDeg,
+      );
+      dir.set(rotated.dir[0], rotated.dir[1], rotated.dir[2]);
+      up.set(rotated.up[0], rotated.up[1], rotated.up[2]);
+    }
+
+    if (pane.projection === 'orthographic') {
+      if (!this.paneOrthoCamera) {
+        this.paneOrthoCamera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.05, 500);
+      }
+      const halfH = Math.max(this.planet.nativeVoxelSize * 8, (radius * 1.48) / zoom);
+      const safeAspect = Math.max(0.05, aspect);
+      this.paneOrthoCamera.left = -halfH * safeAspect;
+      this.paneOrthoCamera.right = halfH * safeAspect;
+      this.paneOrthoCamera.top = halfH;
+      this.paneOrthoCamera.bottom = -halfH;
+      this.paneOrthoCamera.near = Math.max(0.005, 0.05 * scale);
+      this.paneOrthoCamera.far = Math.max(420, 420 * scale);
+      this.paneOrthoCamera.position.copy(target).addScaledVector(dir, standOff);
+      this.paneOrthoCamera.up.copy(up);
+      this.paneOrthoCamera.lookAt(target);
+      this.paneOrthoCamera.updateProjectionMatrix();
+      return this.paneOrthoCamera;
+    }
+
+    if (!this.panePerspCamera) {
+      this.panePerspCamera = new THREE.PerspectiveCamera(50, Math.max(0.05, aspect), 0.05, 500);
+    }
+    this.panePerspCamera.fov = clamp(this.config.perspectiveFov ?? 55, 18, 115);
+    this.panePerspCamera.aspect = Math.max(0.05, aspect);
+    this.panePerspCamera.near = Math.max(0.01, 0.1 * scale);
+    this.panePerspCamera.far = Math.max(360, 360 * scale);
+    this.panePerspCamera.position.copy(target).addScaledVector(dir, standOff / Math.sqrt(zoom));
+    this.panePerspCamera.up.copy(up);
+    this.panePerspCamera.lookAt(target);
+    this.panePerspCamera.updateProjectionMatrix();
+    return this.panePerspCamera;
+  }
+
+  private renderWithPaneVisualOverrides(
+    pane: ViewportPaneConfig,
+    drawFn: () => void,
+  ): void {
+    const hasModeOverride = pane.terrainMode && pane.terrainMode !== 'inherit';
+    const hasOverlayOverride = pane.overlayMode && pane.overlayMode !== 'inherit';
+    const hasFluidOverride = pane.fluidStyle && pane.fluidStyle !== 'inherit';
+    if (!hasModeOverride && !hasOverlayOverride && !hasFluidOverride) {
+      drawFn();
+      return;
+    }
+
+    const savedWire = this.terrainMaterial ? this.terrainMaterial.wireframe : false;
+    const savedWaterWire = this.waterMaterial ? this.waterMaterial.wireframe : false;
+    const savedMetaballWire = this.waterMetaballMaterial ? this.waterMetaballMaterial.wireframe : false;
+    const savedOverlayVal = Number(this.overlayModeNode.value);
+    const savedVoxelEdgesVal = Number(this.voxelEdgesNode.value);
+    const savedIsBlockyVal = Number(this.isBlockyNode.value);
+    const savedInstVis = this.gpuVoxelPipeline ? this.gpuVoxelPipeline.instancedMesh.visible : false;
+    const savedDdaVis = this.gpuVoxelPipeline ? this.gpuVoxelPipeline.ddaMesh.visible : false;
+    const savedHighResVis = this.highResGroup ? this.highResGroup.visible : true;
+    const savedChunkVis = this.chunkMeshes.map((m) => (m ? m.visible : false));
+
+    const savedGpuFluidParticleVis = this.gpuMultiphaseFluid
+      ? this.gpuMultiphaseFluid.particleMesh.visible
+      : false;
+    const savedGpuFluidSsfrVis = this.gpuMultiphaseFluid
+      ? this.gpuMultiphaseFluid.ssfrProxyMesh.visible
+      : false;
+    const savedGpuFluidStyle = this.gpuMultiphaseFluid
+      ? this.gpuMultiphaseFluid.getFluidRenderStyle()
+      : null;
+    const savedWaterVis = this.waterMesh ? this.waterMesh.visible : false;
+    const savedSplashVis = this.splashMesh ? this.splashMesh.visible : false;
+    const savedSplashGeo = this.splashMesh ? this.splashMesh.geometry : null;
+
+    const effOverlay = hasOverlayOverride ? pane.overlayMode as TerrainOverlayMode : this.config.terrainOverlay;
+
+    try {
+      if (hasOverlayOverride) {
+        this.overlayModeNode.value =
+          effOverlay === 'temperature'
+            ? 1.0
+            : effOverlay === 'density'
+              ? 2.0
+              : effOverlay === 'metabolism'
+                ? 3.0
+                : effOverlay === 'pressure'
+                  ? 4.0
+                  : 0.0;
+      }
+
+      if (hasModeOverride) {
+        const hwGpu = this.isHardwareWebGpu() && Boolean(this.gpuVoxelPipeline?.gpuHealthy);
+        if (pane.terrainMode === 'wireframe') {
+          if (this.terrainMaterial) this.terrainMaterial.wireframe = true;
+          if (this.waterMaterial) this.waterMaterial.wireframe = true;
+          if (this.waterMetaballMaterial) this.waterMetaballMaterial.wireframe = true;
+          if (this.gpuVoxelPipeline) {
+            this.gpuVoxelPipeline.instancedMesh.visible = false;
+            this.gpuVoxelPipeline.ddaMesh.visible = false;
+          }
+          if (this.hasWorld) {
+            const showMacro = !this.planet.isHighResStreaming || !this.lastHighResHideMacro;
+            for (const m of this.chunkMeshes) if (m) m.visible = showMacro;
+            if (this.highResGroup) this.highResGroup.visible = true;
+          }
+        } else if (pane.terrainMode === 'voxel_edges') {
+          if (this.terrainMaterial) this.terrainMaterial.wireframe = false;
+          this.voxelEdgesNode.value = 1.0;
+        } else if (pane.terrainMode === 'smooth') {
+          if (this.terrainMaterial) this.terrainMaterial.wireframe = false;
+          this.isBlockyNode.value = 0.0;
+          if (this.gpuVoxelPipeline) {
+            this.gpuVoxelPipeline.instancedMesh.visible = false;
+            this.gpuVoxelPipeline.ddaMesh.visible = false;
+          }
+          if (this.hasWorld) {
+            const showMacro = !this.planet.isHighResStreaming || !this.lastHighResHideMacro;
+            for (const m of this.chunkMeshes) if (m) m.visible = showMacro;
+            if (this.highResGroup) this.highResGroup.visible = true;
+          }
+        } else if (pane.terrainMode === 'blocky_dda' || pane.terrainMode === 'blocky_instanced') {
+          if (this.terrainMaterial) this.terrainMaterial.wireframe = false;
+          if (hwGpu && this.gpuVoxelPipeline) {
+            const useInst = pane.terrainMode === 'blocky_instanced';
+            if (useInst && this.hasWorld && this.gpuVoxelPipeline.liveVisibleInstances === 0) {
+              this.gpuVoxelPipeline.rebuildSurfaceCpu(this.planet.isInteriorCutawayEnabled());
+            }
+            this.gpuVoxelPipeline.instancedMesh.visible = useInst;
+            this.gpuVoxelPipeline.ddaMesh.visible = !useInst;
+            for (const m of this.chunkMeshes) if (m) m.visible = false;
+            if (this.highResGroup) this.highResGroup.visible = false;
+          } else {
+            this.isBlockyNode.value = 1.0;
+            this.voxelEdgesNode.value = 1.0;
+          }
+        }
+      }
+
+      if ((hasOverlayOverride || hasModeOverride) && this.gpuVoxelPipeline?.gpuHealthy) {
+        const wantEdges =
+          pane.terrainMode === 'voxel_edges'
+            ? true
+            : pane.terrainMode === 'smooth'
+              ? false
+              : this.config.voxelEdges;
+        this.gpuVoxelPipeline.syncUniforms({
+          planetRadius: this.planet.baseRadius,
+          surfaceAtm: this.config.atmosphere.surfacePressureAtm,
+          gravityScale: this.config.gravityScale,
+          coreTempC: this.config.thermal.coreTempC,
+          sunDir: [this.sunDirUniform.x, this.sunDirUniform.y, this.sunDirUniform.z],
+          cutawayActive: this.planet.isInteriorCutawayEnabled(),
+          overlayMode: effOverlay,
+          voxelEdges: wantEdges,
+          bloomEnabled: this.config.renderQuality.bloomEnabled,
+          ddaMaxSteps: clampDdaMaxSteps(this.config.ddaMaxSteps),
+          ddaDensityThreshold: clampDdaDensityThreshold(this.config.ddaDensityThreshold),
+          voxelEdgeWidth: clampVoxelEdgeWidth(this.config.voxelEdgeWidth),
+        });
+      }
+
+      if (hasFluidOverride && this.hasWorld) {
+        const fStyle = resolveFluidRenderStyle(pane.fluidStyle);
+        const gpuFluidOn = this.isGpuMultiphaseFluidActive() && Boolean(this.gpuMultiphaseFluid);
+        if (gpuFluidOn && this.gpuMultiphaseFluid) {
+          this.gpuMultiphaseFluid.setFluidRenderStyle(
+            fStyle,
+            clampFluidSmoothScale(this.config.fluidSmoothScale),
+            clampSsfrBlurRadius(this.config.ssfrBlurRadius),
+          );
+          if (fStyle === 'spheres' || fStyle === 'polyhedra') {
+            this.gpuMultiphaseFluid.setSsfrPipelineActive(false);
+            this.gpuMultiphaseFluid.ssfrProxyMesh.visible = false;
+            this.gpuMultiphaseFluid.particleMesh.visible = true;
+            if (this.waterMesh) this.waterMesh.visible = false;
+          } else if (fStyle === 'ssfr') {
+            this.gpuMultiphaseFluid.setSsfrPipelineActive(true);
+            this.gpuMultiphaseFluid.ssfrProxyMesh.visible = true;
+            this.gpuMultiphaseFluid.particleMesh.visible = true;
+            if (this.waterMesh) this.waterMesh.visible = false;
+          } else {
+            this.gpuMultiphaseFluid.setSsfrPipelineActive(false);
+            this.gpuMultiphaseFluid.ssfrProxyMesh.visible = false;
+            this.gpuMultiphaseFluid.particleMesh.visible = true;
+            const hasSurf = (this.waterMesh?.geometry.getAttribute('position')?.count ?? 0) > 0;
+            if (this.waterMesh) this.waterMesh.visible = hasSurf;
+          }
+        } else {
+          if (this.splashMesh) {
+            const targetGeo = fStyle === 'polyhedra' ? this.splashPolyGeo : this.splashSphereGeo;
+            if (targetGeo) this.splashMesh.geometry = targetGeo;
+            this.splashMesh.visible = true;
+          }
+          if (this.waterMesh) {
+            this.waterMesh.visible = fStyle !== 'spheres' && fStyle !== 'polyhedra';
+          }
+        }
+      }
+
+      drawFn();
+    } finally {
+      if (this.terrainMaterial) this.terrainMaterial.wireframe = savedWire;
+      if (this.waterMaterial) this.waterMaterial.wireframe = savedWaterWire;
+      if (this.waterMetaballMaterial) this.waterMetaballMaterial.wireframe = savedMetaballWire;
+      this.overlayModeNode.value = savedOverlayVal;
+      this.voxelEdgesNode.value = savedVoxelEdgesVal;
+      this.isBlockyNode.value = savedIsBlockyVal;
+      if (this.gpuVoxelPipeline) {
+        this.gpuVoxelPipeline.instancedMesh.visible = savedInstVis;
+        this.gpuVoxelPipeline.ddaMesh.visible = savedDdaVis;
+        if (hasOverlayOverride || hasModeOverride) {
+          this.gpuVoxelPipeline.syncUniforms({
+            planetRadius: this.planet.baseRadius,
+            surfaceAtm: this.config.atmosphere.surfacePressureAtm,
+            gravityScale: this.config.gravityScale,
+            coreTempC: this.config.thermal.coreTempC,
+            sunDir: [this.sunDirUniform.x, this.sunDirUniform.y, this.sunDirUniform.z],
+            cutawayActive: this.planet.isInteriorCutawayEnabled(),
+            overlayMode: this.config.terrainOverlay,
+            voxelEdges: this.config.voxelEdges,
+            bloomEnabled: this.config.renderQuality.bloomEnabled,
+            ddaMaxSteps: clampDdaMaxSteps(this.config.ddaMaxSteps),
+            ddaDensityThreshold: clampDdaDensityThreshold(this.config.ddaDensityThreshold),
+            voxelEdgeWidth: clampVoxelEdgeWidth(this.config.voxelEdgeWidth),
+          });
+        }
+      }
+      if (this.highResGroup) this.highResGroup.visible = savedHighResVis;
+      for (let ci = 0; ci < this.chunkMeshes.length; ci++) {
+        const m = this.chunkMeshes[ci];
+        if (m) m.visible = savedChunkVis[ci] ?? false;
+      }
+      if (hasFluidOverride) {
+        if (this.gpuMultiphaseFluid && savedGpuFluidStyle) {
+          this.gpuMultiphaseFluid.setFluidRenderStyle(
+            savedGpuFluidStyle,
+            clampFluidSmoothScale(this.config.fluidSmoothScale),
+            clampSsfrBlurRadius(this.config.ssfrBlurRadius),
+          );
+          this.gpuMultiphaseFluid.setSsfrPipelineActive(savedGpuFluidStyle === 'ssfr');
+          this.gpuMultiphaseFluid.particleMesh.visible = savedGpuFluidParticleVis;
+          this.gpuMultiphaseFluid.ssfrProxyMesh.visible = savedGpuFluidSsfrVis;
+        }
+        if (this.waterMesh) this.waterMesh.visible = savedWaterVis;
+        if (this.splashMesh) {
+          if (savedSplashGeo) this.splashMesh.geometry = savedSplashGeo;
+          this.splashMesh.visible = savedSplashVis;
+        }
+      }
+    }
+  }
+
   private renderActiveScene(): void {
-    if (this.renderPipeline && !this.pipelineFailed) {
+    const domW = this.renderer?.domElement?.width ?? 1;
+    const domH = this.renderer?.domElement?.height ?? 1;
+    const activePanes =
+      this.phase === 'playing' && !this.isOfflineRendering && this.multiViewportPanes.length > 1
+        ? this.multiViewportPanes
+        : null;
+
+    if (activePanes && this.container) {
+      const logicalW = Math.max(1, this.container.clientWidth);
+      const logicalH = Math.max(1, this.container.clientHeight);
+      const rects = computeMultiViewportPaneRects(activePanes, logicalW, logicalH);
+      const prevAspect = this.camera.aspect;
+      const prevAutoClear = this.renderer.autoClear;
+      const globalScale = clampRenderResolutionScale(this.config.renderResolutionScale);
+      const canvasScale = this.getEffectiveMultiPaneCanvasScale();
+      const baseDeviceDpr = computeEffectiveDprWithScale({
+        rawDevicePixelRatio:
+          typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1,
+        isMobile: this.isMobileViewport,
+        isSoftware: this.isSoftware || this.backendDiagnostic.isSoftwareRenderer,
+        adaptiveScale: this.adaptiveDprScale,
+        adaptiveEnabled: this.config.adaptiveResolutionEnabled ?? true,
+        resolutionScale: 1.0,
+      });
+
+      try {
+        this.renderer.autoClear = false;
+        this.renderer.setScissorTest(false);
+        this.renderer.setViewport(0, 0, logicalW, logicalH);
+        this.renderer.clear(true, true, true);
+        this.renderer.setScissorTest(true);
+
+        for (let i = 0; i < rects.length; i++) {
+          const rect = rects[i];
+          const pane = activePanes[i];
+          if (!pane || rect.width < 1 || rect.height < 1) continue;
+          const cam = this.configureSubPaneCamera(pane, rect.width / rect.height);
+          const paneTargetScale =
+            typeof pane.resolutionScale === 'number' && Number.isFinite(pane.resolutionScale)
+              ? clampRenderResolutionScale(pane.resolutionScale)
+              : globalScale;
+          const useCustomRt = Math.abs(paneTargetScale - canvasScale) > 1e-4;
+
+          this.renderWithPaneVisualOverrides(pane, () => {
+            if (useCustomRt) {
+              const rtW = Math.max(
+                1,
+                Math.min(4096, Math.round(rect.width * baseDeviceDpr * paneTargetScale)),
+              );
+              const rtH = Math.max(
+                1,
+                Math.min(4096, Math.round(rect.height * baseDeviceDpr * paneTargetScale)),
+              );
+              const slot = this.ensurePaneRenderTargetSlot(
+                i,
+                rtW,
+                rtH,
+                paneTargetScale < 0.65,
+              );
+              if (slot) {
+                this.renderer.setScissorTest(false);
+                this.renderer.setRenderTarget(slot.rt);
+                this.renderer.setViewport(0, 0, rtW, rtH);
+                this.renderer.clear(true, true, true);
+                this.renderer.render(this.scene, cam);
+                this.renderer.setRenderTarget(null);
+
+                this.renderer.setScissorTest(true);
+                this.renderer.setViewport(rect.x, rect.y, rect.width, rect.height);
+                this.renderer.setScissor(rect.x, rect.y, rect.width, rect.height);
+                this.renderer.clearDepth();
+                slot.quad.render(this.renderer);
+                return;
+              }
+            }
+
+            this.renderer.setScissorTest(true);
+            this.renderer.setViewport(rect.x, rect.y, rect.width, rect.height);
+            this.renderer.setScissor(rect.x, rect.y, rect.width, rect.height);
+            this.renderer.clearDepth();
+            this.renderer.render(this.scene, cam);
+          });
+        }
+      } finally {
+        this.renderer.setRenderTarget(null);
+        this.renderer.setScissorTest(false);
+        this.renderer.setViewport(0, 0, logicalW, logicalH);
+        this.renderer.autoClear = prevAutoClear;
+        this.camera.aspect = prevAspect;
+        this.camera.updateProjectionMatrix();
+      }
+      return;
+    }
+
+    const tinyBufferBypass = domW < 32 || domH < 32;
+    if (this.renderPipeline && !this.pipelineFailed && !tinyBufferBypass) {
       try {
         this.renderPipeline.render();
         return;
@@ -7629,17 +8663,39 @@ export class PlanetarySandboxEngine {
     e.preventDefault();
   };
 
-  private applyEffectivePixelRatio(): void {
+  private applyEffectivePixelRatio(forceResize = false): void {
     if (!this.renderer || this.isOfflineRendering) return;
-    const targetDpr = resolveAdaptiveDprCap(
-      typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1,
-      this.isMobileViewport,
-      this.isSoftware || this.backendDiagnostic.isSoftwareRenderer,
-      this.adaptiveDprScale,
-    );
-    if (Math.abs(targetDpr - this.appliedPixelRatio) > 0.02) {
+    const effScale = this.getEffectiveMultiPaneCanvasScale();
+    const rawTargetDpr = computeEffectiveDprWithScale({
+      rawDevicePixelRatio:
+        typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1,
+      isMobile: this.isMobileViewport,
+      isSoftware: this.isSoftware || this.backendDiagnostic.isSoftwareRenderer,
+      adaptiveScale: this.adaptiveDprScale,
+      adaptiveEnabled: this.config.adaptiveResolutionEnabled ?? true,
+      resolutionScale: effScale,
+    });
+    const w = this.container ? Math.max(1, this.container.clientWidth) : 1;
+    const h = this.container ? Math.max(1, this.container.clientHeight) : 1;
+    const paneCount = this.multiViewportPanes.length;
+    const minPxPerAxis = paneCount > 1 ? 3 : 1;
+    const safeBuf = computeSafeDrawingBufferDpr({
+      containerWidth: w,
+      containerHeight: h,
+      desiredDpr: rawTargetDpr,
+      minPixelsPerAxis: minPxPerAxis,
+    });
+    const targetDpr = safeBuf.dpr;
+    const dprChanged = Math.abs(targetDpr - this.appliedPixelRatio) > 1e-8;
+    if (dprChanged) {
       this.appliedPixelRatio = targetDpr;
       this.renderer.setPixelRatio(targetDpr);
+    }
+    if ((dprChanged || forceResize) && this.container) {
+      this.renderer.setSize(w, h);
+    }
+    if (this.renderer.domElement) {
+      this.renderer.domElement.style.imageRendering = effScale < 0.65 ? 'pixelated' : 'auto';
     }
   }
 
@@ -7648,12 +8704,14 @@ export class PlanetarySandboxEngine {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.isMobileViewport = detectMobileTouchViewport();
-    this.applyEffectivePixelRatio();
+    this.applyEffectivePixelRatio(true);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
     if (!this.isGenerating) {
       this.renderActiveScene();
+      if (this.hasWorld) {
+        this.emitTelemetrySnapshot();
+      }
     }
   };
 
@@ -8041,10 +9099,7 @@ export class PlanetarySandboxEngine {
     }
 
     if (this.isGpuMultiphaseFluidActive()) {
-      this.waterMesh.visible = false;
-      this.splashMesh.visible = false;
-      this.splashMesh.count = 0;
-      this.syncOceanSeaMeshScale();
+      this.syncFluidVisualsForCurrentMode(this.hasWorld, true);
     } else {
       this.updateSplashInstances();
       if (this.fluid.activeCount > 0 || this.waterMeshDirty) {
@@ -8066,7 +9121,7 @@ export class PlanetarySandboxEngine {
     },
     abortSignal?: AbortSignal,
   ): Promise<void> {
-    if (this.isGpuVoxelInstancingActive()) {
+    if (this.isAnyGpuVoxelMeshActive()) {
       this.scene.updateMatrixWorld();
       if (forceCompile) {
         await this.renderer.compileAsync(this.scene, this.camera);
@@ -9401,9 +10456,7 @@ export class PlanetarySandboxEngine {
     this.syncGpuPipelinesFullPlanet({ skipFluidReseed: true });
     if (useGpuFluid && this.gpuMultiphaseFluid?.gpuHealthy) {
       this.gpuMultiphaseFluid.importFromCpuSnapshot(snap.fluid);
-      this.waterMesh.visible = false;
-      this.splashMesh.visible = false;
-      this.splashMesh.count = 0;
+      this.syncFluidVisualsForCurrentMode(this.hasWorld, true);
       this.syncGpuVoxelMeshVisibility();
     } else {
       this.rebuildWaterMesh();
@@ -10906,8 +11959,29 @@ export class PlanetarySandboxEngine {
   private updatePointerNDC(clientX: number, clientY: number): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    this.pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    const lx = clientX - rect.left;
+    const ly = clientY - rect.top;
+    if (this.multiViewportPanes.length > 1) {
+      const paneRects = computeMultiViewportPaneRects(
+        this.multiViewportPanes,
+        rect.width,
+        rect.height,
+      );
+      const hitRect =
+        paneRects.find(
+          (r) => lx >= r.x && lx <= r.x + r.width && ly >= r.y && ly <= r.y + r.height,
+        ) ?? paneRects[0];
+      if (hitRect) {
+        this.pointerHoverPaneId = hitRect.id;
+        this.pointerNDC.x = ((lx - hitRect.x) / Math.max(1, hitRect.width)) * 2 - 1;
+        this.pointerNDC.y = -((ly - hitRect.y) / Math.max(1, hitRect.height)) * 2 + 1;
+        this.pointerActive = true;
+        return;
+      }
+    }
+    this.pointerHoverPaneId = null;
+    this.pointerNDC.x = (lx / rect.width) * 2 - 1;
+    this.pointerNDC.y = -(ly / rect.height) * 2 + 1;
     this.pointerActive = true;
   }
 
@@ -11238,6 +12312,38 @@ export class PlanetarySandboxEngine {
     }
   }
 
+  public snapCameraToAxis(axis: CardinalAxisId): void {
+    const view = getCardinalAxisViewBasis(axis);
+    this.lastManualLookMs = performance.now();
+    this.orbitYaw = view.yawRad;
+    this.orbitPitch = view.pitchRad;
+    this.orbitDir.set(view.radialDir[0], view.radialDir[1], view.radialDir[2]);
+    this.orbitUpVec.set(view.upVec[0], view.upVec[1], view.upVec[2]);
+    this.perspYaw = view.yawRad;
+    this.perspPitch = view.pitchRad;
+    this.perspDir.set(view.radialDir[0], view.radialDir[1], view.radialDir[2]);
+    this.perspUpVec.set(view.upVec[0], view.upVec[1], view.upVec[2]);
+    this.landingOrbitYaw = view.yawRad;
+    this.landingOrbitPitch = view.pitchRad;
+    this.landingOrbitDir.set(view.radialDir[0], view.radialDir[1], view.radialDir[2]);
+    this.landingOrbitUpVec.set(view.upVec[0], view.upVec[1], view.upVec[2]);
+
+    if (
+      this.config.cameraMode !== 'orbit' &&
+      this.config.cameraMode !== 'perspective'
+    ) {
+      this.updateConfig({ cameraMode: 'perspective' });
+      this.perspDir.set(view.radialDir[0], view.radialDir[1], view.radialDir[2]);
+      this.perspUpVec.set(view.upVec[0], view.upVec[1], view.upVec[2]);
+      this.perspYaw = view.yawRad;
+      this.perspPitch = view.pitchRad;
+    }
+
+    if (this.hasWorld && this.renderer) {
+      this.emitTelemetrySnapshot();
+    }
+  }
+
   public levelCameraHorizon(): void {
     this.lastManualLookMs = performance.now();
     this.camPitch = 0.24;
@@ -11400,10 +12506,21 @@ export class PlanetarySandboxEngine {
     if (this.isPointerLocked) {
       this.pointerNDC.set(0, 0);
       this.pointerActive = true;
+      this.pointerDownPaneId = null;
     } else {
       this.updatePointerNDC(e.clientX, e.clientY);
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
+      this.pointerDownPaneId = this.multiViewportPanes.length > 1 ? this.pointerHoverPaneId : null;
+    }
+
+    if (this.multiViewportPanes.length > 1 && this.pointerDownPaneId) {
+      const targetPane = this.multiViewportPanes.find((p) => p.id === this.pointerDownPaneId);
+      if (targetPane && targetPane.viewPreset !== 'active') {
+        this.activeViewportPaneId = targetPane.id;
+        this.isDraggingOrbit = true;
+        return;
+      }
     }
 
     const bhv = this.getActiveToolAttrs().behavior;
@@ -11642,6 +12759,23 @@ export class PlanetarySandboxEngine {
     }
 
     if (this.isDraggingOrbit) {
+      if (this.multiViewportPanes.length > 1 && this.pointerDownPaneId) {
+        const dragPane = this.multiViewportPanes.find((p) => p.id === this.pointerDownPaneId);
+        if (dragPane && dragPane.viewPreset !== 'active') {
+          const sens = clamp(this.config.mouseSensitivity ?? 1.0, 0.15, 4.0);
+          const cur = this.multiViewportAngleOverrides.get(dragPane.id) ?? {
+            yawDeg: dragPane.yawOffsetDeg ?? 0,
+            pitchDeg: dragPane.pitchOffsetDeg ?? 0,
+          };
+          const nextYaw = clampPaneYawDeg(cur.yawDeg - dx * 0.35 * sens);
+          const nextPitch = clampPanePitchDeg(cur.pitchDeg + dy * 0.35 * sens);
+          this.multiViewportAngleOverrides.set(dragPane.id, {
+            yawDeg: nextYaw,
+            pitchDeg: nextPitch,
+          });
+          return;
+        }
+      }
       this.nudgeCameraLook(dx, dy);
     }
   };
@@ -11672,6 +12806,23 @@ export class PlanetarySandboxEngine {
       }
     }
 
+    const wasDraggingSubPane =
+      this.isDraggingOrbit &&
+      this.multiViewportPanes.length > 1 &&
+      Boolean(this.pointerDownPaneId);
+    const endedPaneId = this.pointerDownPaneId;
+    this.pointerDownPaneId = null;
+
+    if (wasDraggingSubPane && endedPaneId && this.onPaneAdjustedCb) {
+      const ov = this.multiViewportAngleOverrides.get(endedPaneId);
+      if (ov) {
+        this.onPaneAdjustedCb(endedPaneId, {
+          yawOffsetDeg: ov.yawDeg,
+          pitchOffsetDeg: ov.pitchDeg,
+        });
+      }
+    }
+
     const wasSculpting = this.isSculpting;
     const wasTractor = this.isTractorDragging;
     this.isSculpting = false;
@@ -11697,6 +12848,22 @@ export class PlanetarySandboxEngine {
       return;
     }
     e.preventDefault();
+    this.updatePointerNDC(e.clientX, e.clientY);
+    if (this.multiViewportPanes.length > 1 && this.pointerHoverPaneId) {
+      const hoveredPane = this.multiViewportPanes.find(
+        (p) => p.id === this.pointerHoverPaneId,
+      );
+      if (hoveredPane && hoveredPane.viewPreset !== 'active') {
+        const curZoom =
+          this.multiViewportOrthoZoomOverrides.get(hoveredPane.id) ??
+          hoveredPane.orthoZoom ??
+          1.0;
+        const nextZoom = clamp(curZoom * Math.exp(-e.deltaY * 0.0014), 0.15, 24.0);
+        this.multiViewportOrthoZoomOverrides.set(hoveredPane.id, nextZoom);
+        this.onPaneAdjustedCb?.(hoveredPane.id, { orthoZoom: Number(nextZoom.toFixed(2)) });
+        return;
+      }
+    }
     if (this.isTractorDragging) {
       const scale = this.getPlanetScale();
       const minDepth = Math.max(this.planet.nativeVoxelSize * 8, 1.5 * scale);
@@ -14453,10 +15620,33 @@ export class PlanetarySandboxEngine {
       if (anyFluidOn) {
         const flT0 = performance.now();
         if (gpuFluidOn) {
-          this.waterMesh.visible = false;
-          this.splashMesh.visible = false;
-          this.splashMesh.count = 0;
-          this.waterMeshDirty = false;
+          this.waterRebuildCooldown -= simDt;
+          const style = resolveFluidRenderStyle(this.config.fluidRenderStyle);
+          const wantsMesh =
+            style === 'hybrid_surface' || style === 'eulerian_mesh' || style === 'metaball';
+          if (wantsMesh && this.gpuMultiphaseFluid) {
+            this.gpuMultiphaseFluid.scheduleSurfaceReadback(this.renderer);
+            const snap = this.gpuMultiphaseFluid.getCachedSurfaceSnapshot();
+            const snRelax = clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation);
+            const isoVal =
+              style === 'metaball'
+                ? clampMetaballIsoLevel(this.config.metaballIsoLevel)
+                : clampIsoSurfaceLevel(this.config.isoSurfaceLevel);
+            const styleKey = `${style}|${resolveSmoothMeshAlgorithm(this.config.smoothMeshAlgorithm)}|${clampFluidSmoothScale(this.config.fluidSmoothScale).toFixed(2)}|${snRelax.toFixed(2)}|${isoVal.toFixed(3)}|${this.config.terrainRenderMode === 'blocky' ? 1 : 0}`;
+            if (
+              this.waterMeshDirty ||
+              this.lastGpuWaterVersion !== snap.version ||
+              this.lastWaterStyleKey !== styleKey ||
+              this.waterRebuildCooldown <= 0
+            ) {
+              const wT0 = performance.now();
+              this.syncFluidVisualsForCurrentMode(this.hasWorld, false);
+              meshBuildMsThisFrame += performance.now() - wT0;
+              this.waterRebuildCooldown = this.isSoftware ? 0.22 : 0.14;
+            }
+          } else {
+            this.syncFluidVisualsForCurrentMode(this.hasWorld, false);
+          }
         } else {
           this.fluid.step(simDt, this.planet, gravParams, 2, activeFluidTractor, {
             runWater,
@@ -14529,11 +15719,8 @@ export class PlanetarySandboxEngine {
         }
       } else {
         if (gpuFluidOn && this.gpuMultiphaseFluid) {
-          this.waterMesh.visible = false;
-          this.splashMesh.visible = false;
-          this.splashMesh.count = 0;
-          this.gpuMultiphaseFluid.particleMesh.visible = true;
           this.gpuMultiphaseFluid.flushPendingToolMutations(this.renderer);
+          this.syncFluidVisualsForCurrentMode(this.hasWorld, this.waterMeshDirty);
         } else if (!gpuFluidOn && this.waterMeshDirty) {
           const wT0 = performance.now();
           this.updateSplashInstances();
@@ -14727,11 +15914,8 @@ export class PlanetarySandboxEngine {
         simStepMsThisFrame += totalMetMs;
       }
     } else if (gpuFluidOn && this.gpuMultiphaseFluid) {
-      this.waterMesh.visible = false;
-      this.splashMesh.visible = false;
-      this.splashMesh.count = 0;
-      this.gpuMultiphaseFluid.particleMesh.visible = true;
       this.gpuMultiphaseFluid.flushPendingToolMutations(this.renderer);
+      this.syncFluidVisualsForCurrentMode(this.hasWorld, this.waterMeshDirty);
     } else if (!gpuFluidOn && this.waterMeshDirty) {
       const wT0 = performance.now();
       this.updateSplashInstances();
@@ -14985,7 +16169,12 @@ export class PlanetarySandboxEngine {
     }
 
     // Lightweight adaptive DPR guard: prevents fill-rate collapse on mobile/integrated GPUs under sustained stress
-    if (this.phase === 'playing' && !this.isSoftware && !this.backendDiagnostic.isSoftwareRenderer) {
+    if (
+      this.phase === 'playing' &&
+      (this.config.adaptiveResolutionEnabled ?? true) &&
+      !this.isSoftware &&
+      !this.backendDiagnostic.isSoftwareRenderer
+    ) {
       if (this.frameTimeSmooth > 28) {
         this.stressAccumSec += dt;
         this.recoveryAccumSec = 0;
@@ -15273,6 +16462,7 @@ export class PlanetarySandboxEngine {
       camUpForGyro,
       localRefUp,
     );
+    const basisProj = computeCameraBasisAxes(lookVec, camUpForGyro);
 
     this.onTelemetry({
       altitude: r - this.planet.baseRadius,
@@ -15357,6 +16547,9 @@ export class PlanetarySandboxEngine {
       gyroInverted: gyro.isInverted,
       gyroPitchState: gyro.pitchState,
       gyroPitchLabel: gyro.pitchLabel,
+      gyroCamForward: basisProj.camForward,
+      gyroCamUp: basisProj.camUp,
+      gyroCamRight: basisProj.camRight,
       orbitCameraUnlocked: Boolean(this.config.orbitCameraUnlocked),
       smartCameraEnabled: this.config.smartCameraEnabled ?? true,
       pointerLocked: this.isPointerLocked,
@@ -15381,8 +16574,25 @@ export class PlanetarySandboxEngine {
       (this.gpuVoxelPipeline?.liveVisibleInstances ?? 0) > 0 &&
       this.isHardwareWebGpu() &&
       (this.config.gpuVoxelPipelineEnabled ?? true) &&
-      this.config.terrainRenderMode === 'blocky'
+      this.config.terrainRenderMode === 'blocky' &&
+      resolveBlockyRenderAlgorithm(this.config.blockyRenderAlgorithm) === 'gpu_instanced'
     );
+  }
+
+  private isGpuVoxelDdaActive(): boolean {
+    return (
+      this.hasWorld &&
+      !this.gpuVoxelFaulted &&
+      Boolean(this.gpuVoxelPipeline?.gpuHealthy) &&
+      this.isHardwareWebGpu() &&
+      (this.config.gpuVoxelPipelineEnabled ?? true) &&
+      this.config.terrainRenderMode === 'blocky' &&
+      resolveBlockyRenderAlgorithm(this.config.blockyRenderAlgorithm) === 'gpu_dda'
+    );
+  }
+
+  private isAnyGpuVoxelMeshActive(): boolean {
+    return this.isGpuVoxelInstancingActive() || this.isGpuVoxelDdaActive();
   }
 
   private isGpuMultiphaseFluidActive(): boolean {
@@ -15406,6 +16616,7 @@ export class PlanetarySandboxEngine {
       }
       this.gpuMultiphaseFluid.gpuHealthy = false;
       this.gpuMultiphaseFluid.particleMesh.visible = false;
+      this.gpuMultiphaseFluid.ssfrProxyMesh.visible = false;
     }
     if (this.fluid.activeCount === 0 && !this.lastSeaHidden) {
       this.fluid.seedInitialLakes(this.planet);
@@ -15445,10 +16656,12 @@ export class PlanetarySandboxEngine {
     if (!this.scene || !this.isHardwareWebGpu()) return;
     if (this.gpuVoxelPipeline) {
       this.scene.remove(this.gpuVoxelPipeline.instancedMesh);
+      this.scene.remove(this.gpuVoxelPipeline.ddaMesh);
       this.gpuVoxelPipeline.dispose();
     }
     if (this.gpuMultiphaseFluid) {
       this.scene.remove(this.gpuMultiphaseFluid.particleMesh);
+      this.scene.remove(this.gpuMultiphaseFluid.ssfrProxyMesh);
       this.gpuMultiphaseFluid.dispose();
     }
 
@@ -15479,6 +16692,7 @@ export class PlanetarySandboxEngine {
       this.gpuVoxelPipeline.gpuHealthy = false;
     }
     this.scene.add(this.gpuVoxelPipeline.instancedMesh);
+    this.scene.add(this.gpuVoxelPipeline.ddaMesh);
 
     this.gpuMultiphaseFluid = new GpuMultiphaseFluidSolver(
       this.planet,
@@ -15488,14 +16702,21 @@ export class PlanetarySandboxEngine {
       this.gpuFluidFaulted = true;
     }
     this.gpuMultiphaseFluid.gpuHealthy = !this.gpuFluidFaulted && maxComputeStorage >= 7;
+    this.gpuMultiphaseFluid.setFluidRenderStyle(
+      resolveFluidRenderStyle(this.config.fluidRenderStyle),
+      clampFluidSmoothScale(this.config.fluidSmoothScale),
+    );
     this.scene.add(this.gpuMultiphaseFluid.particleMesh);
+    this.scene.add(this.gpuMultiphaseFluid.ssfrProxyMesh);
   }
 
   private syncGpuVoxelMeshVisibility(): void {
+    const blockyAlgo = resolveBlockyRenderAlgorithm(this.config.blockyRenderAlgorithm);
     if (
       this.hasWorld &&
       !this.planet.isHighResStreaming &&
       this.config.terrainRenderMode === 'blocky' &&
+      blockyAlgo === 'gpu_instanced' &&
       this.gpuVoxelPipeline?.gpuHealthy &&
       this.gpuVoxelPipeline.liveVisibleInstances === 0 &&
       (this.config.gpuVoxelPipelineEnabled ?? true) &&
@@ -15504,22 +16725,33 @@ export class PlanetarySandboxEngine {
       this.gpuVoxelPipeline.rebuildSurfaceCpu(this.planet.isInteriorCutawayEnabled());
     }
     const gpuInstancingOn = this.isGpuVoxelInstancingActive();
-    const gpuFluidOn = this.isGpuMultiphaseFluidActive();
+    const gpuDdaOn = this.isGpuVoxelDdaActive();
+    const gpuVoxelMeshOn = gpuInstancingOn || gpuDdaOn;
     if (this.gpuVoxelPipeline) {
       this.gpuVoxelPipeline.instancedMesh.visible = gpuInstancingOn;
+      this.gpuVoxelPipeline.ddaMesh.visible = gpuDdaOn;
       if (gpuInstancingOn) {
         this.gpuVoxelPipeline.needsSurfaceExtract = true;
       }
+      if (gpuVoxelMeshOn) {
+        this.gpuVoxelPipeline.syncUniforms({
+          planetRadius: this.planet.baseRadius,
+          surfaceAtm: this.config.atmosphere.surfacePressureAtm,
+          gravityScale: this.config.gravityScale,
+          coreTempC: this.config.thermal.coreTempC,
+          sunDir: [this.sunDirUniform.x, this.sunDirUniform.y, this.sunDirUniform.z],
+          cutawayActive: this.planet.isInteriorCutawayEnabled(),
+          overlayMode: this.config.terrainOverlay,
+          voxelEdges: this.config.voxelEdges,
+          bloomEnabled: this.config.renderQuality.bloomEnabled,
+          ddaMaxSteps: clampDdaMaxSteps(this.config.ddaMaxSteps),
+          ddaDensityThreshold: clampDdaDensityThreshold(this.config.ddaDensityThreshold),
+          voxelEdgeWidth: clampVoxelEdgeWidth(this.config.voxelEdgeWidth),
+        });
+      }
     }
-    if (this.gpuMultiphaseFluid) {
-      this.gpuMultiphaseFluid.particleMesh.visible = gpuFluidOn;
-    }
-    if (gpuFluidOn) {
-      this.waterMesh.visible = false;
-      this.splashMesh.visible = false;
-      this.splashMesh.count = 0;
-    }
-    if (gpuInstancingOn) {
+    this.syncFluidVisualsForCurrentMode(this.hasWorld, false);
+    if (gpuVoxelMeshOn) {
       for (const m of this.chunkMeshes) {
         if (m) m.visible = false;
       }
@@ -15641,6 +16873,9 @@ export class PlanetarySandboxEngine {
         overlayMode: this.config.terrainOverlay,
         voxelEdges: this.config.voxelEdges,
         bloomEnabled: this.config.renderQuality.bloomEnabled,
+        ddaMaxSteps: clampDdaMaxSteps(this.config.ddaMaxSteps),
+        ddaDensityThreshold: clampDdaDensityThreshold(this.config.ddaDensityThreshold),
+        voxelEdgeWidth: clampVoxelEdgeWidth(this.config.voxelEdgeWidth),
       });
 
       const doExtract =
@@ -15806,11 +17041,13 @@ export class PlanetarySandboxEngine {
     }
     if (this.gpuVoxelPipeline) {
       this.scene?.remove(this.gpuVoxelPipeline.instancedMesh);
+      this.scene?.remove(this.gpuVoxelPipeline.ddaMesh);
       this.gpuVoxelPipeline.dispose();
       this.gpuVoxelPipeline = null;
     }
     if (this.gpuMultiphaseFluid) {
       this.scene?.remove(this.gpuMultiphaseFluid.particleMesh);
+      this.scene?.remove(this.gpuMultiphaseFluid.ssfrProxyMesh);
       this.gpuMultiphaseFluid.dispose();
       this.gpuMultiphaseFluid = null;
     }
@@ -15818,10 +17055,15 @@ export class PlanetarySandboxEngine {
       this.oceanSeaMesh.geometry.dispose();
       this.oceanSeaMesh = null;
     }
+    this.splashSphereGeo?.dispose();
+    this.splashPolyGeo?.dispose();
+    this.waterMaterial?.dispose();
+    this.waterMetaballMaterial?.dispose();
     this.oceanMaterial?.dispose();
     this.oceanMaterial = null;
 
     if (this.renderer) {
+      this.disposePaneRenderTargets();
       this.disposeGpuSsaaResources();
       this.disposeRenderPipeline();
       const dom = this.renderer.domElement;

@@ -33,7 +33,9 @@ import {
 import { FluidSim, MAX_FLUID_PARTICLES } from './fluidSim';
 import {
   clampDetailJoystickSensitivity,
+  clampGyroHudOffset,
   clampPlayerScale,
+  computeCameraBasisAxes,
   computeCameraGyroscopeAttitude,
   computeCharacterScaleMetrics,
   computeDetailCameraOptics,
@@ -42,11 +44,16 @@ import {
   computeFirstPersonEyePose,
   computeSafeClipPlanes,
   computeSmartCameraSpringDistance,
+  DEFAULT_GYROSCOPE_STYLE,
   DEFAULT_PLAYER_SCALE,
   evaluateLandingDescentPose,
   formatPlayerScaleLabel,
+  getCardinalAxisViewBasis,
+  getNextGyroscopeStyle,
+  GYROSCOPE_STYLE_OPTIONS,
   MAX_PLAYER_SCALE,
   MIN_PLAYER_SCALE,
+  resolveGyroscopeStyle,
   resolveScaledSurfaceContact,
   resolveSphericalCoreUp,
   stabilizeRadialAnchor,
@@ -189,6 +196,7 @@ import {
   evaluateBlackbodyMagmaRgb,
   GpuVoxelPipeline,
   pressureAtmToRgb,
+  raymarchVoxelGridDda,
 } from './gpuVoxelPipeline';
 import {
   computeAdaptiveFluidDispatchCount,
@@ -205,8 +213,53 @@ import {
   computeVectorFlightVelocityStep,
   computeXyzOrthoFlightStep,
   formatSpeedMetric,
+  getUiLayoutLabel,
   NEXT_LOCOMOTION_MODE,
+  NEXT_UI_LAYOUT_MODE,
+  UI_LAYOUT_MODE_META,
 } from './locomotion';
+import {
+  addQuickFavoriteId,
+  addViewportPane,
+  clampPanePitchDeg,
+  clampPaneYawDeg,
+  clampRightDockWidth,
+  computeMultiViewportPaneRects,
+  computeStudioViewportFrameRect,
+  computeSubPaneDirectionVectors,
+  createDefaultStudioProPrefs,
+  createSingleViewportPanes,
+  createTriViewQuadPanes,
+  DEFAULT_QAT_IDS,
+  DEFAULT_QUICK_FAVORITE_IDS,
+  getStudioCommandMeta,
+  isTriViewQuadActive,
+  loadStudioProPrefs,
+  MAX_VIEWPORT_PANES,
+  moveQuickFavoriteId,
+  removeQuickFavoriteId,
+  removeViewportPane,
+  resolveStudioWorkspacePreset,
+  resolveViewportFrameMode,
+  resolveViewportPaneFluidStyle,
+  resolveViewportPaneOverlayMode,
+  resolveViewportPaneTerrainMode,
+  saveStudioProPrefs,
+  searchStudioCommands,
+  STUDIO_COMMAND_CATALOG,
+  STUDIO_WORKSPACE_PRESETS,
+  toggleQuickFavoriteId,
+} from './studioWorkspace';
+import {
+  computeDragScrollFromDelta,
+  computeExpandedScrollbarThicknessPx,
+  computePagedScrollMetrics,
+  computeRestingScrollbarThicknessPx,
+  computeSteppedPageOffset,
+  computeTrackClickPageJump,
+  MAX_SCROLLBAR_CONTENT_RATIO,
+  resolvePageTargetOffset,
+} from './customScrollbar';
 import {
   AUTOSAVE_SLOT_ID,
   computeAutosaveStateKey,
@@ -258,6 +311,7 @@ import {
   buildLocomotionRadialSectors,
   buildOverlayRadialSectors,
   buildRadialWedgePath,
+  buildRenderStyleRadialSectors,
   buildToolsRadialSectors,
   buildUiHubRadialSectors,
   canFluidPullRadialFromTarget,
@@ -268,6 +322,34 @@ import {
   resolveRadialSelection,
   shouldAllowUiRadialGestureStart,
 } from './radialMenu';
+import {
+  clampDdaDensityThreshold,
+  clampDdaMaxSteps,
+  clampFluidSmoothScale,
+  clampIsoSurfaceLevel,
+  clampMetaballIsoLevel,
+  clampRenderResolutionScale,
+  clampSsfrBlurRadius,
+  clampSurfaceNetsRelaxation,
+  clampVoxelEdgeWidth,
+  computeEffectiveDprWithScale,
+  computeSafeDrawingBufferDpr,
+  DEFAULT_BLOCKY_RENDER_ALGORITHM,
+  DEFAULT_FLUID_RENDER_STYLE,
+  DEFAULT_SMOOTH_MESH_ALGORITHM,
+  formatPixelRatioLabel,
+  formatRenderStyleSummary,
+  formatResolutionScalePct,
+  getNextBlockyRenderAlgorithm,
+  getNextFluidRenderStyle,
+  getNextSmoothMeshAlgorithm,
+  MIN_RENDER_RESOLUTION_SCALE,
+  RENDER_RESOLUTION_PRESETS,
+  resolveBlockyRenderAlgorithm,
+  resolveFluidRenderStyle,
+  resolveSmoothMeshAlgorithm,
+} from './renderStyle';
+import { extractSurfaceNetsRegion } from './isosurfaceAlgorithms';
 import {
   bearingToChineseCompass,
   COMPANION_BADGES,
@@ -4589,15 +4671,32 @@ test('WebGPU Performance Optimization: GpuVoxelPipeline uses MeshStandardNodeMat
   }
 });
 
-test('WebGPU Performance Optimization: GpuMultiphaseFluid uses 20-tri octaspheres, no shadow receiving, and cadence-gates fluidToVoxel coupling', () => {
+test('WebGPU Performance Optimization: GpuMultiphaseFluid defaults to smooth droplet mesh, supports 20-tri polyhedra, disables shadow receiving, and cadence-gates fluidToVoxel coupling', () => {
   const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: 13, voxelRadius: 18 });
   const voxel = new GpuVoxelPipeline(planet);
   const fluid = new GpuMultiphaseFluidSolver(planet, voxel);
   try {
     fluid.seedLakesFromPlanet(planet);
-    const geo = fluid.particleMesh.geometry;
-    const indexCount = geo.index ? geo.index.count : geo.attributes.position.count;
-    assert.equal(indexCount / 3, 20, 'Fluid particle geometry should use 20 triangles per octasphere');
+    assert.equal(fluid.getFluidRenderStyle(), DEFAULT_FLUID_RENDER_STYLE);
+    const defaultGeo = fluid.particleMesh.geometry;
+    const defaultIndexCount = defaultGeo.index
+      ? defaultGeo.index.count
+      : defaultGeo.attributes.position.count;
+    assert.equal(
+      defaultIndexCount / 3,
+      168,
+      'Default fluid particle geometry should use smooth 12x8 sphere droplets (168 tris)',
+    );
+
+    fluid.setFluidRenderStyle('polyhedra', 1.0);
+    const polyGeo = fluid.particleMesh.geometry;
+    const polyIndexCount = polyGeo.index
+      ? polyGeo.index.count
+      : polyGeo.attributes.position.count;
+    assert.equal(polyIndexCount / 3, 20, 'Polyhedra fluid mode should swap to 20-triangle octasphere');
+
+    fluid.setFluidRenderStyle('hybrid_surface', 1.0);
+    assert.equal(fluid.particleMesh.geometry, defaultGeo);
     assert.equal(fluid.particleMaterial.type, 'MeshStandardNodeMaterial');
     assert.equal(fluid.particleMesh.receiveShadow, false);
 
@@ -5713,8 +5812,22 @@ test('radialMenu clamps hub center, resolves directional gestures, and routes DO
     isFullscreen: true,
     iconOnlyMode: false,
   });
-  assert.equal(hubSectors.length, 8);
+  assert.equal(hubSectors.length, 9);
+  assert.ok(hubSectors.some((s) => s.id === 'sub:render_style'));
   assert.ok(hubSectors.some((s) => s.id === 'action:native_context_once'));
+
+  const renderStyleSectors = buildRenderStyleRadialSectors({
+    terrainRenderMode: 'smooth',
+    smoothMeshAlgorithm: 'surface_nets',
+    blockyRenderAlgorithm: 'gpu_dda',
+    fluidRenderStyle: 'ssfr',
+  });
+  assert.equal(renderStyleSectors.length, 8);
+  assert.equal(
+    renderStyleSectors.find((s) => s.id === 'terrain_algo:smooth_cycle')?.active,
+    true,
+  );
+  assert.equal(renderStyleSectors.find((s) => s.id === 'fluid:ssfr')?.active, true);
 
   // 6. DOM target routing respects data-radial-group and exempts inputs/canvas
   const makeMockEl = (opts: {
@@ -5740,6 +5853,7 @@ test('radialMenu clamps hub center, resolves directional gestures, and routes DO
     }) as unknown as EventTarget;
 
   assert.equal(resolveRadialGroupFromTarget(makeMockEl({ group: 'camera' })), 'camera');
+  assert.equal(resolveRadialGroupFromTarget(makeMockEl({ group: 'render_style' })), 'render_style');
   assert.equal(resolveRadialGroupFromTarget(makeMockEl({ group: 'unknown' })), null);
 
   // Test data-testid prefix inference when data-radial-group is absent
@@ -5758,6 +5872,11 @@ test('radialMenu clamps hub center, resolves directional gestures, and routes DO
   assert.equal(resolveRadialGroupFromTarget(makeTestIdEl('spore-tool-water')), 'tools');
   assert.equal(resolveRadialGroupFromTarget(makeTestIdEl('mobile-overlay-cycle-btn')), 'overlay');
   assert.equal(resolveRadialGroupFromTarget(makeTestIdEl('mobile-locomotion-cycle-btn')), 'locomotion');
+  assert.equal(resolveRadialGroupFromTarget(makeTestIdEl('hud-render-style-btn')), 'render_style');
+  assert.equal(
+    resolveRadialGroupFromTarget(makeTestIdEl('left-action-render-style-terrain')),
+    'render_style',
+  );
 
   assert.equal(isRadialLongPressExemptTarget(makeMockEl({ tagName: 'INPUT' })), true);
   assert.equal(
@@ -6302,9 +6421,769 @@ test('WebGpuFvmComputeSolver compute passes stay within 8-storage-buffer baselin
   assert.ok(tel.activeCellCount > 0, 'CPU fallback stepOnce must continue advancing simulation');
 });
 
+test('RenderStyle controls: terrain isosurface algorithms, fluid surface modes, and preference persistence round-trip', () => {
+  // 1. Defaults, cyclers & clamping
+  assert.equal(DEFAULT_SMOOTH_MESH_ALGORITHM, 'marching_cubes');
+  assert.equal(DEFAULT_BLOCKY_RENDER_ALGORITHM, 'triangles');
+  assert.equal(DEFAULT_FLUID_RENDER_STYLE, 'hybrid_surface');
 
+  assert.equal(resolveSmoothMeshAlgorithm('unknown'), 'marching_cubes');
+  assert.equal(resolveSmoothMeshAlgorithm('surface_nets'), 'surface_nets');
+  assert.equal(resolveBlockyRenderAlgorithm('gpu_dda'), 'gpu_dda');
+  assert.equal(resolveFluidRenderStyle('metaball'), 'metaball');
+  assert.equal(resolveFluidRenderStyle('invalid'), 'hybrid_surface');
 
+  assert.equal(clampFluidSmoothScale(0.1), 0.5);
+  assert.equal(clampFluidSmoothScale(3.5), 2.0);
+  assert.equal(clampFluidSmoothScale(1.35), 1.35);
 
+  assert.equal(getNextSmoothMeshAlgorithm('marching_cubes'), 'surface_nets');
+  assert.equal(getNextSmoothMeshAlgorithm('surface_nets'), 'marching_tetrahedra');
+  assert.equal(getNextSmoothMeshAlgorithm('marching_tetrahedra'), 'marching_cubes');
+
+  assert.equal(getNextBlockyRenderAlgorithm('triangles'), 'gpu_instanced');
+  assert.equal(getNextBlockyRenderAlgorithm('gpu_instanced'), 'gpu_dda');
+  assert.equal(getNextBlockyRenderAlgorithm('gpu_dda'), 'triangles');
+
+  assert.equal(getNextFluidRenderStyle('hybrid_surface'), 'eulerian_mesh');
+  assert.equal(getNextFluidRenderStyle('polyhedra'), 'hybrid_surface');
+
+  const summary = formatRenderStyleSummary({
+    terrainRenderMode: 'blocky',
+    blockyRenderAlgorithm: 'gpu_dda',
+    fluidRenderStyle: 'ssfr',
+  });
+  assert.ok(summary.includes('DDA') && summary.includes('SSFR'));
+
+  // 2. Smooth terrain chunk extraction works for Marching Cubes, Surface Nets, and Marching Tetrahedra
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: 13, voxelRadius: 18 });
+  const surfaceChunkCount = planet.chunksPerAxis;
+  let surfaceChunk: [number, number, number] | null = null;
+  for (let cz = 0; cz < surfaceChunkCount && !surfaceChunk; cz++) {
+    for (let cy = 0; cy < surfaceChunkCount && !surfaceChunk; cy++) {
+      for (let cx = 0; cx < surfaceChunkCount && !surfaceChunk; cx++) {
+        const probe = planet.extractChunkMesh(cx, cy, cz, 0, 'marching_cubes');
+        if (probe.vertexCount > 60) {
+          surfaceChunk = [cx, cy, cz];
+        }
+      }
+    }
+  }
+  assert.ok(surfaceChunk, 'Must locate at least one non-empty surface chunk');
+  const [scx, scy, scz] = surfaceChunk!;
+  const mcMesh = planet.extractChunkMesh(scx, scy, scz, 0, 'marching_cubes');
+  const snMesh = planet.extractChunkMesh(scx, scy, scz, 0, 'surface_nets');
+  const mtMesh = planet.extractChunkMesh(scx, scy, scz, 0, 'marching_tetrahedra');
+
+  assert.ok(mcMesh.vertexCount > 0 && mcMesh.vertexCount % 3 === 0);
+  assert.ok(snMesh.vertexCount > 0 && snMesh.vertexCount % 3 === 0);
+  assert.ok(mtMesh.vertexCount > 0 && mtMesh.vertexCount % 3 === 0);
+  assert.ok(
+    snMesh.vertexCount <= mcMesh.vertexCount,
+    `Surface Nets (${snMesh.vertexCount}) should stay compact relative to MC (${mcMesh.vertexCount})`,
+  );
+
+  // 3. Fluid surface extraction supports hybrid_surface, eulerian_mesh, and metaball vertex coloring
+  const fluid = new FluidSim();
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const x = Math.cos(a) * 1.4;
+    const z = Math.sin(a) * 1.4;
+    const y = planet.baseRadius + 0.6;
+    fluid.spawnMultiphaseParticle(x, y, z, 0, 0, 0, FluidPhase.Water, 290);
+    if (i % 3 === 0) {
+      fluid.spawnMultiphaseParticle(x + 0.2, y + 0.1, z, 0, 0, 0, FluidPhase.Magma, 1450);
+    }
+  }
+
+  const hybridSurface = fluid.extractWaterSurface(planet, false, {
+    mode: 'hybrid_surface',
+    smoothAlgo: 'marching_cubes',
+    smoothScale: 1.0,
+  });
+  const eulerianSurface = fluid.extractWaterSurface(planet, false, {
+    mode: 'eulerian_mesh',
+    smoothAlgo: 'surface_nets',
+    smoothScale: 1.25,
+  });
+  const metaballSurface = fluid.extractWaterSurface(planet, false, {
+    mode: 'metaball',
+    smoothAlgo: 'marching_tetrahedra',
+    smoothScale: 1.4,
+  });
+
+  assert.ok(hybridSurface.vertexCount > 0 && hybridSurface.vertexCount % 3 === 0);
+  assert.ok(eulerianSurface.vertexCount > 0 && eulerianSurface.vertexCount % 3 === 0);
+  assert.ok(metaballSurface.vertexCount > 0 && metaballSurface.vertexCount % 3 === 0);
+  assert.ok(
+    metaballSurface.colors && metaballSurface.colors.length === metaballSurface.vertexCount * 3,
+    'Metaball liquid mesh must output per-vertex thermal phase colors',
+  );
+
+  // 4. Stored preferences preserve explicit terrain/fluid render style settings
+  const mockStore = new Map<string, string>();
+  const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => mockStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mockStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mockStore.delete(k);
+    },
+  };
+  try {
+    saveStoredPrefs({
+      autoSaveEnabled: true,
+      terrainRenderMode: 'blocky',
+      smoothMeshAlgorithm: 'surface_nets',
+      blockyRenderAlgorithm: 'gpu_dda',
+      fluidRenderStyle: 'metaball',
+      fluidSmoothScale: 1.45,
+    });
+    const loaded = loadStoredPrefs();
+    assert.equal(loaded.terrainRenderMode, 'blocky');
+    assert.equal(loaded.smoothMeshAlgorithm, 'surface_nets');
+    assert.equal(loaded.blockyRenderAlgorithm, 'gpu_dda');
+    assert.equal(loaded.fluidRenderStyle, 'metaball');
+    assert.equal(loaded.fluidSmoothScale, 1.45);
+  } finally {
+    if (origLocalStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
+    }
+  }
+});
+
+test('StudioPro Hybrid Office+CAD Workspace: 3-mode layout transitions, 6 multi-discipline presets, manual quick favorites & persistence', () => {
+  // 1. All 3 UI layout modes preserve cycle & labels cleanly
+  assert.equal(UI_LAYOUT_MODE_META.length, 3);
+  assert.equal(NEXT_UI_LAYOUT_MODE.workstation, 'spore');
+  assert.equal(NEXT_UI_LAYOUT_MODE.spore, 'studio_pro');
+  assert.equal(NEXT_UI_LAYOUT_MODE.studio_pro, 'workstation');
+  assert.ok(getUiLayoutLabel('studio_pro').includes('融合工坊'));
+
+  // 2. All 6 workspace discipline presets (游戏, 建模, 渲染, 视频, 地质, 代谢) resolve cleanly
+  const expectedPresets = ['game', 'modeling', 'rendering', 'video', 'geology', 'metabolism'] as const;
+  assert.deepEqual(
+    STUDIO_WORKSPACE_PRESETS.map((p) => p.id),
+    [...expectedPresets],
+  );
+  assert.equal(resolveStudioWorkspacePreset('rendering').defaultPropertyTab, 'render_style');
+  assert.equal(resolveStudioWorkspacePreset('geology').defaultPropertyTab, 'survey');
+  assert.equal(resolveStudioWorkspacePreset('unknown').id, 'modeling');
+
+  // 3. Search catalog across categories & user custom tools
+  assert.ok(STUDIO_COMMAND_CATALOG.length >= 35);
+  const fluidHits = searchStudioCommands('SSFR', 'render');
+  assert.ok(fluidHits.some((c) => c.id === 'render:fluid_ssfr'));
+  const customHits = searchStudioCommands('冰霜', 'all', [{ id: 'frost_ray', name: '冰霜射线' }]);
+  assert.equal(customHits.length, 1);
+  assert.equal(customHits[0].id, 'custom_tool:frost_ray');
+  assert.equal(getStudioCommandMeta('custom_tool:frost_ray', { frost_ray: '冰霜射线' })?.shortLabel, '冰霜射线');
+
+  // 4. Manual add / remove / toggle / reorder Quick Favorites & QAT
+  let favs = [...DEFAULT_QUICK_FAVORITE_IDS];
+  favs = addQuickFavoriteId(favs, 'geo:drill_borehole');
+  assert.ok(favs.includes('geo:drill_borehole'));
+  assert.equal(addQuickFavoriteId(favs, 'geo:drill_borehole').length, favs.length);
+  favs = moveQuickFavoriteId(favs, 'geo:drill_borehole', -1);
+  assert.equal(favs[favs.length - 2], 'geo:drill_borehole');
+  favs = toggleQuickFavoriteId(favs, 'geo:drill_borehole');
+  assert.ok(!favs.includes('geo:drill_borehole'));
+  favs = removeQuickFavoriteId(favs, 'tool:carve');
+  assert.ok(!favs.includes('tool:carve'));
+
+  // 5. Persistence round-trip for studio_pro + StudioPro prefs + custom layouts
+  const mockStore = new Map<string, string>();
+  const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => mockStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mockStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mockStore.delete(k);
+    },
+  };
+  try {
+    saveStoredPrefs({ autoSaveEnabled: true, uiLayoutMode: 'studio_pro' });
+    assert.equal(loadStoredPrefs().uiLayoutMode, 'studio_pro');
+
+    const prefs = createDefaultStudioProPrefs();
+    prefs.workspacePreset = 'geology';
+    prefs.ribbonOpen = false;
+    prefs.quickFavoriteIds = [...DEFAULT_QUICK_FAVORITE_IDS, 'geo:drill_borehole'];
+    prefs.qatIds = [...DEFAULT_QAT_IDS, 'render:fluid_ssfr'];
+    prefs.customWorkspaces = [
+      {
+        id: 'ws_1',
+        name: '野外钻探',
+        basePreset: 'geology',
+        propertyTab: 'survey',
+        ribbonOpen: false,
+        leftRailOpen: true,
+        outlinerOpen: true,
+        propertiesOpen: true,
+        timelineOpen: true,
+        quickBarOpen: true,
+      },
+    ];
+    saveStudioProPrefs(prefs);
+    const loadedStudio = loadStudioProPrefs();
+    assert.equal(loadedStudio.workspacePreset, 'geology');
+    assert.equal(loadedStudio.ribbonOpen, false);
+    assert.ok(loadedStudio.quickFavoriteIds.includes('geo:drill_borehole'));
+    assert.ok(loadedStudio.qatIds.includes('render:fluid_ssfr'));
+    assert.equal(loadedStudio.customWorkspaces.length, 1);
+    assert.equal(loadedStudio.customWorkspaces[0].name, '野外钻探');
+  } finally {
+    if (origLocalStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
+    }
+  }
+});
+
+test('Viewport frame sizing, render resolution DPR scaling, and algorithm tuning parameters (DDA/SN/SSFR)', () => {
+  // 1. Resolution & algorithm parameter clamping + DPR calculation
+  assert.equal(clampRenderResolutionScale(0.1), 0.1);
+  assert.equal(clampRenderResolutionScale(1e-5), 1e-5);
+  assert.equal(clampRenderResolutionScale(1e-9), MIN_RENDER_RESOLUTION_SCALE);
+  assert.equal(clampRenderResolutionScale(3.2), 2.0);
+  assert.equal(clampDdaMaxSteps(4), 16);
+  assert.equal(clampDdaMaxSteps(512), 256);
+  assert.equal(clampDdaDensityThreshold(-0.9), -0.25);
+  assert.equal(clampDdaDensityThreshold(0.125), 0.125);
+  assert.equal(clampVoxelEdgeWidth(0.5), 0.18);
+  assert.equal(clampSurfaceNetsRelaxation(0.9), 0.5);
+  assert.equal(clampIsoSurfaceLevel(0.1), 0.1);
+  assert.equal(clampSsfrBlurRadius(12), 8);
+  assert.equal(clampMetaballIsoLevel(-0.5), -0.18);
+
+  const dpr2x = computeEffectiveDprWithScale({
+    rawDevicePixelRatio: 2,
+    isMobile: false,
+    isSoftware: false,
+    adaptiveScale: 1,
+    adaptiveEnabled: true,
+    resolutionScale: 0.5,
+  });
+  assert.equal(dpr2x, 1.0);
+
+  const dprSuper = computeEffectiveDprWithScale({
+    rawDevicePixelRatio: 1,
+    isMobile: false,
+    isSoftware: false,
+    adaptiveScale: 0.7,
+    adaptiveEnabled: false,
+    resolutionScale: 1.5,
+  });
+  assert.equal(dprSuper, 1.5);
+
+  // 2. 3D DDA respects maxSteps & densityThreshold
+  const axisSize = 8;
+  const voxelSize = 1;
+  const worldHalf = 4;
+  const density = new Float32Array(axisSize * axisSize * axisSize);
+  // Fill only far slice ix=6 with marginal density 0.12
+  for (let iz = 0; iz < axisSize; iz++) {
+    for (let iy = 0; iy < axisSize; iy++) {
+      density[iz * axisSize * axisSize + iy * axisSize + 6] = 0.12;
+    }
+  }
+  const hitDefault = raymarchVoxelGridDda({
+    axisSize,
+    worldHalf,
+    voxelSize,
+    density,
+    origin: [-8, 0, 0],
+    dir: [1, 0, 0],
+    maxSteps: 64,
+    densityThreshold: 0.0,
+  });
+  assert.equal(hitDefault.hit, true);
+  assert.equal(hitDefault.ix, 6);
+
+  const missStrictThreshold = raymarchVoxelGridDda({
+    axisSize,
+    worldHalf,
+    voxelSize,
+    density,
+    origin: [-8, 0, 0],
+    dir: [1, 0, 0],
+    maxSteps: 64,
+    densityThreshold: 0.2,
+  });
+  assert.equal(missStrictThreshold.hit, false);
+
+  const missShortSteps = raymarchVoxelGridDda({
+    axisSize,
+    worldHalf,
+    voxelSize,
+    density,
+    origin: [-8, 0, 0],
+    dir: [1, 0, 0],
+    maxSteps: 3,
+    densityThreshold: 0.0,
+  });
+  assert.equal(missShortSteps.hit, false);
+
+  // 3. Surface Nets respects custom isoLevel & relaxation
+  const emitWithOpts = (isoLevel: number, relaxation: number) => {
+    const ys: number[] = [];
+    const verts = extractSurfaceNetsRegion({
+      cellsX: 4,
+      cellsY: 4,
+      cellsZ: 4,
+      originX: 0,
+      originY: 0,
+      originZ: 0,
+      stepSize: 1,
+      isoLevel,
+      relaxation,
+      sampleCornerDensity: (_cx, cy) => 1.5 - cy,
+      sampleWorldNormal: (_x, _y, _z, out) => {
+        out[0] = 0;
+        out[1] = 1;
+        out[2] = 0;
+      },
+      emitVertex: (_wx, wy) => {
+        ys.push(wy);
+      },
+    });
+    assert.ok(verts > 0);
+    return ys.reduce((a, b) => a + b, 0) / ys.length;
+  };
+  const avgYLowIso = emitWithOpts(-0.2, 0.0);
+  const avgYHighIso = emitWithOpts(0.2, 0.0);
+  assert.ok(avgYLowIso > avgYHighIso, 'Negative isoLevel expands surface outward (+Y) relative to positive isoLevel');
+
+  // 4. StudioPro viewport frame sizing modes & dock width clamp
+  assert.equal(resolveViewportFrameMode('bad'), 'fill');
+  assert.equal(clampRightDockWidth(120), 280);
+  assert.equal(clampRightDockWidth(900, 620), 620);
+
+  const fillRect = computeStudioViewportFrameRect({ stageWidth: 1200, stageHeight: 700, mode: 'fill' });
+  assert.deepEqual(fillRect, { width: 1200, height: 700, isFill: true });
+
+  const sqRect = computeStudioViewportFrameRect({ stageWidth: 1200, stageHeight: 700, mode: 'square' });
+  assert.deepEqual(sqRect, { width: 700, height: 700, isFill: false });
+
+  const wideRect = computeStudioViewportFrameRect({ stageWidth: 1200, stageHeight: 800, mode: 'wide_16_9' });
+  assert.equal(wideRect.width, 1200);
+  assert.equal(wideRect.height, 675);
+
+  const freeRect = computeStudioViewportFrameRect({
+    stageWidth: 1200,
+    stageHeight: 700,
+    mode: 'free',
+    customWidthPx: 840,
+    customHeightPx: 520,
+  });
+  assert.deepEqual(freeRect, { width: 840, height: 520, isFill: false });
+
+  // 5. Persistence round-trip for viewport frame & resolution/algorithm tuning
+  const mockStore = new Map<string, string>();
+  const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => mockStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mockStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mockStore.delete(k);
+    },
+  };
+  try {
+    saveStoredPrefs({
+      autoSaveEnabled: true,
+      renderResolutionScale: 1.5,
+      adaptiveResolutionEnabled: false,
+      ddaMaxSteps: 220,
+      ddaDensityThreshold: 0.08,
+      voxelEdgeWidth: 0.12,
+      surfaceNetsRelaxation: 0.28,
+      isoSurfaceLevel: -0.05,
+      ssfrBlurRadius: 6,
+      metaballIsoLevel: 0.11,
+    });
+    const p = loadStoredPrefs();
+    assert.equal(p.renderResolutionScale, 1.5);
+    assert.equal(p.adaptiveResolutionEnabled, false);
+    assert.equal(p.ddaMaxSteps, 220);
+    assert.equal(p.ddaDensityThreshold, 0.08);
+    assert.equal(p.voxelEdgeWidth, 0.12);
+    assert.equal(p.surfaceNetsRelaxation, 0.28);
+    assert.equal(p.isoSurfaceLevel, -0.05);
+    assert.equal(p.ssfrBlurRadius, 6);
+    assert.equal(p.metaballIsoLevel, 0.11);
+
+    const sp = createDefaultStudioProPrefs();
+    sp.viewportFrameMode = 'free';
+    sp.viewportCustomWidthPx = 920;
+    sp.viewportCustomHeightPx = 560;
+    sp.rightDockWidthPx = 460;
+    sp.viewportHudCompact = true;
+    saveStudioProPrefs(sp);
+    const loadedSp = loadStudioProPrefs();
+    assert.equal(loadedSp.viewportFrameMode, 'free');
+    assert.equal(loadedSp.viewportCustomWidthPx, 920);
+    assert.equal(loadedSp.viewportCustomHeightPx, 560);
+    assert.equal(loadedSp.rightDockWidthPx, 460);
+    assert.equal(loadedSp.viewportHudCompact, true);
+  } finally {
+    if (origLocalStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
+    }
+  }
+});
+
+test('Unbounded ultra-low render resolution (down to 0.001% / 0.0001%) and safe GPU buffer guards', () => {
+  assert.equal(RENDER_RESOLUTION_PRESETS[0].label, '0.001%');
+  assert.equal(RENDER_RESOLUTION_PRESETS[0].scale, 1e-5);
+
+  assert.equal(formatResolutionScalePct(1e-5), '0.001%');
+  assert.equal(formatResolutionScalePct(1e-4), '0.01%');
+  assert.equal(formatResolutionScalePct(1e-3), '0.1%');
+  assert.equal(formatResolutionScalePct(0.01), '1%');
+  assert.equal(formatResolutionScalePct(0.5), '50%');
+  assert.equal(formatResolutionScalePct(1.0), '100%');
+  assert.equal(formatResolutionScalePct(2.0), '200%');
+
+  assert.equal(formatPixelRatioLabel(1.5), '1.50×');
+  assert.equal(formatPixelRatioLabel(0.0025), '0.0025×');
+  assert.equal(formatPixelRatioLabel(2e-5), '2.0e-5×');
+
+  const ultraLowDpr = computeEffectiveDprWithScale({
+    rawDevicePixelRatio: 2,
+    isMobile: false,
+    isSoftware: false,
+    adaptiveScale: 1,
+    adaptiveEnabled: true,
+    resolutionScale: 1e-5, // 0.001%
+  });
+  assert.ok(ultraLowDpr > 0 && ultraLowDpr < 1e-4);
+
+  const safeSingle = computeSafeDrawingBufferDpr({
+    containerWidth: 1280,
+    containerHeight: 720,
+    desiredDpr: ultraLowDpr,
+    minPixelsPerAxis: 1,
+  });
+  assert.ok(safeSingle.bufferWidth >= 1 && safeSingle.bufferHeight >= 1);
+
+  const safeMulti = computeSafeDrawingBufferDpr({
+    containerWidth: 1280,
+    containerHeight: 720,
+    desiredDpr: ultraLowDpr,
+    minPixelsPerAxis: 3,
+  });
+  assert.ok(safeMulti.bufferWidth >= 3 && safeMulti.bufferHeight >= 3);
+});
+
+test('Multi-viewport pane builder, one-click tri-view quad layout, and pixel-aligned rectangles', () => {
+  const single = createSingleViewportPanes();
+  assert.equal(single.length, 1);
+  assert.equal(isTriViewQuadActive(single), false);
+
+  const quad = createTriViewQuadPanes();
+  assert.equal(quad.length, 4);
+  assert.equal(isTriViewQuadActive(quad), true);
+  assert.deepEqual(
+    quad.map((p) => p.viewPreset),
+    ['active', 'top', 'front', 'right'],
+  );
+
+  // Adding and removing panes up to MAX_VIEWPORT_PANES
+  let panes = createSingleViewportPanes();
+  for (let i = 0; i < MAX_VIEWPORT_PANES + 2; i++) {
+    panes = addViewportPane(panes);
+  }
+  assert.equal(panes.length, MAX_VIEWPORT_PANES);
+  const removed = removeViewportPane(panes, panes[2].id);
+  assert.equal(removed.length, MAX_VIEWPORT_PANES - 1);
+
+  // Gap-free area coverage for 1, 2, 3, 4, 6, 9 panes
+  for (const count of [1, 2, 3, 4, 6, 9]) {
+    let subset = createSingleViewportPanes();
+    while (subset.length < count) {
+      subset = addViewportPane(subset);
+    }
+    const rects = computeMultiViewportPaneRects(subset, 1001, 617);
+    assert.equal(rects.length, count);
+    let totalArea = 0;
+    for (const r of rects) {
+      assert.ok(r.width > 0 && r.height > 0);
+      assert.ok(r.x >= 0 && r.y >= 0);
+      assert.ok(r.x + r.width <= 1001 && r.y + r.height <= 617);
+      totalArea += r.width * r.height;
+    }
+    assert.equal(totalArea, 1001 * 617);
+  }
+});
+
+test('Multiple XYZ gyroscope styles, 3D basis vector projection, and cardinal axis snapping', () => {
+  assert.equal(GYROSCOPE_STYLE_OPTIONS.length, 6);
+  assert.equal(resolveGyroscopeStyle('unknown'), DEFAULT_GYROSCOPE_STYLE);
+  assert.equal(resolveGyroscopeStyle('triaxis_cube'), 'triaxis_cube');
+
+  // Cycling covers all 6 styles and wraps cleanly
+  let cur = DEFAULT_GYROSCOPE_STYLE;
+  const visited = new Set<string>();
+  for (let i = 0; i < GYROSCOPE_STYLE_OPTIONS.length; i++) {
+    visited.add(cur);
+    cur = getNextGyroscopeStyle(cur);
+  }
+  assert.equal(visited.size, 6);
+  assert.equal(cur, DEFAULT_GYROSCOPE_STYLE);
+
+  // Basis projection checks: camera looking down -Z with +Y up -> +X points right (+1), +Y points up (+1), +Z points towards camera (depth +1)
+  const basisDefault = computeCameraBasisAxes([0, 0, -1], [0, 1, 0]);
+  const posX = basisDefault.axes.find((a) => a.id === '+x')!;
+  const posY = basisDefault.axes.find((a) => a.id === '+y')!;
+  const posZ = basisDefault.axes.find((a) => a.id === '+z')!;
+  assert.ok(Math.abs(posX.sx - 1) < 1e-5);
+  assert.ok(Math.abs(posY.sy - 1) < 1e-5);
+  assert.ok(Math.abs(posZ.depth - 1) < 1e-5);
+
+  const topView = getCardinalAxisViewBasis('+y');
+  assert.deepEqual(topView.radialDir, [0, 1, 0]);
+  assert.equal(topView.label, '顶视 +Y');
+});
+
+test('Movable/compact gyroscope HUD offset clamping and preference persistence', () => {
+  assert.equal(clampGyroHudOffset(null, 800, 600, 120, 90), null);
+  assert.equal(clampGyroHudOffset(undefined, 800, 600, 120, 90), null);
+  assert.equal(clampGyroHudOffset({ x: Number.NaN, y: 20 }, 800, 600, 120, 90), null);
+
+  assert.deepEqual(clampGyroHudOffset({ x: 140, y: 80 }, 800, 600, 120, 90, 4), {
+    x: 140,
+    y: 80,
+  });
+  // Clamps negative and overflowing coordinates inside container bounds
+  assert.deepEqual(clampGyroHudOffset({ x: -50, y: -12 }, 800, 600, 120, 90, 4), {
+    x: 4,
+    y: 4,
+  });
+  assert.deepEqual(clampGyroHudOffset({ x: 999, y: 999 }, 800, 600, 120, 90, 4), {
+    x: 676,
+    y: 506,
+  });
+
+  const mockStore = new Map<string, string>();
+  const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => mockStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mockStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mockStore.delete(k);
+    },
+  };
+  try {
+    saveStoredPrefs({
+      autoSaveEnabled: true,
+      showGyroscopeHud: true,
+      gyroMinimalMode: true,
+      gyroHudOffset: { x: 42, y: 68 },
+    });
+    const loaded = loadStoredPrefs();
+    assert.equal(loaded.showGyroscopeHud, true);
+    assert.equal(loaded.gyroMinimalMode, true);
+    assert.deepEqual(loaded.gyroHudOffset, { x: 42, y: 68 });
+  } finally {
+    if (origLocalStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
+    }
+  }
+});
+
+test('Per-viewport independent camera angle orbit math, render/overlay/fluid resolvers, and legacy pane sanitization', () => {
+  // 1. Yaw/pitch clamping & direction vectors
+  assert.equal(clampPaneYawDeg(270), -90);
+  assert.equal(clampPaneYawDeg(-180), 180);
+  assert.equal(clampPaneYawDeg(undefined), 0);
+  assert.equal(clampPanePitchDeg(120), 89);
+  assert.equal(clampPanePitchDeg(-120), -89);
+  assert.equal(clampPanePitchDeg(Number.NaN), 0);
+
+  const identity = computeSubPaneDirectionVectors([0, 0, 1], [0, 1, 0], 0, 0);
+  assert.ok(Math.hypot(identity.dir[0] - 0, identity.dir[1] - 0, identity.dir[2] - 1) < 1e-6);
+  assert.ok(Math.hypot(identity.up[0] - 0, identity.up[1] - 1, identity.up[2] - 0) < 1e-6);
+
+  const yaw90 = computeSubPaneDirectionVectors([0, 0, 1], [0, 1, 0], 90, 0);
+  const dotIdentity = Math.abs(yaw90.dir[0] * 0 + yaw90.dir[1] * 0 + yaw90.dir[2] * 1);
+  assert.ok(dotIdentity < 1e-4, `Expected 90° yaw orbit orthogonal to original dir, dot=${dotIdentity}`);
+  assert.ok(Math.abs(Math.hypot(...yaw90.dir) - 1) < 1e-5);
+  assert.ok(Math.abs(Math.hypot(...yaw90.up) - 1) < 1e-5);
+  assert.ok(
+    Math.abs(yaw90.dir[0] * yaw90.up[0] + yaw90.dir[1] * yaw90.up[1] + yaw90.dir[2] * yaw90.up[2]) < 1e-5,
+  );
+
+  // 2. Default pane builders populate independent render/angle fields cleanly
+  const single = createSingleViewportPanes();
+  assert.equal(single[0].yawOffsetDeg, 0);
+  assert.equal(single[0].pitchOffsetDeg, 0);
+  assert.equal(single[0].terrainMode, 'inherit');
+  assert.equal(single[0].overlayMode, 'inherit');
+  assert.equal(single[0].fluidStyle, 'inherit');
+  assert.equal(single[0].resolutionScale, null);
+
+  const quad = createTriViewQuadPanes();
+  assert.equal(quad.length, 4);
+  for (const pane of quad) {
+    assert.equal(pane.terrainMode, 'inherit');
+    assert.equal(pane.overlayMode, 'inherit');
+    assert.equal(pane.fluidStyle, 'inherit');
+    assert.equal(pane.resolutionScale, null);
+  }
+
+  const extended = addViewportPane(single);
+  assert.equal(extended.length, 2);
+  assert.equal(extended[1].terrainMode, 'inherit');
+
+  // 3. Resolvers validate all modes safely
+  assert.equal(resolveViewportPaneTerrainMode('blocky_dda'), 'blocky_dda');
+  assert.equal(resolveViewportPaneTerrainMode('wireframe'), 'wireframe');
+  assert.equal(resolveViewportPaneTerrainMode('bogus'), 'inherit');
+  assert.equal(resolveViewportPaneOverlayMode('temperature'), 'temperature');
+  assert.equal(resolveViewportPaneOverlayMode('bad'), 'inherit');
+  assert.equal(resolveViewportPaneFluidStyle('inherit'), 'inherit');
+  assert.equal(resolveViewportPaneFluidStyle('metaball'), 'metaball');
+  assert.equal(resolveViewportPaneFluidStyle('unknown_fluid'), 'hybrid_surface');
+
+  // 4. StudioPro persistence: sanitizes legacy panes missing new keys & preserves ultra-low custom resolution per pane
+  const mockStore = new Map<string, string>();
+  const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => mockStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mockStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mockStore.delete(k);
+    },
+  };
+  try {
+    // Legacy saved JSON missing new fields
+    mockStore.set(
+      'terrasphere_studio_pro_v1',
+      JSON.stringify({
+        viewportPanes: [
+          { id: 'vp_main', label: '主', viewPreset: 'active', projection: 'perspective', orthoZoom: 1 },
+          { id: 'vp_top', label: '顶', viewPreset: 'top', projection: 'orthographic', orthoZoom: 1.5 },
+        ],
+        activeViewportPaneId: 'vp_top',
+      }),
+    );
+    const migrated = loadStudioProPrefs();
+    assert.equal(migrated.viewportPanes.length, 2);
+    assert.equal(migrated.viewportPanes[1].terrainMode, 'inherit');
+    assert.equal(migrated.viewportPanes[1].overlayMode, 'inherit');
+    assert.equal(migrated.viewportPanes[1].fluidStyle, 'inherit');
+    assert.equal(migrated.viewportPanes[1].resolutionScale, null);
+    assert.equal(migrated.viewportPanes[1].yawOffsetDeg, 0);
+
+    // Custom per-pane configuration round-trip
+    migrated.viewportPanes[0].terrainMode = 'wireframe';
+    migrated.viewportPanes[0].overlayMode = 'temperature';
+    migrated.viewportPanes[0].fluidStyle = 'metaball';
+    migrated.viewportPanes[0].resolutionScale = 1e-5; // 0.001%
+    migrated.viewportPanes[1].yawOffsetDeg = 42.5;
+    migrated.viewportPanes[1].pitchOffsetDeg = -18.2;
+    migrated.viewportPanes[1].terrainMode = 'blocky_dda';
+    migrated.viewportPanes[1].resolutionScale = 0.25;
+    saveStudioProPrefs(migrated);
+
+    const reloaded = loadStudioProPrefs();
+    assert.equal(reloaded.viewportPanes[0].terrainMode, 'wireframe');
+    assert.equal(reloaded.viewportPanes[0].overlayMode, 'temperature');
+    assert.equal(reloaded.viewportPanes[0].fluidStyle, 'metaball');
+    assert.equal(reloaded.viewportPanes[0].resolutionScale, 1e-5);
+    assert.equal(reloaded.viewportPanes[1].yawOffsetDeg, 42.5);
+    assert.equal(reloaded.viewportPanes[1].pitchOffsetDeg, -18.2);
+    assert.equal(reloaded.viewportPanes[1].terrainMode, 'blocky_dda');
+    assert.equal(reloaded.viewportPanes[1].resolutionScale, 0.25);
+  } finally {
+    if (origLocalStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
+    }
+  }
+});
+
+test('Custom paged scrollbar stays <=1% of content width at rest, expands outward only on drag, and binds 1:1 with page stops', () => {
+  // 1. Strict <= 1% content dimension cap across narrow icon rails (36px, 44px) and wide panels (240px, 400px, 900px)
+  for (const contentSpan of [36, 44, 120, 240, 396, 900]) {
+    const rest = computeRestingScrollbarThicknessPx(contentSpan);
+    assert.ok(
+      rest <= contentSpan * MAX_SCROLLBAR_CONTENT_RATIO + 1e-6,
+      `Expected resting thickness ${rest}px <= 1% of ${contentSpan}px (${contentSpan * 0.01}px)`,
+    );
+    assert.ok(rest > 0);
+    const expanded = computeExpandedScrollbarThicknessPx(rest);
+    assert.ok(expanded >= 8 && expanded <= 11);
+    assert.ok(expanded > rest);
+  }
+
+  // 2. Non-overflow container reports 1 page & hasOverflow = false (even with 1-2px subpixel noise)
+  const noOv = computePagedScrollMetrics({ scrollPos: 0, clientSize: 400, scrollSize: 401 });
+  assert.equal(noOv.hasOverflow, false);
+  assert.equal(noOv.totalPages, 1);
+  assert.equal(noOv.currentPage, 1);
+
+  // 3. Multi-page calculation, stepped flipping, track click jumps, and drag mapping
+  const m1 = computePagedScrollMetrics({
+    scrollPos: 0,
+    clientSize: 200,
+    scrollSize: 560,
+    pageOverlapPx: 20,
+  });
+  assert.equal(m1.hasOverflow, true);
+  assert.equal(m1.maxScroll, 360);
+  assert.equal(m1.pageStride, 180);
+  assert.deepEqual(m1.pageStops, [0, 180, 360]);
+  assert.equal(m1.totalPages, 3);
+  assert.equal(m1.currentPage, 1);
+
+  // Step forward -> page 2 (180px), page 3 (360px), clamped cleanly
+  const p2Offset = computeSteppedPageOffset(m1, 1);
+  assert.equal(p2Offset, 180);
+  const m2 = computePagedScrollMetrics({
+    scrollPos: p2Offset,
+    clientSize: 200,
+    scrollSize: 560,
+    pageOverlapPx: 20,
+  });
+  assert.equal(m2.currentPage, 2);
+
+  assert.equal(resolvePageTargetOffset(m2, 2), 360);
+  assert.equal(resolvePageTargetOffset(m2, -3), 0);
+  assert.equal(resolvePageTargetOffset(m2, 99), 360);
+
+  // Clicking below/above thumb flips 1 page in that direction
+  assert.equal(computeTrackClickPageJump({ clickFraction: 0.92, metrics: m2 }), 360);
+  assert.equal(computeTrackClickPageJump({ clickFraction: 0.05, metrics: m2 }), 0);
+
+  // Dragging across full usable track maps linearly from 0 -> maxScroll
+  const draggedEnd = computeDragScrollFromDelta({
+    startScrollPos: 0,
+    pointerDeltaPx: 200,
+    trackLengthPx: 200,
+    thumbFraction: m1.thumbFraction,
+    maxScroll: m1.maxScroll,
+  });
+  assert.equal(draggedEnd, 360);
+});
 
 
 

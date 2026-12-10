@@ -65,7 +65,9 @@ import {
 import { SurveyBenchmark } from '../engine/geologySurvey';
 import {
   formatSpeedMetric,
+  getUiLayoutLabel,
   LOCOMOTION_MODES,
+  NEXT_UI_LAYOUT_MODE,
   PlayerLocomotionMode,
   UiLayoutMode,
 } from '../engine/locomotion';
@@ -74,11 +76,18 @@ import { TerrainOverlayMode } from '../engine/voxelPlanet';
 import { countEnabledSubsystems } from '../engine/perfMonitor';
 import { clampMobileLeftPaneWidth } from '../engine/viewportLayout';
 import { CameraMode, SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
+import {
+  formatRenderStyleSummary,
+  resolveBlockyRenderAlgorithm,
+  resolveFluidRenderStyle,
+  resolveSmoothMeshAlgorithm,
+} from '../engine/renderStyle';
 import { AppUpdateControl } from './AppUpdateControl';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { NumericCadInput } from './NumericCadInput';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
+import { RenderStyleControls } from './RenderStyleControls';
 import { RightInspectorTab } from './RightInspectorDock';
 import { SmartRangeSlider } from './SmartRangeSlider';
 import { ToolIcon } from './ToolIcon';
@@ -776,6 +785,7 @@ export const MobileCompactBottomDock: React.FC<
   onUpdateConfig,
   onChangeUiLayoutMode,
 }) => {
+  const [renderPopoverOpen, setRenderPopoverOpen] = useState(false);
   const matSpec =
     EDITOR_MATERIALS.find((m) => m.id === config.material) ?? EDITOR_MATERIALS[0];
   const quickTools = useMemo(
@@ -972,11 +982,64 @@ export const MobileCompactBottomDock: React.FC<
         <button
           type="button"
           tabIndex={-1}
-          title={uiLayoutMode === 'spore' ? '切回工作台 [F4]' : '切换 Spore 视图 [F4]'}
+          data-testid="mobile-render-style-btn"
+          data-radial-group="render_style"
+          aria-expanded={renderPopoverOpen}
+          aria-label="渲染与流体风格切换"
+          title={`渲染风格：${formatRenderStyleSummary({
+            terrainRenderMode: config.terrainRenderMode,
+            smoothMeshAlgorithm: resolveSmoothMeshAlgorithm(config.smoothMeshAlgorithm),
+            blockyRenderAlgorithm: resolveBlockyRenderAlgorithm(config.blockyRenderAlgorithm),
+            fluidRenderStyle: resolveFluidRenderStyle(config.fluidRenderStyle),
+          })} (点击打开菜单 / 长按右键圆环)`}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            setRenderPopoverOpen((v) => !v);
+          }}
+          className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
+            iconOnlyMode ? 'w-8 px-0' : 'px-2'
+          } ${
+            renderPopoverOpen
+              ? 'border-cyan-400 bg-cyan-950/80 text-cyan-100'
+              : 'border-cyan-500/45 bg-[#0d1322] text-cyan-200'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5 shrink-0" />
+          {!iconOnlyMode && <span className="whitespace-nowrap">渲染</span>}
+        </button>
+
+        {renderPopoverOpen && (
+          <div
+            data-testid="mobile-render-style-menu"
+            className="fixed bottom-12 right-2 z-30 w-80 max-w-[94vw] max-h-[65dvh] overflow-y-auto rounded-sm border border-cyan-500/50 bg-[#090d18] p-2.5 shadow-2xl space-y-2"
+          >
+            <RenderStyleControls
+              config={config}
+              onUpdateConfig={onUpdateConfig}
+              compact
+              testIdPrefix="mobile-dock-render"
+            />
+            <div className="pt-1 border-t border-slate-800 flex justify-end">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => setRenderPopoverOpen(false)}
+                className="px-2.5 py-1 rounded-xs border border-slate-700 bg-[#0d1322] text-[10px] text-slate-300 cursor-pointer"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          tabIndex={-1}
+          title={`轮换界面主题（当前：${getUiLayoutLabel(uiLayoutMode)}）[F4]`}
           aria-label="切换视图主题"
           onClick={(e) => {
             e.currentTarget.blur();
-            onChangeUiLayoutMode(uiLayoutMode === 'spore' ? 'workstation' : 'spore');
+            onChangeUiLayoutMode(NEXT_UI_LAYOUT_MODE[uiLayoutMode]);
           }}
           className={`h-8 rounded-xs border text-[10px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
             iconOnlyMode ? 'w-8 px-0' : 'px-2'
@@ -2158,6 +2221,15 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                     </button>
                   </section>
 
+                  {/* Explicit Render Style & Multiphase Fluid Selectors */}
+                  <section className="rounded-xs border border-slate-800 bg-[#0b101d] p-2.5">
+                    <RenderStyleControls
+                      config={config}
+                      onUpdateConfig={onUpdateConfig}
+                      testIdPrefix="mobile-geo-render"
+                    />
+                  </section>
+
                   {/* Terrain Overlay Field */}
                   <section data-radial-group="overlay" className="space-y-2">
                     <h3 className="text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
@@ -2317,12 +2389,10 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
 
                     <button
                       type="button"
-                      title={uiLayoutMode === 'spore' ? '切至工作台 [F4]' : 'Spore 视图 [F4]'}
+                      title={`轮换至：${getUiLayoutLabel(NEXT_UI_LAYOUT_MODE[uiLayoutMode])} [F4]`}
                       aria-label="切换视图主题"
                       onClick={() => {
-                        onChangeUiLayoutMode(
-                          uiLayoutMode === 'spore' ? 'workstation' : 'spore',
-                        );
+                        onChangeUiLayoutMode(NEXT_UI_LAYOUT_MODE[uiLayoutMode]);
                         closeSheet();
                       }}
                       className="min-h-11 px-2.5 rounded-xs border border-cyan-500/60 bg-cyan-950/60 text-xs text-cyan-100 flex items-center justify-center gap-2 cursor-pointer"
@@ -2330,7 +2400,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                       <LayoutGrid className="w-4 h-4 shrink-0" />
                       {!iconOnlyMode && (
                         <span className="truncate">
-                          {uiLayoutMode === 'spore' ? '切工作台 [F4]' : 'Spore [F4]'}
+                          切{getUiLayoutLabel(NEXT_UI_LAYOUT_MODE[uiLayoutMode]).slice(0, 4)} [F4]
                         </span>
                       )}
                     </button>
@@ -3941,13 +4011,11 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
 
               <button
                 type="button"
-                onClick={() =>
-                  onChangeUiLayoutMode(uiLayoutMode === 'spore' ? 'workstation' : 'spore')
-                }
+                onClick={() => onChangeUiLayoutMode(NEXT_UI_LAYOUT_MODE[uiLayoutMode])}
                 className="h-9 px-2 rounded-xs border border-cyan-500/60 bg-cyan-950/60 text-cyan-100 flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Spore [F4]</span>
+                <span className="truncate">换主题 [F4]</span>
               </button>
 
               <button

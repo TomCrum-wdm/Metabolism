@@ -23,6 +23,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { PagedScrollContainer } from './PagedScrollbar';
 import { SandboxConfig } from '../engine/webgpuScene';
 import {
   FVM_RESOLUTION_PRESETS,
@@ -415,7 +416,13 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
       </div>
 
       {/* Scrollable Body */}
-      <div className="p-2.5 space-y-2 overflow-y-auto text-[11px]">
+      <PagedScrollContainer
+        outwardSide="left"
+        pagerPlacement="footer"
+        testId="metabolism-panel-scroller"
+        className="flex-1 min-h-0"
+        viewportClassName="p-2.5 space-y-2 text-[11px]"
+      >
         {/* TAB 1: CYCLE DIAGRAM & 3D FIELD VISUALIZATION */}
         {activeTab === 'cycle' && (
           <>
@@ -1314,7 +1321,7 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
             </div>
           </>
         )}
-      </div>
+      </PagedScrollContainer>
     </aside>
   );
 };

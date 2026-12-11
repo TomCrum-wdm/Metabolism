@@ -4,7 +4,7 @@ export interface AppVersionInfo {
   buildTime: string;
 }
 
-export const DEFAULT_APP_VERSION = '0.1.0';
+export const DEFAULT_APP_VERSION = '0.1.2';
 
 export const APP_VERSION: string =
   typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : DEFAULT_APP_VERSION;

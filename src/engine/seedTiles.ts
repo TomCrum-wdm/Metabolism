@@ -533,6 +533,9 @@ export interface StartColorBlockTheme {
   surfaceClass: string;
   titleClass: string;
   indexClass: string;
+  lightSurfaceClass: string;
+  lightTitleClass: string;
+  lightIndexClass: string;
 }
 
 export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
@@ -545,6 +548,10 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-sky-400/70 bg-gradient-to-br from-[#0b2a4a] via-[#0a1d38] to-[#081529] hover:border-sky-300',
     titleClass: 'text-sky-50',
     indexClass: 'text-sky-300',
+    lightSurfaceClass:
+      'border-sky-600/65 bg-gradient-to-br from-sky-100 via-sky-50 to-white hover:border-sky-700',
+    lightTitleClass: 'text-sky-950',
+    lightIndexClass: 'text-sky-700',
   },
   {
     id: 'scale_gravity',
@@ -555,6 +562,10 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-cyan-400/65 bg-gradient-to-br from-[#08303b] via-[#09232c] to-[#071920] hover:border-cyan-300',
     titleClass: 'text-cyan-50',
     indexClass: 'text-cyan-300',
+    lightSurfaceClass:
+      'border-cyan-600/65 bg-gradient-to-br from-cyan-100 via-cyan-50 to-white hover:border-cyan-700',
+    lightTitleClass: 'text-cyan-950',
+    lightIndexClass: 'text-cyan-700',
   },
   {
     id: 'hydro_voxel',
@@ -565,6 +576,10 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-amber-400/65 bg-gradient-to-br from-[#3a2508] via-[#281908] to-[#1a1106] hover:border-amber-300',
     titleClass: 'text-amber-50',
     indexClass: 'text-amber-300',
+    lightSurfaceClass:
+      'border-amber-600/65 bg-gradient-to-br from-amber-100 via-amber-50 to-white hover:border-amber-700',
+    lightTitleClass: 'text-amber-950',
+    lightIndexClass: 'text-amber-800',
   },
   {
     id: 'layout_camera',
@@ -575,6 +590,10 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-violet-400/65 bg-gradient-to-br from-[#29174a] via-[#1d1137] to-[#130c26] hover:border-violet-300',
     titleClass: 'text-violet-50',
     indexClass: 'text-violet-300',
+    lightSurfaceClass:
+      'border-violet-600/65 bg-gradient-to-br from-violet-100 via-violet-50 to-white hover:border-violet-700',
+    lightTitleClass: 'text-violet-950',
+    lightIndexClass: 'text-violet-700',
   },
   {
     id: 'quality_render',
@@ -585,6 +604,10 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-emerald-400/65 bg-gradient-to-br from-[#093427] via-[#08241c] to-[#061813] hover:border-emerald-300',
     titleClass: 'text-emerald-50',
     indexClass: 'text-emerald-300',
+    lightSurfaceClass:
+      'border-emerald-600/65 bg-gradient-to-br from-emerald-100 via-emerald-50 to-white hover:border-emerald-700',
+    lightTitleClass: 'text-emerald-950',
+    lightIndexClass: 'text-emerald-700',
   },
   {
     id: 'codec_companion',
@@ -595,6 +618,10 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-rose-400/65 bg-gradient-to-br from-[#3f1123] via-[#2b0c19] to-[#1d0811] hover:border-rose-300',
     titleClass: 'text-rose-50',
     indexClass: 'text-rose-300',
+    lightSurfaceClass:
+      'border-rose-600/65 bg-gradient-to-br from-rose-100 via-rose-50 to-white hover:border-rose-700',
+    lightTitleClass: 'text-rose-950',
+    lightIndexClass: 'text-rose-700',
   },
   {
     id: 'settings',
@@ -605,6 +632,10 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-indigo-400/65 bg-gradient-to-br from-[#1b2152] via-[#13183d] to-[#0d112b] hover:border-indigo-300',
     titleClass: 'text-indigo-50',
     indexClass: 'text-indigo-300',
+    lightSurfaceClass:
+      'border-indigo-600/65 bg-gradient-to-br from-indigo-100 via-indigo-50 to-white hover:border-indigo-700',
+    lightTitleClass: 'text-indigo-950',
+    lightIndexClass: 'text-indigo-700',
   },
   {
     id: 'browser',
@@ -615,6 +646,10 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-fuchsia-400/65 bg-gradient-to-br from-[#381347] via-[#260e31] to-[#190922] hover:border-fuchsia-300',
     titleClass: 'text-fuchsia-50',
     indexClass: 'text-fuchsia-300',
+    lightSurfaceClass:
+      'border-fuchsia-600/65 bg-gradient-to-br from-fuchsia-100 via-fuchsia-50 to-white hover:border-fuchsia-700',
+    lightTitleClass: 'text-fuchsia-950',
+    lightIndexClass: 'text-fuchsia-700',
   },
   {
     id: 'help',
@@ -625,6 +660,10 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-orange-400/65 bg-gradient-to-br from-[#3d1d09] via-[#291407] to-[#1b0d05] hover:border-orange-300',
     titleClass: 'text-orange-50',
     indexClass: 'text-orange-300',
+    lightSurfaceClass:
+      'border-orange-600/65 bg-gradient-to-br from-orange-100 via-orange-50 to-white hover:border-orange-700',
+    lightTitleClass: 'text-orange-950',
+    lightIndexClass: 'text-orange-700',
   },
   {
     id: 'fullscreen_pwa',
@@ -635,8 +674,189 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
       'border-teal-400/70 bg-gradient-to-br from-[#093634] via-[#082424] to-[#061818] hover:border-teal-300',
     titleClass: 'text-teal-50',
     indexClass: 'text-teal-300',
+    lightSurfaceClass:
+      'border-teal-600/65 bg-gradient-to-br from-teal-100 via-teal-50 to-white hover:border-teal-700',
+    lightTitleClass: 'text-teal-950',
+    lightIndexClass: 'text-teal-700',
   },
 ];
+
+export type TitleStartDensityMode =
+  | 'minimal'
+  | 'dense'
+  | 'orbital_glass'
+  | 'swiss_editorial'
+  | 'arcade_voxel'
+  | 'biolab_console'
+  | 'macos_dock'
+  | 'constructivism'
+  | 'scifi_command'
+  | 'spore_galaxy'
+  | 'planetary_atlas'
+  | 'astronomical_codex';
+
+export type TitleAppearanceMode = 'light' | 'dark';
+
+export const DEFAULT_TITLE_APPEARANCE_MODE: TitleAppearanceMode = 'dark';
+const TITLE_APPEARANCE_STORAGE_KEY = 'metabolism_title_appearance_mode_v1';
+
+export function loadTitleAppearanceMode(): TitleAppearanceMode {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_TITLE_APPEARANCE_MODE;
+    const raw = localStorage.getItem(TITLE_APPEARANCE_STORAGE_KEY);
+    return raw === 'light' || raw === 'dark' ? raw : DEFAULT_TITLE_APPEARANCE_MODE;
+  } catch {
+    return DEFAULT_TITLE_APPEARANCE_MODE;
+  }
+}
+
+export function saveTitleAppearanceMode(mode: TitleAppearanceMode): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(TITLE_APPEARANCE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export interface TitleUiStyleSpec {
+  id: TitleStartDensityMode;
+  label: string;
+  shortLabel: string;
+  desc: string;
+  accentHex: string;
+}
+
+export const TITLE_UI_STYLE_SPECS: ReadonlyArray<TitleUiStyleSpec> = [
+  {
+    id: 'minimal',
+    label: '极简色块',
+    shortLabel: '极简磁贴',
+    desc: '5 张高对比撞色架构磁贴，支持白天/黑夜切换',
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'dense',
+    label: '全能控制台',
+    shortLabel: '全能控制台',
+    desc: '10 块工程参数控制台，直调种子/重力/水圈/画质',
+    accentHex: '#8b5cf6',
+  },
+  {
+    id: 'orbital_glass',
+    label: '极光星环玻璃',
+    shortLabel: '极光玻璃',
+    desc: '半透磨砂星环视窗与悬浮极光微光卡组',
+    accentHex: '#22d3ee',
+  },
+  {
+    id: 'swiss_editorial',
+    label: '瑞士包豪斯网格',
+    shortLabel: '瑞士海报',
+    desc: '严谨包豪斯网格字排与朱红/钴蓝几何色块',
+    accentHex: '#dc2626',
+  },
+  {
+    id: 'arcade_voxel',
+    label: '像素卡带街机',
+    shortLabel: '街机像素',
+    desc: '硬朗直角投影与高饱和卡带按键阵列',
+    accentHex: '#facc15',
+  },
+  {
+    id: 'biolab_console',
+    label: '生物耗散仪器台',
+    shortLabel: '生物耗散',
+    desc: '湿实验仪表矩阵、耗散通道读数与标定面板',
+    accentHex: '#10b981',
+  },
+  {
+    id: 'macos_dock',
+    label: '空间视窗 + Dock',
+    shortLabel: '桌面视窗',
+    desc: '左侧导航栏主窗口配底部悬浮应用 Dock 启动坞',
+    accentHex: '#6366f1',
+  },
+  {
+    id: 'constructivism',
+    label: '构成主义海报',
+    shortLabel: '构成主义',
+    desc: '构成主义朱红/赭石几何楔块、粗墨结构线与斜切版式',
+    accentHex: '#b91c1c',
+  },
+  {
+    id: 'scifi_command',
+    label: '星舰科幻指令台',
+    shortLabel: '科幻主义',
+    desc: '切角全息战情框、扫描雷达圈与舰桥遥测矩阵',
+    accentHex: '#06b6d4',
+  },
+  {
+    id: 'spore_galaxy',
+    label: '孢子旋臂银河',
+    shortLabel: '银河系',
+    desc: '高精多旋臂交互银河星图，可浏览恒星系与航线跃迁',
+    accentHex: '#e879f9',
+  },
+  {
+    id: 'planetary_atlas',
+    label: '行星剖面仪轨',
+    shortLabel: '星球仪轨',
+    desc: '巨幅行星天体中心舞台、圈层剖面条与实时参数微调',
+    accentHex: '#3b82f6',
+  },
+  {
+    id: 'astronomical_codex',
+    label: '铜版炼金星盘',
+    shortLabel: '铜版星盘',
+    desc: '金箔刻线星盘、铜绿分度环与古典天文手稿',
+    accentHex: '#d97706',
+  },
+];
+
+export const NEW_FIVE_UI_STYLE_IDS: ReadonlyArray<TitleStartDensityMode> = [
+  'orbital_glass',
+  'swiss_editorial',
+  'arcade_voxel',
+  'biolab_console',
+  'macos_dock',
+];
+
+export const COSMIC_FIVE_UI_STYLE_IDS: ReadonlyArray<TitleStartDensityMode> = [
+  'constructivism',
+  'scifi_command',
+  'spore_galaxy',
+  'planetary_atlas',
+  'astronomical_codex',
+];
+
+export const DEFAULT_TITLE_DENSITY_MODE: TitleStartDensityMode = 'minimal';
+const TITLE_DENSITY_STORAGE_KEY = 'metabolism_title_density_mode_v1';
+
+const VALID_TITLE_DENSITY_SET = new Set<string>(
+  TITLE_UI_STYLE_SPECS.map((s) => s.id),
+);
+
+export function loadTitleDensityMode(): TitleStartDensityMode {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_TITLE_DENSITY_MODE;
+    const raw = localStorage.getItem(TITLE_DENSITY_STORAGE_KEY);
+    return raw && VALID_TITLE_DENSITY_SET.has(raw)
+      ? (raw as TitleStartDensityMode)
+      : DEFAULT_TITLE_DENSITY_MODE;
+  } catch {
+    return DEFAULT_TITLE_DENSITY_MODE;
+  }
+}
+
+export function saveTitleDensityMode(mode: TitleStartDensityMode): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(TITLE_DENSITY_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 /**
  * Ensures the main title launcher renders zero 3D/WebGPU/WebGL content until the user

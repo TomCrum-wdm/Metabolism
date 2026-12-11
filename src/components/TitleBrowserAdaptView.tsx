@@ -24,7 +24,10 @@ import {
 import { useAppUpdate } from '../pwa/useAppUpdate';
 import { PWAInstallButton } from './PWAInstallButton';
 
+import { TitleAppearanceMode } from '../engine/seedTiles';
+
 interface TitleBrowserAdaptViewProps {
+  appearanceMode?: TitleAppearanceMode;
   browserAdaptConfig?: Partial<BrowserAdaptConfig>;
   browserCaps?: BrowserCapabilities;
   fullscreenMode: FullscreenRuntimeMode;
@@ -93,6 +96,7 @@ const ADAPT_ITEMS: ReadonlyArray<{
 ];
 
 export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
+  appearanceMode = 'dark',
   browserAdaptConfig,
   browserCaps,
   fullscreenMode,
@@ -106,6 +110,13 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
   const adaptCfg = resolveBrowserAdaptConfig(browserAdaptConfig);
   const caps = browserCaps ?? detectBrowserCapabilities();
   const appUpdate = useAppUpdate();
+  const isLight = appearanceMode === 'light';
+  const cardCls = isLight
+    ? 'rounded-sm border border-slate-300 bg-white p-4 space-y-3 shadow-xs'
+    : 'rounded-sm border border-slate-800 bg-[#0b111e] p-4 space-y-3';
+  const subBtnCls = isLight
+    ? 'h-9 px-3 rounded-xs border border-slate-300 bg-slate-50 hover:border-sky-600 text-xs font-medium text-slate-900 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors'
+    : 'h-9 px-3 rounded-xs border border-slate-700 bg-[#070b14] hover:border-sky-400/80 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors';
 
   const containerLabel = caps.isStandalonePwa
     ? 'PWA 独立应用窗口'
@@ -133,37 +144,41 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
     >
       {/* Left Column: Runtime Diagnostics & Instant Browser Actions */}
       <div className="lg:col-span-5 space-y-4">
-        <div className="rounded-sm border border-slate-800 bg-[#0b111e] p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+        <div className={cardCls}>
+          <div
+            className={`flex items-center justify-between gap-2 pb-2 border-b ${
+              isLight ? 'border-slate-200' : 'border-slate-800/80'
+            }`}
+          >
             <div className="flex items-center gap-2 min-w-0">
-              <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
-              <h2 className="font-display text-sm font-semibold text-white truncate">
+              <ShieldCheck className={`w-4 h-4 shrink-0 ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`} />
+              <h2 className={`font-display text-sm font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
                 当前运行环境诊断
               </h2>
             </div>
-            <span className="font-mono-tabular text-[11px] text-cyan-300 shrink-0">
+            <span className={`font-mono-tabular text-[11px] shrink-0 ${isLight ? 'text-cyan-800' : 'text-cyan-300'}`}>
               v{appUpdate.current.version}
             </span>
           </div>
 
           <dl className="grid grid-cols-2 gap-y-2.5 gap-x-3 text-xs font-mono-tabular">
             <div>
-              <dt className="text-[11px] text-slate-400">运行容器</dt>
-              <dd className="text-slate-100 mt-0.5 truncate">{containerLabel}</dd>
+              <dt className={`text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>运行容器</dt>
+              <dd className={`mt-0.5 truncate ${isLight ? 'text-slate-900' : 'text-slate-100'}`}>{containerLabel}</dd>
             </div>
             <div>
-              <dt className="text-[11px] text-slate-400">全屏通道</dt>
-              <dd className="text-emerald-300 mt-0.5 truncate">{fullscreenLabel}</dd>
+              <dt className={`text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>全屏通道</dt>
+              <dd className={`mt-0.5 truncate ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`}>{fullscreenLabel}</dd>
             </div>
             <div>
-              <dt className="text-[11px] text-slate-400">实时视口</dt>
-              <dd className="text-slate-200 mt-0.5">
+              <dt className={`text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>实时视口</dt>
+              <dd className={`mt-0.5 ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>
                 {caps.viewportWidth} × {caps.viewportHeight}
               </dd>
             </div>
             <div>
-              <dt className="text-[11px] text-slate-400">离线应用服务</dt>
-              <dd className="text-sky-300 mt-0.5">
+              <dt className={`text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>离线应用服务</dt>
+              <dd className={`mt-0.5 ${isLight ? 'text-sky-700' : 'text-sky-300'}`}>
                 {appUpdate.offlineReady || appUpdate.swRegistered
                   ? 'Service Worker 就绪'
                   : '在线运行'}
@@ -172,8 +187,8 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
           </dl>
         </div>
 
-        <div className="rounded-sm border border-slate-800 bg-[#0b111e] p-4 space-y-3">
-          <h3 className="font-display text-sm font-semibold text-white">
+        <div className={cardCls}>
+          <h3 className={`font-display text-sm font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}>
             视口接管与分发工具
           </h3>
 
@@ -185,8 +200,12 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
                 onClick={onToggleFullscreen}
                 className={`h-9 px-3 rounded-xs border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
                   fullscreenMode !== 'off'
-                    ? 'border-emerald-400/80 bg-emerald-950/60 text-emerald-100'
-                    : 'border-cyan-500/60 bg-cyan-950/45 hover:bg-cyan-900/60 text-cyan-100'
+                    ? isLight
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-emerald-400/80 bg-emerald-950/60 text-emerald-100'
+                    : isLight
+                      ? 'border-cyan-600 bg-cyan-50 hover:bg-cyan-100 text-cyan-900'
+                      : 'border-cyan-500/60 bg-cyan-950/45 hover:bg-cyan-900/60 text-cyan-100'
                 }`}
               >
                 {fullscreenMode !== 'off' ? (
@@ -203,9 +222,9 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
                 type="button"
                 data-testid="browser-view-share-btn"
                 onClick={onOpenShare}
-                className="h-9 px-3 rounded-xs border border-slate-700 bg-[#070b14] hover:border-sky-400/80 text-xs font-medium text-slate-100 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                className={subBtnCls}
               >
-                <Share2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <Share2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
                 <span>智能分享</span>
               </button>
             )}
@@ -225,14 +244,16 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
               }}
               className={`h-9 px-3 rounded-xs border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
                 copiedUrl
-                  ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
-                  : 'border-slate-700 bg-[#070b14] hover:border-slate-500 text-slate-200'
+                  ? isLight
+                    ? 'border-emerald-600 bg-emerald-100 text-emerald-900'
+                    : 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
+                  : subBtnCls
               }`}
             >
               {copiedUrl ? (
                 <Check className="w-3.5 h-3.5 shrink-0" />
               ) : (
-                <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <Copy className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-600' : 'text-slate-400'}`} />
               )}
               <span>{copiedUrl ? '已复制链接' : '复制直达链'}</span>
             </button>
@@ -241,9 +262,9 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
               href={launchUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="h-9 px-3 rounded-xs border border-slate-700 bg-[#070b14] hover:border-sky-400/80 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              className={subBtnCls}
             >
-              <ExternalLink className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <ExternalLink className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
               <span>新标签页打开</span>
             </a>
 
@@ -251,10 +272,10 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
               type="button"
               disabled={appUpdate.status === 'checking'}
               onClick={() => void appUpdate.checkForUpdates()}
-              className="h-9 px-3 rounded-xs border border-slate-700 bg-[#070b14] hover:border-cyan-400/80 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              className={subBtnCls}
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 text-cyan-400 shrink-0 ${
+                className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-cyan-700' : 'text-cyan-400'} ${
                   appUpdate.status === 'checking' ? 'animate-spin' : ''
                 }`}
               />
@@ -277,7 +298,11 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
             </button>
           )}
 
-          <p className="text-[11px] font-mono-tabular text-slate-400 pt-1 border-t border-slate-800/80">
+          <p
+            className={`text-[11px] font-mono-tabular pt-1 border-t ${
+              isLight ? 'text-slate-600 border-slate-200' : 'text-slate-400 border-slate-800/80'
+            }`}
+          >
             构建批次 {appUpdate.current.buildId} · {formatShortBuildStamp(appUpdate.current.buildTime)} ·{' '}
             {appUpdate.statusText}
           </p>
@@ -285,13 +310,21 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
       </div>
 
       {/* Right Column: Precision Browser Guard Toggles */}
-      <div className="lg:col-span-7 rounded-sm border border-slate-800 bg-[#0b111e] p-4 flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-3 pb-2 border-b border-slate-800/80">
+      <div
+        className={`lg:col-span-7 rounded-sm border p-4 flex flex-col gap-3 ${
+          isLight ? 'border-slate-300 bg-white shadow-xs' : 'border-slate-800 bg-[#0b111e]'
+        }`}
+      >
+        <div
+          className={`flex items-center justify-between gap-3 pb-2 border-b ${
+            isLight ? 'border-slate-200' : 'border-slate-800/80'
+          }`}
+        >
           <div>
-            <h2 className="font-display text-sm font-semibold text-white">
+            <h2 className={`font-display text-sm font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}>
               防误触与浏览器精密防护策略
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
               即时作用于当前网页容器并自动持久化保存
             </p>
           </div>
@@ -302,9 +335,13 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
               onPatchBrowserAdapt({ ...DEFAULT_BROWSER_ADAPT_CONFIG });
               onResetBrowserAdapt();
             }}
-            className="h-8 px-3 rounded-xs border border-slate-700 bg-[#070b14] hover:border-cyan-400/80 text-xs text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className={`h-8 px-3 rounded-xs border text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              isLight
+                ? 'border-slate-300 bg-slate-50 hover:border-cyan-600 text-slate-900'
+                : 'border-slate-700 bg-[#070b14] hover:border-cyan-400/80 text-slate-200'
+            }`}
           >
-            <RotateCcw className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <RotateCcw className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`} />
             <span>全部开启推荐</span>
           </button>
         </div>
@@ -317,15 +354,19 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
                 key={item.key}
                 className={`rounded-xs border p-3 flex items-start justify-between gap-3 cursor-pointer transition-colors ${
                   checked
-                    ? 'border-cyan-500/45 bg-[#0f192d]'
-                    : 'border-slate-800 bg-[#070b14] hover:border-slate-700'
+                    ? isLight
+                      ? 'border-cyan-600/70 bg-cyan-50/90'
+                      : 'border-cyan-500/45 bg-[#0f192d]'
+                    : isLight
+                      ? 'border-slate-300 bg-slate-50 hover:border-slate-400'
+                      : 'border-slate-800 bg-[#070b14] hover:border-slate-700'
                 }`}
               >
                 <div className="min-w-0">
-                  <span className="text-xs font-semibold text-slate-100 block">
+                  <span className={`text-xs font-semibold block ${isLight ? 'text-slate-950' : 'text-slate-100'}`}>
                     {item.title}
                   </span>
-                  <span className="text-[11px] text-slate-400 leading-relaxed block mt-1">
+                  <span className={`text-[11px] leading-relaxed block mt-1 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                     {item.desc}
                   </span>
                 </div>
@@ -334,19 +375,27 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
                   data-testid={`title-browser-${item.key}`}
                   checked={checked}
                   onChange={(e) => onPatchBrowserAdapt({ [item.key]: e.target.checked })}
-                  className="accent-cyan-400 cursor-pointer shrink-0 mt-0.5 w-4 h-4"
+                  className="accent-cyan-500 cursor-pointer shrink-0 mt-0.5 w-4 h-4"
                 />
               </label>
             );
           })}
         </div>
-        <div className="rounded-xs border border-slate-800 bg-[#070b14] p-3 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+        <div
+          className={`rounded-xs border p-3 space-y-3 ${
+            isLight ? 'border-slate-300 bg-slate-50' : 'border-slate-800 bg-[#070b14]'
+          }`}
+        >
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 pb-2 border-b ${
+              isLight ? 'border-slate-200' : 'border-slate-800/80'
+            }`}
+          >
             <div>
-              <span className="text-xs font-semibold text-cyan-200 block">
+              <span className={`text-xs font-semibold block ${isLight ? 'text-cyan-800' : 'text-cyan-200'}`}>
                 右键与长按分级触发阈值
               </span>
-              <span className="text-[11px] text-slate-400 block mt-0.5">
+              <span className={`text-[11px] block mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                 相机 / 运动 / 物理场 / 工具等多功能按钮保持秒开；普通按钮与空白界面拉长阈值防止误触
               </span>
             </div>
@@ -386,7 +435,11 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
                   key={preset.label}
                   type="button"
                   onClick={() => onPatchBrowserAdapt(preset.patch)}
-                  className="h-6 px-2 rounded-xs border border-slate-700 bg-[#0b111e] hover:border-cyan-400 text-[10.5px] text-slate-200 cursor-pointer whitespace-nowrap"
+                  className={`h-6 px-2 rounded-xs border text-[10.5px] cursor-pointer whitespace-nowrap ${
+                    isLight
+                      ? 'border-slate-300 bg-white hover:border-cyan-600 text-slate-900'
+                      : 'border-slate-700 bg-[#0b111e] hover:border-cyan-400 text-slate-200'
+                  }`}
                 >
                   {preset.label}
                 </button>
@@ -397,8 +450,8 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <label className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-300">滑动拦截判定距离</span>
-                <span className="font-mono-tabular text-amber-300">
+                <span className={isLight ? 'text-slate-800' : 'text-slate-300'}>滑动拦截判定距离</span>
+                <span className={`font-mono-tabular ${isLight ? 'text-amber-700 font-semibold' : 'text-amber-300'}`}>
                   {adaptCfg.swipeGuardDistancePx} px
                 </span>
               </div>
@@ -418,8 +471,8 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
 
             <label className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-300">特殊多功能按钮长按阈值</span>
-                <span className="font-mono-tabular text-cyan-300">
+                <span className={isLight ? 'text-slate-800' : 'text-slate-300'}>特殊多功能按钮长按阈值</span>
+                <span className={`font-mono-tabular ${isLight ? 'text-cyan-800 font-semibold' : 'text-cyan-300'}`}>
                   {adaptCfg.specialButtonTriggerMs} ms
                 </span>
               </div>
@@ -439,8 +492,8 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
 
             <label className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-300">普通按钮 / 空白区长按阈值</span>
-                <span className="font-mono-tabular text-emerald-300">
+                <span className={isLight ? 'text-slate-800' : 'text-slate-300'}>普通按钮 / 空白区长按阈值</span>
+                <span className={`font-mono-tabular ${isLight ? 'text-emerald-700 font-semibold' : 'text-emerald-300'}`}>
                   {adaptCfg.generalContextTriggerMs} ms
                 </span>
               </div>
@@ -460,8 +513,8 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
 
             <label className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-300">普通按钮 / 空白区右键按住阈值</span>
-                <span className="font-mono-tabular text-sky-300">
+                <span className={isLight ? 'text-slate-800' : 'text-slate-300'}>普通按钮 / 空白区右键按住阈值</span>
+                <span className={`font-mono-tabular ${isLight ? 'text-sky-700 font-semibold' : 'text-sky-300'}`}>
                   {adaptCfg.generalRightClickHoldMs} ms
                 </span>
               </div>

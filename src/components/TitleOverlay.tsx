@@ -18,6 +18,7 @@ import {
   LayoutGrid,
   Maximize2,
   Minimize2,
+  Moon,
   Pencil,
   Play,
   Plus,
@@ -28,6 +29,7 @@ import {
   Shuffle,
   SlidersHorizontal,
   Star,
+  Sun,
   Trash2,
   Volume2,
   VolumeX,
@@ -58,13 +60,20 @@ import { RenderQualityPreset } from '../engine/renderQuality';
 import {
   createCustomSeedTile,
   loadSeedTiles,
+  loadTitleAppearanceMode,
+  loadTitleDensityMode,
   MAIN_LAUNCHER_TILE_SPECS,
   PlanetTileItem,
   resetStarterTiles,
   saveSeedTiles,
+  saveTitleAppearanceMode,
+  saveTitleDensityMode,
   START_COLOR_BLOCK_THEMES,
   StartColorBlockId,
   StartColorBlockTheme,
+  TITLE_UI_STYLE_SPECS,
+  TitleAppearanceMode,
+  TitleStartDensityMode,
   TitleSubmenuId,
 } from '../engine/seedTiles';
 import {
@@ -81,6 +90,7 @@ import { NumericCadInput } from './NumericCadInput';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TitleBrowserAdaptView } from './TitleBrowserAdaptView';
 import { TitleHelpView } from './TitleHelpView';
+import { TitleUiStyleViews } from './TitleUiStyleViews';
 
 interface TitleOverlayProps {
   saves: PlanetSaveSummary[];
@@ -199,10 +209,24 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onOpenShare,
 }) => {
   const [activeSubmenu, setActiveSubmenu] = useState<TitleSubmenuId | null>(null);
+  const [densityMode, setDensityMode] = useState<TitleStartDensityMode>(() =>
+    loadTitleDensityMode(),
+  );
+  const [appearanceMode, setAppearanceMode] = useState<TitleAppearanceMode>(() =>
+    loadTitleAppearanceMode(),
+  );
   const [worldsTab, setWorldsTab] = useState<WorldsSubTab>(() =>
     saves.length > 0 ? 'saves' : 'presets',
   );
   const manualTabPickedRef = useRef(false);
+
+  useEffect(() => {
+    saveTitleDensityMode(densityMode);
+  }, [densityMode]);
+
+  useEffect(() => {
+    saveTitleAppearanceMode(appearanceMode);
+  }, [appearanceMode]);
 
   useEffect(() => {
     if (!manualTabPickedRef.current && saves.length > 0) {
@@ -426,27 +450,159 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     backendInfo?.backend ??
     (typeof navigator !== 'undefined' && 'gpu' in navigator ? 'WebGPU' : 'WebGL2');
 
+  const activeStyleSpec = useMemo(
+    () => TITLE_UI_STYLE_SPECS.find((s) => s.id === densityMode) ?? TITLE_UI_STYLE_SPECS[0],
+    [densityMode],
+  );
+  const isLight = appearanceMode === 'light';
+  const toggleAppearanceMode = () =>
+    setAppearanceMode((prev) => (prev === 'light' ? 'dark' : 'light'));
+
+  const isEditorialLight =
+    isLight && (densityMode === 'swiss_editorial' || densityMode === 'constructivism');
+
+  const tileStyle = (id: StartColorBlockId) => {
+    const t = START_THEME_MAP[id];
+    return {
+      surface: isLight ? t.lightSurfaceClass : t.surfaceClass,
+      title: isLight ? t.lightTitleClass : t.titleClass,
+      index: isLight ? t.lightIndexClass : t.indexClass,
+    };
+  };
+
+  const rootBgClass =
+    activeSubmenu !== null
+      ? isLight
+        ? 'bg-[#f3f6fb] text-slate-950'
+        : 'bg-[#060912] text-slate-100'
+      : isLight
+        ? densityMode === 'swiss_editorial'
+          ? 'bg-[#f4f1ea] text-stone-950'
+          : densityMode === 'constructivism'
+            ? 'bg-[#ebe5d6] text-neutral-950'
+            : densityMode === 'orbital_glass'
+              ? 'bg-[#e6f0fa] text-slate-900'
+              : densityMode === 'arcade_voxel'
+                ? 'bg-[#fdf6d8] text-slate-950'
+                : densityMode === 'biolab_console'
+                  ? 'bg-[#e9f5ef] text-emerald-950'
+                  : densityMode === 'macos_dock'
+                    ? 'bg-[#edf2f7] text-slate-900'
+                    : densityMode === 'scifi_command'
+                      ? 'bg-[#e6f1f8] text-slate-950'
+                      : densityMode === 'spore_galaxy'
+                        ? 'bg-[#eef2fb] text-slate-900'
+                        : densityMode === 'planetary_atlas'
+                          ? 'bg-[#e9f0f7] text-slate-900'
+                          : densityMode === 'astronomical_codex'
+                            ? 'bg-[#f5ebd9] text-stone-950'
+                            : 'bg-[#eef3f9] text-slate-950'
+        : densityMode === 'swiss_editorial'
+          ? 'bg-[#121110] text-stone-100'
+          : densityMode === 'constructivism'
+            ? 'bg-[#171311] text-stone-100'
+            : densityMode === 'biolab_console'
+              ? 'bg-[#030d0a] text-emerald-50'
+              : densityMode === 'arcade_voxel'
+                ? 'bg-[#0b061a] text-slate-100'
+                : densityMode === 'scifi_command'
+                  ? 'bg-[#030914] text-cyan-50'
+                  : densityMode === 'spore_galaxy'
+                    ? 'bg-[#050314] text-indigo-50'
+                    : densityMode === 'planetary_atlas'
+                      ? 'bg-[#040b18] text-slate-100'
+                      : densityMode === 'astronomical_codex'
+                        ? 'bg-[#0d0a08] text-amber-50'
+                        : 'bg-[#060912] text-slate-100';
+
+  const headerChromeClass = isLight
+    ? densityMode === 'constructivism'
+      ? 'rounded-none border-2 border-neutral-950 bg-[#f6f1e4] text-neutral-950 shadow-[4px_4px_0_#111111]'
+      : densityMode === 'swiss_editorial'
+        ? 'rounded-none border-2 border-stone-900 bg-white text-stone-950 shadow-[4px_4px_0_#1c1917]'
+        : densityMode === 'orbital_glass' ||
+            densityMode === 'macos_dock' ||
+            densityMode === 'spore_galaxy' ||
+            densityMode === 'planetary_atlas'
+          ? 'rounded-xl border border-slate-300/90 bg-white/85 backdrop-blur-md text-slate-950 shadow-xs'
+          : densityMode === 'arcade_voxel'
+            ? 'rounded-none border-2 border-slate-900 bg-[#fffdf2] text-slate-950 shadow-[4px_4px_0_#7c3aed]'
+            : densityMode === 'biolab_console'
+              ? 'rounded-sm border border-emerald-700/45 bg-white/95 text-emerald-950 shadow-xs'
+              : densityMode === 'scifi_command'
+                ? 'rounded-xs border border-cyan-700/55 bg-white/95 text-slate-950'
+                : densityMode === 'astronomical_codex'
+                  ? 'rounded-sm border border-amber-800/45 bg-[#fbf5ea] text-stone-950'
+                  : 'rounded-sm border border-slate-300 bg-white/95 text-slate-950 shadow-xs'
+    : densityMode === 'constructivism'
+      ? 'rounded-none border-2 border-amber-400/60 bg-[#1c1613] text-stone-100 shadow-[4px_4px_0_#dc2626]'
+      : densityMode === 'swiss_editorial'
+        ? 'rounded-none border-2 border-stone-500/80 bg-[#1a1816] text-stone-100 shadow-[4px_4px_0_#dc2626]'
+        : densityMode === 'orbital_glass'
+          ? 'rounded-xl border border-cyan-300/25 bg-[#09182d]/65 backdrop-blur-md'
+          : densityMode === 'arcade_voxel'
+            ? 'rounded-none border-2 border-yellow-300/70 bg-[#120b29] shadow-[4px_4px_0_#2e1065]'
+            : densityMode === 'biolab_console'
+              ? 'rounded-sm border border-emerald-500/40 bg-[#051b14]/95'
+              : densityMode === 'macos_dock' ||
+                  densityMode === 'spore_galaxy' ||
+                  densityMode === 'planetary_atlas'
+                ? 'rounded-xl border border-slate-400/25 bg-[#0a1328]/85 backdrop-blur-md'
+                : densityMode === 'scifi_command'
+                  ? 'rounded-xs border border-cyan-400/45 bg-[#04101d]/95'
+                  : densityMode === 'astronomical_codex'
+                    ? 'rounded-sm border border-amber-500/45 bg-[#161009]/95'
+                    : 'rounded-sm border border-slate-700/70 bg-[#0b1222]/95';
+
   return (
     <div
       data-testid="title-launcher"
-      className="fixed inset-0 z-20 flex flex-col bg-[#060912] text-slate-100 overflow-hidden select-none"
+      data-ui-style={densityMode}
+      data-appearance={appearanceMode}
+      className={`fixed inset-0 z-20 flex flex-col overflow-hidden select-none transition-colors ${rootBgClass}`}
     >
       {/* Lightweight 2D Astrolabe & Meridian Blueprint Backdrop (Zero 3D / Zero GPU Cost) */}
       <svg
         aria-hidden="true"
         viewBox="0 0 1440 900"
         preserveAspectRatio="xMidYMid slice"
-        className="absolute inset-0 w-full h-full pointer-events-none opacity-40"
+        className={`absolute inset-0 w-full h-full pointer-events-none ${
+          isLight ? 'opacity-25' : 'opacity-40'
+        }`}
       >
         <defs>
           <radialGradient id="ts-title-sky" cx="30%" cy="42%" r="72%">
-            <stop offset="0%" stopColor="#0e223d" stopOpacity="0.52" />
-            <stop offset="55%" stopColor="#081020" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="#060912" stopOpacity="0" />
+            <stop
+              offset="0%"
+              stopColor={
+                isLight
+                  ? densityMode === 'constructivism'
+                    ? '#d8ccb4'
+                    : densityMode === 'spore_galaxy'
+                      ? '#c7d2fe'
+                      : densityMode === 'astronomical_codex'
+                        ? '#e6d3b3'
+                        : '#cbd5e1'
+                  : densityMode === 'constructivism'
+                    ? '#3b1912'
+                    : densityMode === 'spore_galaxy'
+                      ? '#250e4d'
+                      : densityMode === 'astronomical_codex'
+                        ? '#2b1b0a'
+                        : '#0e223d'
+              }
+              stopOpacity="0.52"
+            />
+            <stop offset="55%" stopColor={isLight ? '#e2e8f0' : '#081020'} stopOpacity="0.22" />
+            <stop offset="100%" stopColor={isLight ? '#f4f1ea' : '#060912'} stopOpacity="0" />
           </radialGradient>
         </defs>
         <rect width="1440" height="900" fill="url(#ts-title-sky)" />
-        <g stroke="rgba(148, 163, 184, 0.1)" strokeWidth="1" fill="none">
+        <g
+          stroke={isLight ? 'rgba(28, 25, 23, 0.14)' : 'rgba(148, 163, 184, 0.1)'}
+          strokeWidth="1"
+          fill="none"
+        >
           <circle cx="440" cy="450" r="220" strokeDasharray="3 7" />
           <circle cx="440" cy="450" r="340" />
           <circle cx="440" cy="450" r="470" strokeDasharray="1 9" />
@@ -456,12 +612,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </g>
       </svg>
 
-      {/* LEVEL 1: DENSE COLOR-BLOCKED INTERACTIVE START DESKTOP (Zero 3D / Zero GPU Cost) */}
+      {/* LEVEL 1: INTERACTIVE START DESKTOP (Zero 3D / Zero GPU Cost) */}
       {activeSubmenu === null ? (
         <div className="relative z-10 flex-1 min-h-0 overflow-y-auto flex flex-col justify-between px-2 sm:px-3 py-1.5 sm:py-2">
           <div className="max-w-[1440px] w-full mx-auto flex-1 flex flex-col gap-1.5">
-            {/* Compact Full-Width Masthead with Always-Visible Version & PWA Install */}
-            <header className="shrink-0 rounded-sm border border-slate-700/70 bg-[#0b1222]/95 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+            {/* Compact Full-Width Masthead with Always-Visible Version, 12 UI Styles, Light/Dark & PWA Install */}
+            <header
+              className={`shrink-0 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 transition-colors ${headerChromeClass}`}
+            >
               <div className="flex items-center gap-2.5 min-w-0">
                 <svg viewBox="0 0 48 48" className="w-7 h-7 shrink-0" aria-hidden="true">
                   <circle cx="24" cy="24" r="15" fill="#0b1528" stroke="#38bdf8" strokeWidth="1.6" />
@@ -485,16 +643,85 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   />
                 </svg>
                 <div className="min-w-0 flex items-baseline gap-2 flex-wrap">
-                  <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap leading-none">
+                  <h1
+                    className={`font-display text-base sm:text-lg font-bold tracking-tight whitespace-nowrap leading-none ${
+                      isLight ? 'text-slate-950' : 'text-white'
+                    }`}
+                  >
                     Metabolism
                   </h1>
-                  <span className="text-[11px] text-slate-300 truncate hidden sm:inline">
-                    行星与细胞多尺度耗散体素沙盒 · 静默零负载启动台
+                  <span
+                    className={`text-[11px] truncate hidden sm:inline ${
+                      isLight ? 'text-slate-600' : 'text-slate-300'
+                    }`}
+                  >
+                    行星与细胞多尺度耗散体素沙盒 · {activeStyleSpec.label} · {isLight ? '白天' : '黑夜'}
                   </span>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 shrink-0 text-xs">
+                {/* 12 Selectable UI Design Styles Switcher */}
+                <div
+                  className={`flex flex-wrap items-center gap-0.5 p-0.5 ${
+                    isEditorialLight
+                      ? 'rounded-none border border-stone-900 bg-stone-100'
+                      : isLight
+                        ? 'rounded-xs border border-slate-300 bg-slate-100'
+                        : 'rounded-xs border border-slate-700/80 bg-[#070d1b]'
+                  }`}
+                  role="group"
+                  aria-label="开始界面风格切换"
+                >
+                  {TITLE_UI_STYLE_SPECS.map((spec) => {
+                    const isActive = densityMode === spec.id;
+                    return (
+                      <button
+                        key={spec.id}
+                        type="button"
+                        data-testid={`title-mode-${spec.id}-btn`}
+                        title={spec.desc}
+                        onClick={() => setDensityMode(spec.id)}
+                        className={`h-6 px-1.5 sm:px-2 rounded-xs text-[11px] font-medium cursor-pointer whitespace-nowrap flex items-center gap-1 transition-colors ${
+                          isActive
+                            ? isLight
+                              ? 'bg-slate-900 text-white border border-slate-950'
+                              : 'bg-slate-800/95 border border-slate-400/75 text-white'
+                            : isLight
+                              ? 'border border-transparent text-slate-700 hover:bg-slate-200 hover:text-slate-950'
+                              : 'border border-transparent text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: spec.accentHex }}
+                        />
+                        <span>{spec.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Unified Light / Dark Appearance Toggle */}
+                <button
+                  type="button"
+                  data-testid="title-appearance-toggle-btn"
+                  onClick={toggleAppearanceMode}
+                  title={isLight ? '切换到黑夜模式' : '切换到白天模式'}
+                  className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    isLight
+                      ? 'border-amber-600/70 bg-amber-100 hover:bg-amber-200 text-amber-950'
+                      : 'border-indigo-400/50 bg-[#101830] hover:border-amber-300/70 text-amber-200'
+                  }`}
+                >
+                  {isLight ? (
+                    <Sun className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  ) : (
+                    <Moon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  )}
+                  {!iconOnlyMode && <span>{isLight ? '白天' : '黑夜'}</span>}
+                </button>
+
                 <AppUpdateControl
                   compact
                   alwaysShowVersionLabel
@@ -513,14 +740,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     title={activeMuted ? '开启系统音频' : '静音'}
                     className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                       activeMuted
-                        ? 'border-rose-500/60 bg-rose-950/60 text-rose-200'
-                        : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
+                        ? isLight
+                          ? 'border-rose-700 bg-rose-100 text-rose-900'
+                          : 'border-rose-500/60 bg-rose-950/60 text-rose-200'
+                        : isLight
+                          ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
+                          : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
                     }`}
                   >
                     {activeMuted ? (
-                      <VolumeX className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                      <VolumeX className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-rose-700' : 'text-rose-300'}`} />
                     ) : (
-                      <Volume2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                      <Volume2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-blue-700' : 'text-sky-300'}`} />
                     )}
                     {!iconOnlyMode && <span>{activeMuted ? '已静音' : '音效'}</span>}
                   </button>
@@ -533,11 +764,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     title="进入世界后启用净空无遮挡视口"
                     className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                       zenViewport
-                        ? 'border-violet-400/80 bg-violet-950/70 text-violet-100'
-                        : 'border-slate-700 bg-[#0d1425] hover:border-violet-400/60 text-slate-200'
+                        ? isLight
+                          ? 'border-violet-800 bg-violet-100 text-violet-950'
+                          : 'border-violet-400/80 bg-violet-950/70 text-violet-100'
+                        : isLight
+                          ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
+                          : 'border-slate-700 bg-[#0d1425] hover:border-violet-400/60 text-slate-200'
                     }`}
                   >
-                    <Layers className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                    <Layers className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-violet-700' : 'text-violet-300'}`} />
                     {!iconOnlyMode && <span>{zenViewport ? '净空已开' : '净空'}</span>}
                   </button>
                 )}
@@ -547,12 +782,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     data-testid="title-icon-only-btn"
                     onClick={onToggleIconOnlyMode}
                     title={iconOnlyMode ? '切换图标与文字显示' : '切换精简无字模式'}
-                    className="h-7 px-2 rounded-xs border border-slate-700 bg-[#0d1425] hover:border-slate-500 text-[11px] text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                    className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      isLight
+                        ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
+                        : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
+                    }`}
                   >
                     {iconOnlyMode ? (
-                      <Eye className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <Eye className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-teal-700' : 'text-cyan-400'}`} />
                     ) : (
-                      <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <EyeOff className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-600' : 'text-slate-400'}`} />
                     )}
                     {!iconOnlyMode && <span>{iconOnlyMode ? '精简图标' : '标准标签'}</span>}
                   </button>
@@ -562,38 +801,320 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     type="button"
                     data-testid="title-share-btn"
                     onClick={onOpenShare}
-                    className="h-7 px-2 rounded-xs border border-sky-500/50 bg-sky-950/50 hover:border-sky-300 text-[11px] text-sky-100 flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                    className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      isLight
+                        ? 'border-blue-800 bg-blue-700 hover:bg-blue-800 text-white'
+                        : 'border-sky-500/50 bg-sky-950/50 hover:border-sky-300 text-sky-100'
+                    }`}
                   >
-                    <Share2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <Share2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-white' : 'text-sky-300'}`} />
                     {!iconOnlyMode && <span>分享</span>}
                   </button>
                 )}
               </div>
             </header>
 
-            {/* Dense 12-Column Distinct Color-Blocked Interactive Tile Grid */}
-            <div
-              data-testid="main-tile-mosaic"
-              className="grid grid-cols-1 md:grid-cols-6 lg:grid-cols-12 gap-1.5 sm:gap-2 items-stretch flex-1"
-            >
+            {densityMode === 'minimal' ? (
+              /* MINIMALIST MODE: Clean 5-Tile Color-Blocked Launcher */
+              <div className="flex-1 min-h-0 flex items-center justify-center py-1">
+                <div
+                  data-testid="main-tile-mosaic"
+                  className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2.5 sm:gap-3 items-stretch"
+                >
+                  {/* 01 · SKY BLUE BLOCK: 星球存档 · 开始游戏 */}
+                  <article
+                    onClick={() => setActiveSubmenu('worlds')}
+                    className={`lg:col-span-6 group relative rounded-sm border p-5 sm:p-6 flex flex-col justify-between gap-4 cursor-pointer transition-colors ${tileStyle('worlds').surface}`}
+                  >
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="space-y-1">
+                        <span className={`font-mono-tabular text-xs font-bold block ${tileStyle('worlds').index}`}>
+                          {tileWorldSpec.indexNum}
+                        </span>
+                        <div className={`text-xs ${isLight ? 'text-sky-800' : 'text-sky-200/80'}`}>
+                          存档 {saves.length} 份 · 星系预设 {planetTiles.length} 颗
+                        </div>
+                      </div>
+                      <div className="relative shrink-0 flex items-center justify-center w-24 h-24">
+                        <svg
+                          viewBox="0 0 112 112"
+                          className={`absolute inset-0 w-full h-full transition-transform duration-300 group-hover:rotate-12 motion-reduce:transition-none ${
+                            isLight ? 'text-sky-700/40' : 'text-sky-300/35'
+                          }`}
+                          aria-hidden="true"
+                        >
+                          <circle
+                            cx="56"
+                            cy="56"
+                            r="50"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1"
+                            strokeDasharray="4 5"
+                          />
+                          <circle
+                            cx="56"
+                            cy="56"
+                            r="41"
+                            fill="none"
+                            stroke="rgba(245, 158, 11, 0.4)"
+                            strokeWidth="1"
+                          />
+                          <line x1="56" y1="2" x2="56" y2="12" stroke="#0284c7" strokeWidth="1.2" />
+                          <line x1="56" y1="100" x2="56" y2="110" stroke="#0284c7" strokeWidth="1.2" />
+                          <line x1="2" y1="56" x2="12" y2="56" stroke="#0284c7" strokeWidth="1.2" />
+                          <line x1="100" y1="56" x2="110" y2="56" stroke="#0284c7" strokeWidth="1.2" />
+                        </svg>
+                        <PlanetPreviewDisc config={planetConfigForLaunch} size={66} />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${tileStyle('worlds').title}`}>
+                        {tileWorldSpec.title}
+                      </h2>
+                      <p className={`text-xs sm:text-sm leading-relaxed max-w-md ${isLight ? 'text-sky-900/90' : 'text-sky-100/80'}`}>
+                        {latestSave
+                          ? `最近存档「${latestSave.name}」(#${latestSave.seed}) · 进入二级菜单挑选星球、编辑种子或读取进度`
+                          : tileWorldSpec.subtitle}
+                      </p>
+                    </div>
+
+                    <div
+                      className={`pt-3 border-t flex flex-wrap items-center justify-between gap-2 ${
+                        isLight ? 'border-sky-300' : 'border-sky-400/25'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        data-testid="main-tile-worlds"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveSubmenu('worlds');
+                        }}
+                        className={`inline-flex items-center gap-1.5 text-sm font-semibold whitespace-nowrap cursor-pointer rounded-xs ${
+                          isLight ? 'text-sky-800 group-hover:text-sky-950' : 'text-sky-200 group-hover:text-white'
+                        }`}
+                      >
+                        <span>打开星球与存档菜单</span>
+                        <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-1" />
+                      </button>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isGenerating}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onGenerateAndEnter(planetConfigForLaunch);
+                          }}
+                          className={`h-8 px-3 rounded-xs disabled:opacity-50 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                            isLight
+                              ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                              : 'bg-sky-400 hover:bg-sky-300 text-slate-950'
+                          }`}
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                          <span>立即进入</span>
+                        </button>
+                        {latestSave && (
+                          <button
+                            type="button"
+                            data-testid="main-quick-continue-btn"
+                            disabled={isGenerating}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onLoadSaveSlot(latestSave.id);
+                            }}
+                            className={`h-8 px-3 rounded-xs text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                              isLight
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                            }`}
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                            <span>续玩最近存档</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+
+                  {/* Right 2x2 Essential Distinct Color-Blocked Minimal Tiles */}
+                  <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                    {/* 02 · INDIGO BLOCK: 系统设置 */}
+                    <button
+                      type="button"
+                      data-testid="main-tile-settings"
+                      onClick={() => setActiveSubmenu('settings')}
+                      className={`group rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-4 text-left cursor-pointer transition-colors ${tileStyle('settings').surface}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <span className={`font-mono-tabular text-xs font-bold ${tileStyle('settings').index}`}>
+                          {tileSettingsSpec.indexNum}
+                        </span>
+                        <SlidersHorizontal className={`w-4 h-4 shrink-0 ${isLight ? 'text-indigo-700' : 'text-indigo-300'}`} />
+                      </div>
+                      <div className="space-y-1">
+                        <h2 className={`font-display text-lg font-bold ${tileStyle('settings').title}`}>
+                          {tileSettingsSpec.title}
+                        </h2>
+                        <p className={`text-xs leading-relaxed ${isLight ? 'text-indigo-900/80' : 'text-indigo-200/80'}`}>
+                          {gravityScale}g · {getUiLayoutLabel(uiLayoutMode)} ·{' '}
+                          {qualityLabelMap[qualityTier]}
+                        </p>
+                      </div>
+                      <div
+                        className={`flex items-center justify-between text-xs pt-2.5 border-t w-full ${
+                          isLight
+                            ? 'text-indigo-900 border-indigo-300'
+                            : 'text-indigo-100/90 group-hover:text-white border-indigo-400/25'
+                        }`}
+                      >
+                        <span>打开设置面板</span>
+                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                      </div>
+                    </button>
+
+                    {/* 03 · FUCHSIA BLOCK: 浏览器专项适配 */}
+                    <button
+                      type="button"
+                      data-testid="main-tile-browser"
+                      onClick={() => setActiveSubmenu('browser')}
+                      className={`group rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-4 text-left cursor-pointer transition-colors ${tileStyle('browser').surface}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <span className={`font-mono-tabular text-xs font-bold ${tileStyle('browser').index}`}>
+                          {tileBrowserSpec.indexNum}
+                        </span>
+                        <ShieldCheck className={`w-4 h-4 shrink-0 ${isLight ? 'text-fuchsia-700' : 'text-fuchsia-300'}`} />
+                      </div>
+                      <div className="space-y-1">
+                        <h2 className={`font-display text-lg font-bold ${tileStyle('browser').title}`}>
+                          {tileBrowserSpec.title}
+                        </h2>
+                        <p className={`text-xs leading-relaxed font-mono-tabular ${isLight ? 'text-fuchsia-900/80' : 'text-fuchsia-200/80'}`}>
+                          {containerShort} · {enabledAdaptCount}/7 项防干扰生效
+                        </p>
+                      </div>
+                      <div
+                        className={`flex items-center justify-between text-xs pt-2.5 border-t w-full ${
+                          isLight
+                            ? 'text-fuchsia-900 border-fuchsia-300'
+                            : 'text-fuchsia-100/90 group-hover:text-white border-fuchsia-400/25'
+                        }`}
+                      >
+                        <span>浏览器专项配置</span>
+                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                      </div>
+                    </button>
+
+                    {/* 04 · ORANGE BLOCK: 系统帮助 */}
+                    <button
+                      type="button"
+                      data-testid="main-tile-help"
+                      onClick={() => setActiveSubmenu('help')}
+                      className={`group rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-4 text-left cursor-pointer transition-colors ${tileStyle('help').surface}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <span className={`font-mono-tabular text-xs font-bold ${tileStyle('help').index}`}>
+                          {tileHelpSpec.indexNum}
+                        </span>
+                        <HelpCircle className={`w-4 h-4 shrink-0 ${isLight ? 'text-orange-700' : 'text-orange-300'}`} />
+                      </div>
+                      <div className="space-y-1">
+                        <h2 className={`font-display text-lg font-bold ${tileStyle('help').title}`}>
+                          {tileHelpSpec.title}
+                        </h2>
+                        <p className={`text-xs leading-relaxed ${isLight ? 'text-orange-900/80' : 'text-orange-200/80'}`}>
+                          相机视角 · 径向流畅拖拽 · 工具快捷键
+                        </p>
+                      </div>
+                      <div
+                        className={`flex items-center justify-between text-xs pt-2.5 border-t w-full ${
+                          isLight
+                            ? 'text-orange-900 border-orange-300'
+                            : 'text-orange-100/90 group-hover:text-white border-orange-400/25'
+                        }`}
+                      >
+                        <span>查看操作手册</span>
+                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                      </div>
+                    </button>
+
+                    {/* 05 · TEAL JADE BLOCK: 全屏显示 */}
+                    <button
+                      type="button"
+                      data-testid="title-fullscreen-btn"
+                      onClick={() => onToggleFullscreen?.()}
+                      className={`group rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-4 text-left cursor-pointer transition-colors ${
+                        fullscreenMode !== 'off'
+                          ? isLight
+                            ? 'border-emerald-600 bg-gradient-to-br from-emerald-100 via-emerald-50 to-white'
+                            : 'border-emerald-300 bg-gradient-to-br from-[#0b3e2e] via-[#082c21] to-[#061d16]'
+                          : tileStyle('fullscreen_pwa').surface
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <span className={`font-mono-tabular text-xs font-bold ${tileStyle('fullscreen_pwa').index}`}>
+                          {tileFullscreenSpec.indexNum}
+                        </span>
+                        {fullscreenMode !== 'off' ? (
+                          <Minimize2 className={`w-4 h-4 shrink-0 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`} />
+                        ) : (
+                          <Maximize2 className={`w-4 h-4 shrink-0 ${isLight ? 'text-teal-700' : 'text-teal-300'}`} />
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        <h2 className={`font-display text-lg font-bold ${tileStyle('fullscreen_pwa').title}`}>
+                          {fullscreenMode !== 'off' ? '退出全屏模式' : tileFullscreenSpec.title}
+                        </h2>
+                        <p className={`text-xs leading-relaxed ${isLight ? 'text-teal-900/80' : 'text-teal-200/80'}`}>
+                          {fullscreenMode === 'native'
+                            ? '当前处于浏览器原生全屏'
+                            : fullscreenMode === 'software'
+                              ? '当前处于强制沉浸全屏视口'
+                              : '支持原生及 Edge/iOS 强制视口接管'}
+                        </p>
+                      </div>
+                      <div
+                        className={`flex items-center justify-between text-xs pt-2.5 border-t w-full ${
+                          isLight
+                            ? 'text-teal-900 border-teal-300'
+                            : 'text-teal-100/90 group-hover:text-white border-teal-400/25'
+                        }`}
+                      >
+                        <span>{fullscreenMode !== 'off' ? '点击恢复窗口' : '点击立即全屏'}</span>
+                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : densityMode === 'dense' ? (
+              /* DENSE WORKBENCH CONSOLE MODE: 10 Distinct Color-Blocked Interactive Tiles */
+              <div
+                data-testid="main-tile-mosaic"
+                className="grid grid-cols-1 md:grid-cols-6 lg:grid-cols-12 gap-1.5 sm:gap-2 items-stretch flex-1"
+              >
               {/* TILE 01 · SKY BLUE BLOCK: 星球档案 · 种子与立即启程 */}
               <section
-                className={`md:col-span-6 lg:col-span-5 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.worlds.surfaceClass}`}
+                className={`md:col-span-6 lg:col-span-5 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('worlds').surface}`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2 font-mono-tabular text-[11px]">
-                      <span className={`font-bold ${START_THEME_MAP.worlds.indexClass}`}>
+                      <span className={`font-bold ${tileStyle('worlds').index}`}>
                         {START_THEME_MAP.worlds.indexNum}
                       </span>
-                      <span className="text-sky-200/80">
+                      <span className={isLight ? 'text-sky-800' : 'text-sky-200/80'}>
                         存档 {saves.length} · 预设 {planetTiles.length}
                       </span>
                     </div>
-                    <h2 className={`font-display text-base sm:text-lg font-bold leading-tight ${START_THEME_MAP.worlds.titleClass}`}>
+                    <h2 className={`font-display text-base sm:text-lg font-bold leading-tight ${tileStyle('worlds').title}`}>
                       {activePlanetTile?.title ?? tileWorldSpec.title}
                     </h2>
-                    <p className="text-[11px] text-sky-100/75 truncate">
+                    <p className={`text-[11px] truncate ${isLight ? 'text-sky-900/80' : 'text-sky-100/75'}`}>
                       {latestSave
                         ? `最近存档「${latestSave.name}」(#${latestSave.seed})`
                         : activePlanetTile?.notes || tileWorldSpec.subtitle}
@@ -617,8 +1138,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                           onClick={() => setSelectedPlanetId(pt.id)}
                           className={`h-6 px-2 rounded-xs border text-[10.5px] font-medium cursor-pointer transition-colors truncate max-w-[116px] ${
                             isSel
-                              ? 'border-sky-300 bg-sky-500/35 text-white'
-                              : 'border-sky-500/30 bg-[#071529]/80 text-sky-200/80 hover:border-sky-400/70 hover:text-white'
+                              ? isLight
+                                ? 'border-sky-700 bg-sky-600 text-white'
+                                : 'border-sky-300 bg-sky-500/35 text-white'
+                              : isLight
+                                ? 'border-sky-300 bg-white/90 text-sky-900 hover:border-sky-600'
+                                : 'border-sky-500/30 bg-[#071529]/80 text-sky-200/80 hover:border-sky-400/70 hover:text-white'
                           }`}
                         >
                           {pt.title}
@@ -637,27 +1162,43 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         setSeedText(v);
                         updateActivePlanetConfig({ seed: hashSeedString(v || '1') });
                       }}
-                      className="flex-1 min-w-0 h-7 rounded-xs border border-sky-400/40 bg-[#051020] px-2 text-xs font-mono-tabular text-sky-100 focus:border-sky-300 focus:outline-none"
+                      className={`flex-1 min-w-0 h-7 rounded-xs border px-2 text-xs font-mono-tabular focus:outline-none ${
+                        isLight
+                          ? 'border-sky-400 bg-white text-slate-950 focus:border-sky-700'
+                          : 'border-sky-400/40 bg-[#051020] text-sky-100 focus:border-sky-300'
+                      }`}
                       placeholder="输入主种子或地名..."
                     />
                     <button
                       type="button"
                       onClick={handleRandomSeed}
                       title="随机生成新种子"
-                      className="h-7 px-2 rounded-xs border border-sky-400/50 bg-sky-900/50 hover:bg-sky-800/70 text-[11px] text-sky-100 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                      className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                        isLight
+                          ? 'border-sky-400 bg-white hover:bg-sky-100 text-sky-900'
+                          : 'border-sky-400/50 bg-sky-900/50 hover:bg-sky-800/70 text-sky-100'
+                      }`}
                     >
-                      <Shuffle className="w-3.5 h-3.5 text-sky-300" />
+                      <Shuffle className={`w-3.5 h-3.5 ${isLight ? 'text-sky-700' : 'text-sky-300'}`} />
                       <span>随机</span>
                     </button>
                   </div>
                 </div>
 
-                <div className="pt-1.5 border-t border-sky-400/25 flex flex-wrap items-center gap-1.5">
+                <div
+                  className={`pt-1.5 border-t flex flex-wrap items-center gap-1.5 ${
+                    isLight ? 'border-sky-300' : 'border-sky-400/25'
+                  }`}
+                >
                   <button
                     type="button"
                     disabled={isGenerating}
                     onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
-                    className="flex-1 min-w-[120px] h-8 px-2.5 rounded-xs bg-sky-400 hover:bg-sky-300 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                    className={`flex-1 min-w-[120px] h-8 px-2.5 rounded-xs disabled:opacity-50 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      isLight
+                        ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                        : 'bg-sky-400 hover:bg-sky-300 text-slate-950'
+                    }`}
                   >
                     <Play className="w-3.5 h-3.5 fill-current shrink-0" />
                     <span>生成进入 #{planetConfigForLaunch.seed}</span>
@@ -669,7 +1210,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       data-testid="main-quick-continue-btn"
                       disabled={isGenerating}
                       onClick={() => onLoadSaveSlot(latestSave.id)}
-                      className="h-8 px-2.5 rounded-xs bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                      className={`h-8 px-2.5 rounded-xs text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                        isLight
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                      }`}
                     >
                       <Play className="w-3.5 h-3.5 fill-current shrink-0" />
                       <span>续玩存档</span>
@@ -680,7 +1225,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     type="button"
                     data-testid="main-tile-worlds"
                     onClick={() => setActiveSubmenu('worlds')}
-                    className="h-8 px-2.5 rounded-xs border border-sky-300/60 bg-sky-950/70 hover:bg-sky-900/80 text-xs font-semibold text-sky-100 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    className={`h-8 px-2.5 rounded-xs border text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                      isLight
+                        ? 'border-sky-600 bg-white hover:bg-sky-100 text-sky-900'
+                        : 'border-sky-300/60 bg-sky-950/70 hover:bg-sky-900/80 text-sky-100'
+                    }`}
                   >
                     <span>全部星球</span>
                     <ArrowRight className="w-3.5 h-3.5 shrink-0" />
@@ -690,24 +1239,24 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 02 · CYAN BLOCK: 物理尺度 · 行星引力 · 星球半径 */}
               <section
-                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.scale_gravity.surfaceClass}`}
+                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('scale_gravity').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.scale_gravity.indexClass}`}>
+                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('scale_gravity').index}`}>
                       {START_THEME_MAP.scale_gravity.indexNum}
                     </span>
-                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.scale_gravity.titleClass}`}>
+                    <h2 className={`font-display text-sm font-bold truncate ${tileStyle('scale_gravity').title}`}>
                       {START_THEME_MAP.scale_gravity.label}
                     </h2>
                   </div>
-                  <Compass className="w-4 h-4 text-cyan-300 shrink-0" />
+                  <Compass className={`w-4 h-4 shrink-0 ${isLight ? 'text-cyan-700' : 'text-cyan-300'}`} />
                 </div>
 
                 <div className="space-y-1.5 text-[11px]">
-                  <div className="flex items-center justify-between text-cyan-200/80">
+                  <div className={`flex items-center justify-between ${isLight ? 'text-cyan-900/80' : 'text-cyan-200/80'}`}>
                     <span>重力倍率</span>
-                    <span className="font-mono-tabular text-cyan-100 font-semibold">
+                    <span className={`font-mono-tabular font-semibold ${isLight ? 'text-cyan-950' : 'text-cyan-100'}`}>
                       {gravityScale}g · 尺度 {fmtScaleLabel(playerScale)}
                     </span>
                   </div>
@@ -719,8 +1268,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         onClick={() => onChangeGravityScale?.(g.value)}
                         className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
                           Math.abs(gravityScale - g.value) < 0.02
-                            ? 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
-                            : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
+                            ? isLight
+                              ? 'border-cyan-700 bg-cyan-600 text-white font-semibold'
+                              : 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
+                            : isLight
+                              ? 'border-cyan-300 bg-white/90 text-cyan-900 hover:border-cyan-600'
+                              : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
                         }`}
                       >
                         {g.label}
@@ -728,9 +1281,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     ))}
                   </div>
 
-                  <div className="flex items-center justify-between text-cyan-200/80 pt-0.5">
+                  <div className={`flex items-center justify-between pt-0.5 ${isLight ? 'text-cyan-900/80' : 'text-cyan-200/80'}`}>
                     <span>微观/宇观尺度</span>
-                    <span className="font-mono-tabular text-cyan-100">R₀={planetConfigForLaunch.radius}m</span>
+                    <span className={`font-mono-tabular ${isLight ? 'text-cyan-950' : 'text-cyan-100'}`}>R₀={planetConfigForLaunch.radius}m</span>
                   </div>
                   <div className="grid grid-cols-5 gap-1">
                     {SCALE_QUICK_PRESETS.map((sc) => (
@@ -740,8 +1293,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         onClick={() => onChangePlayerScale?.(sc.value)}
                         className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
                           Math.abs(playerScale - sc.value) <= Math.max(1e-9, sc.value * 0.05)
-                            ? 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
-                            : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
+                            ? isLight
+                              ? 'border-cyan-700 bg-cyan-600 text-white font-semibold'
+                              : 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
+                            : isLight
+                              ? 'border-cyan-300 bg-white/90 text-cyan-900 hover:border-cyan-600'
+                              : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
                         }`}
                       >
                         {sc.label}
@@ -757,8 +1314,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         onClick={() => updateActivePlanetConfig({ radius: rad })}
                         className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
                           Math.round(planetConfigForLaunch.radius) === rad
-                            ? 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
-                            : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
+                            ? isLight
+                              ? 'border-cyan-700 bg-cyan-600 text-white font-semibold'
+                              : 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
+                            : isLight
+                              ? 'border-cyan-300 bg-white/90 text-cyan-900 hover:border-cyan-600'
+                              : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
                         }`}
                       >
                         R={rad}m
@@ -770,24 +1331,24 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 03 · AMBER OCHRE BLOCK: 水圈环境 · 体素分辨率 · 地貌 */}
               <section
-                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.hydro_voxel.surfaceClass}`}
+                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('hydro_voxel').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.hydro_voxel.indexClass}`}>
+                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('hydro_voxel').index}`}>
                       {START_THEME_MAP.hydro_voxel.indexNum}
                     </span>
-                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.hydro_voxel.titleClass}`}>
+                    <h2 className={`font-display text-sm font-bold truncate ${tileStyle('hydro_voxel').title}`}>
                       {START_THEME_MAP.hydro_voxel.label}
                     </h2>
                   </div>
-                  <Droplets className="w-4 h-4 text-amber-300 shrink-0" />
+                  <Droplets className={`w-4 h-4 shrink-0 ${isLight ? 'text-amber-700' : 'text-amber-300'}`} />
                 </div>
 
                 <div className="space-y-1.5 text-[11px]">
-                  <div className="flex items-center justify-between text-amber-200/85">
+                  <div className={`flex items-center justify-between ${isLight ? 'text-amber-900/85' : 'text-amber-200/85'}`}>
                     <span>水体倍率</span>
-                    <span className="font-mono-tabular text-amber-100 font-semibold">
+                    <span className={`font-mono-tabular font-semibold ${isLight ? 'text-amber-950' : 'text-amber-100'}`}>
                       {Math.round(planetConfigForLaunch.waterFill * 100)}%
                     </span>
                   </div>
@@ -799,8 +1360,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         onClick={() => updateActivePlanetConfig({ waterFill: wf })}
                         className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
                           Math.abs(planetConfigForLaunch.waterFill - wf) < 0.05
-                            ? 'border-amber-300 bg-amber-500/35 text-white font-semibold'
-                            : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/85 hover:border-amber-400'
+                            ? isLight
+                              ? 'border-amber-700 bg-amber-600 text-white font-semibold'
+                              : 'border-amber-300 bg-amber-500/35 text-white font-semibold'
+                            : isLight
+                              ? 'border-amber-300 bg-white/90 text-amber-950 hover:border-amber-600'
+                              : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/85 hover:border-amber-400'
                         }`}
                       >
                         {Math.round(wf * 100)}%
@@ -808,9 +1373,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     ))}
                   </div>
 
-                  <div className="flex items-center justify-between text-amber-200/85 pt-0.5">
+                  <div className={`flex items-center justify-between pt-0.5 ${isLight ? 'text-amber-900/85' : 'text-amber-200/85'}`}>
                     <span>体素精度</span>
-                    <span className="font-mono-tabular text-amber-100">
+                    <span className={`font-mono-tabular ${isLight ? 'text-amber-950' : 'text-amber-100'}`}>
                       {fmtVoxelCount(planetConfigForLaunch.voxelRadius)}块
                     </span>
                   </div>
@@ -822,8 +1387,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         onClick={() => updateActivePlanetConfig({ voxelRadius: vr })}
                         className={`h-6 rounded-xs border font-mono-tabular text-[10px] cursor-pointer transition-colors ${
                           Math.round(planetConfigForLaunch.voxelRadius) === vr
-                            ? 'border-amber-300 bg-amber-500/35 text-white font-semibold'
-                            : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/85 hover:border-amber-400'
+                            ? isLight
+                              ? 'border-amber-700 bg-amber-600 text-white font-semibold'
+                              : 'border-amber-300 bg-amber-500/35 text-white font-semibold'
+                            : isLight
+                              ? 'border-amber-300 bg-white/90 text-amber-950 hover:border-amber-600'
+                              : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/85 hover:border-amber-400'
                         }`}
                       >
                         {fmtVoxelCount(vr)}
@@ -839,8 +1408,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       }
                       className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
                         planetConfigForLaunch.hasArch
-                          ? 'border-amber-300 bg-amber-500/35 text-white'
-                          : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/80'
+                          ? isLight
+                            ? 'border-amber-700 bg-amber-600 text-white'
+                            : 'border-amber-300 bg-amber-500/35 text-white'
+                          : isLight
+                            ? 'border-amber-300 bg-white/90 text-amber-900'
+                            : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/80'
                       }`}
                     >
                       天然岩拱 {planetConfigForLaunch.hasArch ? '开' : '关'}
@@ -857,7 +1430,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                 : 0,
                         })
                       }
-                      className="h-6 rounded-xs border border-amber-500/40 bg-[#181106]/90 hover:border-amber-300 text-[10.5px] font-mono-tabular text-amber-100 cursor-pointer"
+                      className={`h-6 rounded-xs border text-[10.5px] font-mono-tabular cursor-pointer ${
+                        isLight
+                          ? 'border-amber-300 bg-white/90 hover:border-amber-600 text-amber-950'
+                          : 'border-amber-500/40 bg-[#181106]/90 hover:border-amber-300 text-amber-100'
+                      }`}
                     >
                       陨坑 {planetConfigForLaunch.craterCount} 座
                     </button>
@@ -867,18 +1444,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 04 · VIOLET BLOCK: 界面布局 · 机动 · 镜头模式 */}
               <section
-                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.layout_camera.surfaceClass}`}
+                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('layout_camera').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.layout_camera.indexClass}`}>
+                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('layout_camera').index}`}>
                       {START_THEME_MAP.layout_camera.indexNum}
                     </span>
-                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.layout_camera.titleClass}`}>
+                    <h2 className={`font-display text-sm font-bold truncate ${tileStyle('layout_camera').title}`}>
                       {START_THEME_MAP.layout_camera.label}
                     </h2>
                   </div>
-                  <LayoutGrid className="w-4 h-4 text-violet-300 shrink-0" />
+                  <LayoutGrid className={`w-4 h-4 shrink-0 ${isLight ? 'text-violet-700' : 'text-violet-300'}`} />
                 </div>
 
                 <div className="space-y-1.5 text-[11px]">
@@ -890,8 +1467,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         onClick={() => onChangeUiLayoutMode?.(lm.id)}
                         className={`h-6 rounded-xs border text-[10.5px] font-medium cursor-pointer transition-colors ${
                           uiLayoutMode === lm.id
-                            ? 'border-violet-300 bg-violet-500/40 text-white'
-                            : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
+                            ? isLight
+                              ? 'border-violet-700 bg-violet-600 text-white'
+                              : 'border-violet-300 bg-violet-500/40 text-white'
+                            : isLight
+                              ? 'border-violet-300 bg-white/90 text-violet-950 hover:border-violet-600'
+                              : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
                         }`}
                       >
                         {lm.shortLabel}
@@ -907,8 +1488,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         onClick={() => onChangeLocomotionMode?.(loc.id)}
                         className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
                           locomotionMode === loc.id
-                            ? 'border-violet-300 bg-violet-500/40 text-white'
-                            : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
+                            ? isLight
+                              ? 'border-violet-700 bg-violet-600 text-white'
+                              : 'border-violet-300 bg-violet-500/40 text-white'
+                            : isLight
+                              ? 'border-violet-300 bg-white/90 text-violet-950 hover:border-violet-600'
+                              : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
                         }`}
                       >
                         {loc.shortLabel}
@@ -924,8 +1509,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         onClick={() => onUpdateConfig?.({ cameraMode: cam.id })}
                         className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
                           activeCameraMode === cam.id
-                            ? 'border-violet-300 bg-violet-500/40 text-white font-semibold'
-                            : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
+                            ? isLight
+                              ? 'border-violet-700 bg-violet-600 text-white font-semibold'
+                              : 'border-violet-300 bg-violet-500/40 text-white font-semibold'
+                            : isLight
+                              ? 'border-violet-300 bg-white/90 text-violet-950 hover:border-violet-600'
+                              : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
                         }`}
                       >
                         {cam.label}
@@ -938,8 +1527,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       }
                       className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
                         activeOrbitUnlocked
-                          ? 'border-amber-300/80 bg-amber-500/30 text-amber-100'
-                          : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
+                          ? isLight
+                            ? 'border-amber-700 bg-amber-600 text-white'
+                            : 'border-amber-300/80 bg-amber-500/30 text-amber-100'
+                          : isLight
+                            ? 'border-violet-300 bg-white/90 text-violet-950 hover:border-violet-600'
+                            : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
                       }`}
                     >
                       {activeOrbitUnlocked ? '极点已解锁' : '地平锁定'}
@@ -950,19 +1543,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 05 · EMERALD FOREST BLOCK: 渲染管线 · 表面算法 · 画质 */}
               <section
-                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.quality_render.surfaceClass}`}
+                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('quality_render').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.quality_render.indexClass}`}>
+                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('quality_render').index}`}>
                       {START_THEME_MAP.quality_render.indexNum}
                     </span>
-                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.quality_render.titleClass}`}>
+                    <h2 className={`font-display text-sm font-bold truncate ${tileStyle('quality_render').title}`}>
                       {START_THEME_MAP.quality_render.label}
                     </h2>
                   </div>
-                  <span className="font-mono-tabular text-[10.5px] text-emerald-200 flex items-center gap-1 shrink-0">
-                    <Cpu className="w-3.5 h-3.5 text-emerald-300" />
+                  <span className={`font-mono-tabular text-[10.5px] flex items-center gap-1 shrink-0 ${isLight ? 'text-emerald-800' : 'text-emerald-200'}`}>
+                    <Cpu className={`w-3.5 h-3.5 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`} />
                     <span>{gpuBackendName}</span>
                   </span>
                 </div>
@@ -976,8 +1569,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         onClick={() => onChangeQualityTier?.(q.id)}
                         className={`h-6 rounded-xs border text-[10px] cursor-pointer transition-colors whitespace-nowrap ${
                           qualityTier === q.id
-                            ? 'border-emerald-300 bg-emerald-500/40 text-white font-semibold'
-                            : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80 hover:border-emerald-300/70'
+                            ? isLight
+                              ? 'border-emerald-700 bg-emerald-600 text-white font-semibold'
+                              : 'border-emerald-300 bg-emerald-500/40 text-white font-semibold'
+                            : isLight
+                              ? 'border-emerald-300 bg-white/90 text-emerald-950 hover:border-emerald-600'
+                              : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80 hover:border-emerald-300/70'
                         }`}
                       >
                         {q.label}
@@ -991,8 +1588,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       onClick={() => onUpdateConfig?.({ terrainRenderMode: 'smooth' })}
                       className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
                         activeTerrainMode === 'smooth'
-                          ? 'border-emerald-300 bg-emerald-500/40 text-white font-semibold'
-                          : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
+                          ? isLight
+                            ? 'border-emerald-700 bg-emerald-600 text-white font-semibold'
+                            : 'border-emerald-300 bg-emerald-500/40 text-white font-semibold'
+                          : isLight
+                            ? 'border-emerald-300 bg-white/90 text-emerald-950'
+                            : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
                       }`}
                     >
                       光滑等值面网格
@@ -1002,8 +1603,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       onClick={() => onUpdateConfig?.({ terrainRenderMode: 'blocky' })}
                       className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
                         activeTerrainMode === 'blocky'
-                          ? 'border-emerald-300 bg-emerald-500/40 text-white font-semibold'
-                          : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
+                          ? isLight
+                            ? 'border-emerald-700 bg-emerald-600 text-white font-semibold'
+                            : 'border-emerald-300 bg-emerald-500/40 text-white font-semibold'
+                          : isLight
+                            ? 'border-emerald-300 bg-white/90 text-emerald-950'
+                            : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
                       }`}
                     >
                       体素方块渲染
@@ -1014,10 +1619,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     <button
                       type="button"
                       onClick={() => onUpdateConfig?.({ wireframe: !activeWireframe })}
-                      className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
+                      className={`h-6 rounded-xs border text-[10px] cursor-pointer transition-colors ${
                         activeWireframe
-                          ? 'border-emerald-300 bg-emerald-500/40 text-white'
-                          : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
+                          ? isLight
+                            ? 'border-emerald-700 bg-emerald-600 text-white'
+                            : 'border-emerald-300 bg-emerald-500/40 text-white'
+                          : isLight
+                            ? 'border-emerald-300 bg-white/90 text-emerald-950'
+                            : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
                       }`}
                     >
                       线框拓扑 {activeWireframe ? '开' : '关'}
@@ -1027,8 +1636,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       onClick={() => onUpdateConfig?.({ showCoordGrid: !activeCoordGrid })}
                       className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
                         activeCoordGrid
-                          ? 'border-emerald-300 bg-emerald-500/40 text-white'
-                          : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
+                          ? isLight
+                            ? 'border-emerald-700 bg-emerald-600 text-white'
+                            : 'border-emerald-300 bg-emerald-500/40 text-white'
+                          : isLight
+                            ? 'border-emerald-300 bg-white/90 text-emerald-950'
+                            : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
                       }`}
                     >
                       经纬网格 {activeCoordGrid ? '开' : '关'}
@@ -1039,18 +1652,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 06 · ROSE CRIMSON BLOCK: TS3 编码 · 本地存档 · 陪娃直达 */}
               <section
-                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.codec_companion.surfaceClass}`}
+                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('codec_companion').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.codec_companion.indexClass}`}>
+                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('codec_companion').index}`}>
                       {START_THEME_MAP.codec_companion.indexNum}
                     </span>
-                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.codec_companion.titleClass}`}>
+                    <h2 className={`font-display text-sm font-bold truncate ${tileStyle('codec_companion').title}`}>
                       {START_THEME_MAP.codec_companion.label}
                     </h2>
                   </div>
-                  <BookOpen className="w-4 h-4 text-rose-300 shrink-0" />
+                  <BookOpen className={`w-4 h-4 shrink-0 ${isLight ? 'text-rose-700' : 'text-rose-300'}`} />
                 </div>
 
                 <div className="space-y-1.5 text-[11px]">
@@ -1060,12 +1673,20 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       aria-label="TS3 星球编码"
                       value={codeInput}
                       onChange={(e) => setCodeInput(e.target.value)}
-                      className="flex-1 min-w-0 h-6 rounded-xs border border-rose-400/40 bg-[#1a070f] px-1.5 text-[10.5px] font-mono-tabular text-rose-100 focus:border-rose-300 focus:outline-none"
+                      className={`flex-1 min-w-0 h-6 rounded-xs border px-1.5 text-[10.5px] font-mono-tabular focus:outline-none ${
+                        isLight
+                          ? 'border-rose-300 bg-white text-rose-950 focus:border-rose-600'
+                          : 'border-rose-400/40 bg-[#1a070f] text-rose-100 focus:border-rose-300'
+                      }`}
                     />
                     <button
                       type="button"
                       onClick={handleApplyCode}
-                      className="h-6 px-2 rounded-xs border border-rose-400/50 bg-rose-900/50 hover:bg-rose-800/70 text-[10.5px] text-rose-100 cursor-pointer shrink-0"
+                      className={`h-6 px-2 rounded-xs border text-[10.5px] cursor-pointer shrink-0 ${
+                        isLight
+                          ? 'border-rose-400 bg-white hover:bg-rose-100 text-rose-900'
+                          : 'border-rose-400/50 bg-rose-900/50 hover:bg-rose-800/70 text-rose-100'
+                      }`}
                     >
                       解析
                     </button>
@@ -1079,19 +1700,23 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                           }
                         });
                       }}
-                      className="h-6 px-2 rounded-xs border border-rose-400/40 bg-[#1a070f] hover:border-rose-300 text-[10.5px] text-rose-100 flex items-center gap-1 cursor-pointer shrink-0"
+                      className={`h-6 px-2 rounded-xs border text-[10.5px] flex items-center gap-1 cursor-pointer shrink-0 ${
+                        isLight
+                          ? 'border-rose-300 bg-white hover:border-rose-600 text-rose-900'
+                          : 'border-rose-400/40 bg-[#1a070f] hover:border-rose-300 text-rose-100'
+                      }`}
                       title="复制当前星球 TS3 编码"
                     >
                       {copiedCode ? (
-                        <Check className="w-3 h-3 text-emerald-300" />
+                        <Check className={`w-3 h-3 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`} />
                       ) : (
-                        <Copy className="w-3 h-3 text-rose-300" />
+                        <Copy className={`w-3 h-3 ${isLight ? 'text-rose-700' : 'text-rose-300'}`} />
                       )}
                       <span>{copiedCode ? '已复制' : '复制'}</span>
                     </button>
                   </div>
                   {codeNotice && (
-                    <div className="text-[10px] text-rose-200 truncate">{codeNotice}</div>
+                    <div className={`text-[10px] truncate ${isLight ? 'text-rose-800' : 'text-rose-200'}`}>{codeNotice}</div>
                   )}
 
                   <div className="flex flex-wrap gap-1">
@@ -1102,13 +1727,17 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                           type="button"
                           disabled={isGenerating}
                           onClick={() => onLoadSaveSlot(s.id)}
-                          className="flex-1 min-w-[100px] h-6 px-2 rounded-xs border border-rose-400/40 bg-[#1a070f]/90 hover:border-rose-300 text-[10.5px] text-rose-100 truncate cursor-pointer text-left"
+                          className={`flex-1 min-w-[100px] h-6 px-2 rounded-xs border text-[10.5px] truncate cursor-pointer text-left ${
+                            isLight
+                              ? 'border-rose-300 bg-white hover:border-rose-600 text-rose-900'
+                              : 'border-rose-400/40 bg-[#1a070f]/90 hover:border-rose-300 text-rose-100'
+                          }`}
                         >
                           载入：{s.name} #{s.seed}
                         </button>
                       ))
                     ) : (
-                      <div className="text-[10.5px] text-rose-200/75 py-0.5">
+                      <div className={`text-[10.5px] py-0.5 ${isLight ? 'text-rose-800/80' : 'text-rose-200/75'}`}>
                         暂无存档 · 可直接通过下方按钮开启亲子陪娃护眼舱
                       </div>
                     )}
@@ -1118,9 +1747,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     type="button"
                     disabled={isGenerating}
                     onClick={() => onGenerateAndEnter(planetConfigForLaunch, true)}
-                    className="w-full h-7 rounded-xs border border-rose-300/70 bg-rose-500/35 hover:bg-rose-500/50 text-white font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    className={`w-full h-7 rounded-xs border font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      isLight
+                        ? 'border-rose-700 bg-rose-600 hover:bg-rose-700 text-white'
+                        : 'border-rose-300/70 bg-rose-500/35 hover:bg-rose-500/50 text-white'
+                    }`}
                   >
-                    <BookOpen className="w-3.5 h-3.5 text-rose-200 shrink-0" />
+                    <BookOpen className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-rose-100' : 'text-rose-200'}`} />
                     <span>亲子陪娃护眼模式进入</span>
                   </button>
                 </div>
@@ -1129,19 +1762,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               {/* TILE 07 · INDIGO BLOCK: 全局系统设置 */}
               <section
                 onClick={() => setActiveSubmenu('settings')}
-                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${START_THEME_MAP.settings.surfaceClass}`}
+                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${tileStyle('settings').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.settings.indexClass}`}>
+                  <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('settings').index}`}>
                     {START_THEME_MAP.settings.indexNum}
                   </span>
-                  <SlidersHorizontal className="w-4 h-4 text-indigo-300 shrink-0" />
+                  <SlidersHorizontal className={`w-4 h-4 shrink-0 ${isLight ? 'text-indigo-700' : 'text-indigo-300'}`} />
                 </div>
                 <div className="space-y-1">
-                  <h2 className={`font-display text-sm font-bold ${START_THEME_MAP.settings.titleClass}`}>
+                  <h2 className={`font-display text-sm font-bold ${tileStyle('settings').title}`}>
                     {tileSettingsSpec.title}
                   </h2>
-                  <p className="text-[11px] text-indigo-200/80 leading-snug">
+                  <p className={`text-[11px] leading-snug ${isLight ? 'text-indigo-900/80' : 'text-indigo-200/80'}`}>
                     {gravityScale}g · {getUiLayoutLabel(uiLayoutMode)} · {qualityLabelMap[qualityTier]}
                   </p>
                 </div>
@@ -1152,7 +1785,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     e.stopPropagation();
                     setActiveSubmenu('settings');
                   }}
-                  className="h-7 w-full px-2.5 rounded-xs border border-indigo-400/60 bg-indigo-950/60 hover:bg-indigo-900/75 text-xs font-semibold text-indigo-100 flex items-center justify-between cursor-pointer transition-colors"
+                  className={`h-7 w-full px-2.5 rounded-xs border text-xs font-semibold flex items-center justify-between cursor-pointer transition-colors ${
+                    isLight
+                      ? 'border-indigo-400 bg-white hover:bg-indigo-100 text-indigo-950'
+                      : 'border-indigo-400/60 bg-indigo-950/60 hover:bg-indigo-900/75 text-indigo-100'
+                  }`}
                 >
                   <span>打开系统设置</span>
                   <ArrowRight className="w-3.5 h-3.5 shrink-0" />
@@ -1162,19 +1799,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               {/* TILE 08 · FUCHSIA PLUM BLOCK: 浏览器专项防护 + 快速开关 */}
               <section
                 onClick={() => setActiveSubmenu('browser')}
-                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${START_THEME_MAP.browser.surfaceClass}`}
+                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${tileStyle('browser').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.browser.indexClass}`}>
+                  <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('browser').index}`}>
                     {START_THEME_MAP.browser.indexNum}
                   </span>
-                  <ShieldCheck className="w-4 h-4 text-fuchsia-300 shrink-0" />
+                  <ShieldCheck className={`w-4 h-4 shrink-0 ${isLight ? 'text-fuchsia-700' : 'text-fuchsia-300'}`} />
                 </div>
                 <div className="space-y-1.5">
-                  <h2 className={`font-display text-sm font-bold ${START_THEME_MAP.browser.titleClass}`}>
+                  <h2 className={`font-display text-sm font-bold ${tileStyle('browser').title}`}>
                     {tileBrowserSpec.title}
                   </h2>
-                  <p className="text-[11px] text-fuchsia-200/80 font-mono-tabular">
+                  <p className={`text-[11px] font-mono-tabular ${isLight ? 'text-fuchsia-900/80' : 'text-fuchsia-200/80'}`}>
                     {containerShort} · {enabledAdaptCount}/7 项启用
                   </p>
                   <div className="grid grid-cols-2 gap-1" onClick={(e) => e.stopPropagation()}>
@@ -1185,8 +1822,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       }
                       className={`h-6 rounded-xs border text-[10px] cursor-pointer ${
                         adaptCfg.disableBrowserZoom
-                          ? 'border-fuchsia-300 bg-fuchsia-500/35 text-white'
-                          : 'border-fuchsia-500/30 bg-[#1a0823] text-fuchsia-200/80'
+                          ? isLight
+                            ? 'border-fuchsia-700 bg-fuchsia-600 text-white'
+                            : 'border-fuchsia-300 bg-fuchsia-500/35 text-white'
+                          : isLight
+                            ? 'border-fuchsia-300 bg-white/90 text-fuchsia-900'
+                            : 'border-fuchsia-500/30 bg-[#1a0823] text-fuchsia-200/80'
                       }`}
                     >
                       禁缩放 {adaptCfg.disableBrowserZoom ? '开' : '关'}
@@ -1200,8 +1841,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       }
                       className={`h-6 rounded-xs border text-[10px] cursor-pointer ${
                         adaptCfg.blockContextMenuOnSwipe
-                          ? 'border-fuchsia-300 bg-fuchsia-500/35 text-white'
-                          : 'border-fuchsia-500/30 bg-[#1a0823] text-fuchsia-200/80'
+                          ? isLight
+                            ? 'border-fuchsia-700 bg-fuchsia-600 text-white'
+                            : 'border-fuchsia-300 bg-fuchsia-500/35 text-white'
+                          : isLight
+                            ? 'border-fuchsia-300 bg-white/90 text-fuchsia-900'
+                            : 'border-fuchsia-500/30 bg-[#1a0823] text-fuchsia-200/80'
                       }`}
                     >
                       防误触 {adaptCfg.blockContextMenuOnSwipe ? '开' : '关'}
@@ -1215,7 +1860,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     e.stopPropagation();
                     setActiveSubmenu('browser');
                   }}
-                  className="h-7 w-full px-2.5 rounded-xs border border-fuchsia-400/60 bg-fuchsia-950/60 hover:bg-fuchsia-900/75 text-xs font-semibold text-fuchsia-100 flex items-center justify-between cursor-pointer transition-colors"
+                  className={`h-7 w-full px-2.5 rounded-xs border text-xs font-semibold flex items-center justify-between cursor-pointer transition-colors ${
+                    isLight
+                      ? 'border-fuchsia-400 bg-white hover:bg-fuchsia-100 text-fuchsia-950'
+                      : 'border-fuchsia-400/60 bg-fuchsia-950/60 hover:bg-fuchsia-900/75 text-fuchsia-100'
+                  }`}
                 >
                   <span>浏览器专项配置</span>
                   <ArrowRight className="w-3.5 h-3.5 shrink-0" />
@@ -1225,29 +1874,29 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               {/* TILE 09 · ORANGE TERRACOTTA BLOCK: 系统帮助与快捷键速查 */}
               <section
                 onClick={() => setActiveSubmenu('help')}
-                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${START_THEME_MAP.help.surfaceClass}`}
+                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${tileStyle('help').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.help.indexClass}`}>
+                  <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('help').index}`}>
                     {START_THEME_MAP.help.indexNum}
                   </span>
-                  <HelpCircle className="w-4 h-4 text-orange-300 shrink-0" />
+                  <HelpCircle className={`w-4 h-4 shrink-0 ${isLight ? 'text-orange-700' : 'text-orange-300'}`} />
                 </div>
                 <div className="space-y-1.5">
-                  <h2 className={`font-display text-sm font-bold ${START_THEME_MAP.help.titleClass}`}>
+                  <h2 className={`font-display text-sm font-bold ${tileStyle('help').title}`}>
                     {tileHelpSpec.title}
                   </h2>
-                  <div className="grid grid-cols-2 gap-1 text-[10px] font-mono-tabular text-orange-100/90">
-                    <span className="rounded-xs border border-orange-400/30 bg-[#1a0d05]/80 px-1.5 py-0.5 truncate">
+                  <div className={`grid grid-cols-2 gap-1 text-[10px] font-mono-tabular ${isLight ? 'text-orange-950' : 'text-orange-100/90'}`}>
+                    <span className={`rounded-xs border px-1.5 py-0.5 truncate ${isLight ? 'border-orange-300 bg-white/90' : 'border-orange-400/30 bg-[#1a0d05]/80'}`}>
                       Tab 换视角
                     </span>
-                    <span className="rounded-xs border border-orange-400/30 bg-[#1a0d05]/80 px-1.5 py-0.5 truncate">
+                    <span className={`rounded-xs border px-1.5 py-0.5 truncate ${isLight ? 'border-orange-300 bg-white/90' : 'border-orange-400/30 bg-[#1a0d05]/80'}`}>
                       F4 换布局
                     </span>
-                    <span className="rounded-xs border border-orange-400/30 bg-[#1a0d05]/80 px-1.5 py-0.5 truncate">
+                    <span className={`rounded-xs border px-1.5 py-0.5 truncate ${isLight ? 'border-orange-300 bg-white/90' : 'border-orange-400/30 bg-[#1a0d05]/80'}`}>
                       Esc 暂停台
                     </span>
-                    <span className="rounded-xs border border-orange-400/30 bg-[#1a0d05]/80 px-1.5 py-0.5 truncate">
+                    <span className={`rounded-xs border px-1.5 py-0.5 truncate ${isLight ? 'border-orange-300 bg-white/90' : 'border-orange-400/30 bg-[#1a0d05]/80'}`}>
                       F11 全屏
                     </span>
                   </div>
@@ -1259,7 +1908,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     e.stopPropagation();
                     setActiveSubmenu('help');
                   }}
-                  className="h-7 w-full px-2.5 rounded-xs border border-orange-400/60 bg-orange-950/60 hover:bg-orange-900/75 text-xs font-semibold text-orange-100 flex items-center justify-between cursor-pointer transition-colors"
+                  className={`h-7 w-full px-2.5 rounded-xs border text-xs font-semibold flex items-center justify-between cursor-pointer transition-colors ${
+                    isLight
+                      ? 'border-orange-400 bg-white hover:bg-orange-100 text-orange-950'
+                      : 'border-orange-400/60 bg-orange-950/60 hover:bg-orange-900/75 text-orange-100'
+                  }`}
                 >
                   <span>查看操作指南</span>
                   <ArrowRight className="w-3.5 h-3.5 shrink-0" />
@@ -1268,19 +1921,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 10 · TEAL JADE BLOCK: 全屏显示 · 常驻版本 v0.1.0 & PWA 安装 */}
               <section
-                className={`md:col-span-6 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.fullscreen_pwa.surfaceClass}`}
+                className={`md:col-span-6 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('fullscreen_pwa').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.fullscreen_pwa.indexClass}`}>
+                  <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('fullscreen_pwa').index}`}>
                     {START_THEME_MAP.fullscreen_pwa.indexNum}
                   </span>
-                  <span className="font-mono-tabular text-[11px] font-semibold text-teal-200">
+                  <span className={`font-mono-tabular text-[11px] font-semibold ${isLight ? 'text-teal-800' : 'text-teal-200'}`}>
                     Metabolism v{CURRENT_VERSION_INFO.version}
                   </span>
                 </div>
 
                 <div className="space-y-1.5">
-                  <h2 className={`font-display text-sm font-bold ${START_THEME_MAP.fullscreen_pwa.titleClass}`}>
+                  <h2 className={`font-display text-sm font-bold ${tileStyle('fullscreen_pwa').title}`}>
                     {fullscreenMode !== 'off' ? '全屏运行中 · PWA 与版本' : `${tileFullscreenSpec.title} · PWA 与版本`}
                   </h2>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1303,8 +1956,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   onClick={() => onToggleFullscreen?.()}
                   className={`h-7 w-full px-2.5 rounded-xs border text-xs font-semibold flex items-center justify-between cursor-pointer transition-colors ${
                     fullscreenMode !== 'off'
-                      ? 'border-emerald-300 bg-emerald-500/35 text-white'
-                      : 'border-teal-400/65 bg-teal-950/65 hover:bg-teal-900/80 text-teal-100'
+                      ? isLight
+                        ? 'border-emerald-700 bg-emerald-600 text-white'
+                        : 'border-emerald-300 bg-emerald-500/35 text-white'
+                      : isLight
+                        ? 'border-teal-500 bg-white hover:bg-teal-100 text-teal-950'
+                        : 'border-teal-400/65 bg-teal-950/65 hover:bg-teal-900/80 text-teal-100'
                   }`}
                 >
                   <span>{fullscreenMode !== 'off' ? '退出全屏显示' : '切换全屏视口'}</span>
@@ -1316,15 +1973,57 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 </button>
               </section>
             </div>
+            ) : (
+              <TitleUiStyleViews
+                mode={densityMode}
+                appearanceMode={appearanceMode}
+                saves={saves}
+                planetTiles={planetTiles}
+                activePlanetTile={activePlanetTile}
+                planetConfigForLaunch={planetConfigForLaunch}
+                latestSave={latestSave}
+                seedText={seedText}
+                isGenerating={isGenerating}
+                uiLayoutMode={uiLayoutMode}
+                locomotionMode={locomotionMode}
+                gravityScale={gravityScale}
+                playerScale={playerScale}
+                qualityTier={qualityTier}
+                qualityLabel={qualityLabelMap[qualityTier]}
+                activeCameraMode={activeCameraMode}
+                gpuBackendName={gpuBackendName}
+                containerShort={containerShort}
+                enabledAdaptCount={enabledAdaptCount}
+                fullscreenMode={fullscreenMode}
+                onSelectPlanetTile={setSelectedPlanetId}
+                onChangeSeedText={(v) => {
+                  setSeedText(v);
+                  updateActivePlanetConfig({ seed: hashSeedString(v || '1') });
+                }}
+                onRandomSeed={handleRandomSeed}
+                onUpdatePlanetConfig={updateActivePlanetConfig}
+                onGenerateAndEnter={onGenerateAndEnter}
+                onLoadSaveSlot={onLoadSaveSlot}
+                onOpenSubmenu={setActiveSubmenu}
+                onChangeUiLayoutMode={onChangeUiLayoutMode}
+                onChangeLocomotionMode={onChangeLocomotionMode}
+                onChangeGravityScale={onChangeGravityScale}
+                onChangeQualityTier={onChangeQualityTier}
+                onUpdateConfig={onUpdateConfig}
+                onToggleFullscreen={onToggleFullscreen}
+              />
+            )}
 
             {/* Compact Persistent Footer Bar (Always Displays Version & PWA Install) */}
-            <footer className="shrink-0 rounded-sm border border-slate-700/70 bg-[#0b1222]/95 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+            <footer
+              className={`shrink-0 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs transition-colors ${headerChromeClass}`}
+            >
               <div className="flex flex-wrap items-center gap-2 font-mono-tabular">
-                <span className="text-white font-semibold">
+                <span className={`font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}>
                   Metabolism v{CURRENT_VERSION_INFO.version}
                 </span>
-                <span className="text-slate-400 hidden sm:inline">
-                  · 静默零三维负载开始界面 · 下次更新按 0.1.0 序列递进
+                <span className={`hidden sm:inline ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                  · 静默零三维负载开始界面 · {activeStyleSpec.label} · {isLight ? '白天模式' : '黑夜模式'}
                 </span>
               </div>
 
@@ -1340,7 +2039,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     setWorldsTab('presets');
                     setActiveSubmenu('worlds');
                   }}
-                  className="text-sky-300 hover:text-sky-200 cursor-pointer whitespace-nowrap transition-colors"
+                  className={`cursor-pointer whitespace-nowrap transition-colors ${
+                    isLight ? 'text-blue-700 hover:text-blue-900 font-semibold' : 'text-sky-300 hover:text-sky-200'
+                  }`}
                 >
                   管理预设 #{planetConfigForLaunch.seed}
                 </button>
@@ -1348,7 +2049,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   href={launchUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-slate-300 hover:text-white whitespace-nowrap transition-colors"
+                  className={`inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                    isLight ? 'text-slate-800 hover:text-slate-950' : 'text-slate-300 hover:text-white'
+                  }`}
                 >
                   <ExternalLink className="w-3 h-3 shrink-0" />
                   <span>新标签页</span>
@@ -1361,28 +2064,55 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         /* LEVEL 2: DEDICATED SECONDARY MENU WORKSPACE */
         <div className="relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden">
           {/* Secondary Navigation Header (Also Keeps Version & PWA Install Always Visible) */}
-          <header className="shrink-0 px-3 sm:px-5 py-2 border-b border-slate-800 bg-[#080c16]/95 flex flex-wrap items-center justify-between gap-2">
+          <header
+            className={`shrink-0 px-3 sm:px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${
+              isLight ? 'border-slate-300 bg-white/95' : 'border-slate-800 bg-[#080c16]/95'
+            }`}
+          >
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 data-testid="submenu-back-btn"
                 onClick={() => setActiveSubmenu(null)}
-                className="h-8 px-2.5 rounded-xs border border-slate-700 bg-[#0b111e] hover:border-sky-400 text-xs font-medium text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className={`h-8 px-2.5 rounded-xs border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  isLight
+                    ? 'border-slate-300 bg-slate-50 hover:border-sky-600 text-slate-900'
+                    : 'border-slate-700 bg-[#0b111e] hover:border-sky-400 text-slate-100'
+                }`}
               >
-                <ArrowLeft className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <ArrowLeft className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
                 <span>返回主界面</span>
               </button>
               <div className="min-w-0 flex items-baseline gap-2">
-                <span className="font-mono-tabular text-xs text-sky-400 shrink-0">
+                <span className={`font-mono-tabular text-xs shrink-0 ${isLight ? 'text-sky-700 font-semibold' : 'text-sky-400'}`}>
                   {submenuMeta[activeSubmenu].num}
                 </span>
-                <h2 className="font-display text-sm sm:text-base font-semibold text-white truncate">
+                <h2 className={`font-display text-sm sm:text-base font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
                   Metabolism · {submenuMeta[activeSubmenu].label}
                 </h2>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="submenu-appearance-toggle-btn"
+                onClick={toggleAppearanceMode}
+                title={isLight ? '切换到黑夜模式' : '切换到白天模式'}
+                className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                  isLight
+                    ? 'border-amber-600/70 bg-amber-100 hover:bg-amber-200 text-amber-950'
+                    : 'border-indigo-400/50 bg-[#101830] hover:border-amber-300/70 text-amber-200'
+                }`}
+              >
+                {isLight ? (
+                  <Sun className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                )}
+                <span>{isLight ? '白天' : '黑夜'}</span>
+              </button>
+
               <AppUpdateControl
                 compact
                 alwaysShowVersionLabel
@@ -1395,7 +2125,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               />
 
               {/* Clean Single-Line Secondary Switcher */}
-              <nav className="flex items-center gap-1 p-1 rounded-xs border border-slate-800 bg-[#0b111e] overflow-x-auto">
+              <nav
+                className={`flex items-center gap-1 p-1 rounded-xs border overflow-x-auto ${
+                  isLight ? 'border-slate-300 bg-slate-100' : 'border-slate-800 bg-[#0b111e]'
+                }`}
+              >
                 {(
                   [
                     { id: 'worlds', label: '星球与存档' },
@@ -1411,8 +2145,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     onClick={() => setActiveSubmenu(item.id)}
                     className={`h-7 px-2.5 rounded-xs text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       activeSubmenu === item.id
-                        ? 'bg-sky-500/20 border border-sky-400/60 text-sky-100'
-                        : 'border border-transparent text-slate-400 hover:text-white'
+                        ? isLight
+                          ? 'bg-sky-600 border border-sky-700 text-white'
+                          : 'bg-sky-500/20 border border-sky-400/60 text-sky-100'
+                        : isLight
+                          ? 'border border-transparent text-slate-600 hover:text-slate-950'
+                          : 'border border-transparent text-slate-400 hover:text-white'
                     }`}
                   >
                     {item.label}
@@ -1431,8 +2169,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               >
                 {/* Left 7 Cols: Saved Worlds & Preset Galaxies */}
                 <div className="lg:col-span-7 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
-                    <div className="flex items-center gap-1 p-1 rounded-xs border border-slate-800 bg-[#0b111e]">
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 pb-2 border-b ${
+                      isLight ? 'border-slate-300' : 'border-slate-800/80'
+                    }`}
+                  >
+                    <div
+                      className={`flex items-center gap-1 p-1 rounded-xs border ${
+                        isLight ? 'border-slate-300 bg-white' : 'border-slate-800 bg-[#0b111e]'
+                      }`}
+                    >
                       <button
                         type="button"
                         data-testid="worlds-tab-saves"
@@ -1442,8 +2188,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         }}
                         className={`h-7 px-3 rounded-xs text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                           worldsTab === 'saves'
-                            ? 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-200'
-                            : 'border border-transparent text-slate-400 hover:text-white'
+                            ? isLight
+                              ? 'bg-emerald-600 border border-emerald-700 text-white'
+                              : 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-200'
+                            : isLight
+                              ? 'border border-transparent text-slate-600 hover:text-slate-950'
+                              : 'border border-transparent text-slate-400 hover:text-white'
                         }`}
                       >
                         <Save className="w-3.5 h-3.5 shrink-0" />
@@ -1458,8 +2208,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         }}
                         className={`h-7 px-3 rounded-xs text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                           worldsTab === 'presets'
-                            ? 'bg-sky-500/20 border border-sky-400/60 text-sky-200'
-                            : 'border border-transparent text-slate-400 hover:text-white'
+                            ? isLight
+                              ? 'bg-sky-600 border border-sky-700 text-white'
+                              : 'bg-sky-500/20 border border-sky-400/60 text-sky-200'
+                            : isLight
+                              ? 'border border-transparent text-slate-600 hover:text-slate-950'
+                              : 'border border-transparent text-slate-400 hover:text-white'
                         }`}
                       >
                         <span>星球预设 ({planetTiles.length})</span>
@@ -1472,7 +2226,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                           type="button"
                           data-testid="add-seed-tile-btn"
                           onClick={handleAddCustomPlanet}
-                          className="h-8 px-2.5 rounded-xs border border-sky-500/60 bg-sky-950/45 hover:bg-sky-900/60 text-xs font-medium text-sky-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          className={`h-8 px-2.5 rounded-xs border text-xs font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                            isLight
+                              ? 'border-sky-600 bg-sky-50 hover:bg-sky-100 text-sky-900'
+                              : 'border-sky-500/60 bg-sky-950/45 hover:bg-sky-900/60 text-sky-100'
+                          }`}
                         >
                           <Plus className="w-3.5 h-3.5 shrink-0" />
                           <span>新建星球</span>
@@ -1480,7 +2238,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         <button
                           type="button"
                           onClick={handleResetPlanets}
-                          className="h-8 px-2.5 rounded-xs border border-slate-700 bg-[#0b111e] hover:border-slate-500 text-xs text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          className={`h-8 px-2.5 rounded-xs border text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                            isLight
+                              ? 'border-slate-300 bg-white hover:border-slate-500 text-slate-700'
+                              : 'border-slate-700 bg-[#0b111e] hover:border-slate-500 text-slate-300'
+                          }`}
                           title="恢复默认内置星系预设"
                         >
                           <RotateCcw className="w-3.5 h-3.5 shrink-0" />
@@ -1492,17 +2254,25 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
                   {worldsTab === 'saves' ? (
                     saves.length === 0 ? (
-                      <div className="rounded-sm border border-slate-800 bg-[#0b111e] p-8 text-center space-y-3">
-                        <p className="text-sm text-slate-300">
+                      <div
+                        className={`rounded-sm border p-8 text-center space-y-3 ${
+                          isLight ? 'border-slate-300 bg-white' : 'border-slate-800 bg-[#0b111e]'
+                        }`}
+                      >
+                        <p className={`text-sm ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>
                           暂无 IndexedDB 本地星球存档
                         </p>
-                        <p className="text-xs text-slate-400">
+                        <p className={`text-xs ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
                           请先选择或自定义一颗星球进入三维世界，即可随时手动或自动保存进度。
                         </p>
                         <button
                           type="button"
                           onClick={() => setWorldsTab('presets')}
-                          className="h-8 px-4 rounded-xs bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold cursor-pointer"
+                          className={`h-8 px-4 rounded-xs text-xs font-semibold cursor-pointer ${
+                            isLight
+                              ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                              : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                          }`}
                         >
                           浏览星球预设与生成新世界
                         </button>
@@ -1513,39 +2283,49 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                           <div
                             key={s.id}
                             data-testid={`save-card-${s.id}`}
-                            className="rounded-sm border border-slate-800 bg-[#0b111e] p-4 flex flex-col justify-between gap-3"
+                            className={`rounded-sm border p-4 flex flex-col justify-between gap-3 ${
+                              isLight ? 'border-slate-300 bg-white shadow-xs' : 'border-slate-800 bg-[#0b111e]'
+                            }`}
                           >
                             <div className="space-y-1">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="font-display text-sm font-semibold text-white truncate">
+                                <span className={`font-display text-sm font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
                                   {s.isAutosave ? '自动 · ' : ''}
                                   {s.name}
                                 </span>
-                                <span className="font-mono-tabular text-xs text-emerald-300 shrink-0">
+                                <span className={`font-mono-tabular text-xs shrink-0 ${isLight ? 'text-emerald-700 font-semibold' : 'text-emerald-300'}`}>
                                   #{s.seed}
                                 </span>
                               </div>
-                              <div className="font-mono-tabular text-xs text-slate-400">
+                              <div className={`font-mono-tabular text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                                 R₀={s.radius}m · 流体={s.waterParticles}
                               </div>
-                              <div className="text-[11px] text-slate-500">
+                              <div className={`text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>
                                 {new Date(s.updatedAt).toLocaleString('zh-CN')}
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-2 pt-2 border-t border-slate-800/80">
+                            <div className={`flex items-center gap-2 pt-2 border-t ${isLight ? 'border-slate-200' : 'border-slate-800/80'}`}>
                               <button
                                 type="button"
                                 disabled={isGenerating}
                                 onClick={() => onLoadSaveSlot(s.id)}
-                                className="flex-1 h-8 rounded-xs bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs whitespace-nowrap cursor-pointer"
+                                className={`flex-1 h-8 rounded-xs disabled:opacity-50 font-semibold text-xs whitespace-nowrap cursor-pointer ${
+                                  isLight
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                    : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                                }`}
                               >
                                 载入进入
                               </button>
                               <button
                                 type="button"
                                 onClick={() => onDeleteSaveSlot(s.id)}
-                                className="h-8 w-8 rounded-xs border border-slate-700 hover:border-rose-500/70 text-slate-400 hover:text-rose-300 flex items-center justify-center cursor-pointer"
+                                className={`h-8 w-8 rounded-xs border flex items-center justify-center cursor-pointer ${
+                                  isLight
+                                    ? 'border-slate-300 hover:border-rose-500 text-slate-500 hover:text-rose-600'
+                                    : 'border-slate-700 hover:border-rose-500/70 text-slate-400 hover:text-rose-300'
+                                }`}
                                 aria-label={`删除存档 ${s.name}`}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1566,8 +2346,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                             onClick={() => setSelectedPlanetId(tile.id)}
                             className={`rounded-sm border p-3.5 flex flex-col justify-between gap-3 cursor-pointer transition-colors ${
                               selected
-                                ? 'border-sky-400 bg-[#0f192d]'
-                                : 'border-slate-800 bg-[#0b111e] hover:border-slate-600'
+                                ? isLight
+                                  ? 'border-sky-600 bg-sky-50'
+                                  : 'border-sky-400 bg-[#0f192d]'
+                                : isLight
+                                  ? 'border-slate-300 bg-white hover:border-slate-400'
+                                  : 'border-slate-800 bg-[#0b111e] hover:border-slate-600'
                             }`}
                           >
                             <div className="flex items-start gap-3 min-w-0">
@@ -1591,11 +2375,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                         setRenamingId(null);
                                       }
                                     }}
-                                    className="w-full h-6 rounded-xs border border-sky-400 bg-[#060912] px-1.5 text-xs font-semibold text-white focus:outline-none"
+                                    className={`w-full h-6 rounded-xs border px-1.5 text-xs font-semibold focus:outline-none ${
+                                      isLight
+                                        ? 'border-sky-600 bg-white text-slate-950'
+                                        : 'border-sky-400 bg-[#060912] text-white'
+                                    }`}
                                   />
                                 ) : (
                                   <div className="flex items-center justify-between gap-1">
-                                    <span className="font-display text-sm font-semibold text-white truncate">
+                                    <span className={`font-display text-sm font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
                                       {tile.title}
                                     </span>
                                     {tile.pinned && (
@@ -1603,17 +2391,17 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                     )}
                                   </div>
                                 )}
-                                <div className="font-mono-tabular text-xs text-sky-300 truncate">
+                                <div className={`font-mono-tabular text-xs truncate ${isLight ? 'text-sky-700' : 'text-sky-300'}`}>
                                   #{tile.config.seed} · R={tile.config.radius}m ·{' '}
                                   {fmtVoxelCount(tile.config.voxelRadius)}块
                                 </div>
-                                <p className="text-[11px] text-slate-400 truncate">
+                                <p className={`text-[11px] truncate ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                                   {tile.notes}
                                 </p>
                               </div>
                             </div>
 
-                            <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-800/80">
+                            <div className={`flex items-center justify-between gap-1.5 pt-2 border-t ${isLight ? 'border-slate-200' : 'border-slate-800/80'}`}>
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
@@ -1623,7 +2411,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                     setSelectedPlanetId(tile.id);
                                     setRenamingId(tile.id);
                                   }}
-                                  className="w-7 h-7 rounded-xs border border-slate-800 bg-[#070b14] text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                                  className={`w-7 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                                    isLight
+                                      ? 'border-slate-300 bg-slate-50 text-slate-600 hover:text-slate-950'
+                                      : 'border-slate-800 bg-[#070b14] text-slate-400 hover:text-white'
+                                  }`}
                                 >
                                   <Pencil className="w-3 h-3" />
                                 </button>
@@ -1634,7 +2426,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                     e.stopPropagation();
                                     handleDuplicatePlanet(tile);
                                   }}
-                                  className="w-7 h-7 rounded-xs border border-slate-800 bg-[#070b14] text-slate-400 hover:text-sky-300 flex items-center justify-center cursor-pointer"
+                                  className={`w-7 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                                    isLight
+                                      ? 'border-slate-300 bg-slate-50 text-slate-600 hover:text-sky-700'
+                                      : 'border-slate-800 bg-[#070b14] text-slate-400 hover:text-sky-300'
+                                  }`}
                                 >
                                   <Copy className="w-3 h-3" />
                                 </button>
@@ -1646,7 +2442,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                       e.stopPropagation();
                                       handleDeletePlanet(tile.id);
                                     }}
-                                    className="w-7 h-7 rounded-xs border border-slate-800 bg-[#070b14] text-slate-400 hover:text-rose-300 flex items-center justify-center cursor-pointer"
+                                    className={`w-7 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
+                                      isLight
+                                        ? 'border-slate-300 bg-slate-50 text-slate-600 hover:text-rose-600'
+                                        : 'border-slate-800 bg-[#070b14] text-slate-400 hover:text-rose-300'
+                                    }`}
                                   >
                                     <Trash2 className="w-3 h-3" />
                                   </button>
@@ -1660,7 +2460,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                   e.stopPropagation();
                                   onGenerateAndEnter(tile.config);
                                 }}
-                                className="h-7 px-3 rounded-xs bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                className={`h-7 px-3 rounded-xs text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                                  isLight
+                                    ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                                    : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                                }`}
                               >
                                 <Play className="w-3 h-3 fill-current" />
                                 <span>进入</span>
@@ -1675,16 +2479,20 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
                 {/* Right 5 Cols: Active Planet Seed Engineering & Launch Controls */}
                 {activePlanetTile && (
-                  <aside className="lg:col-span-5 rounded-sm border border-slate-800 bg-[#0b111e] p-4 flex flex-col justify-between gap-4">
+                  <aside
+                    className={`lg:col-span-5 rounded-sm border p-4 flex flex-col justify-between gap-4 ${
+                      isLight ? 'border-slate-300 bg-white shadow-xs' : 'border-slate-800 bg-[#0b111e]'
+                    }`}
+                  >
                     <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                      <div className={`flex items-center justify-between gap-2 pb-2 border-b ${isLight ? 'border-slate-200' : 'border-slate-800/80'}`}>
                         <div className="flex items-center gap-2.5 min-w-0">
                           <PlanetPreviewDisc config={activePlanetTile.config} size={44} />
                           <div className="min-w-0">
-                            <h3 className="font-display text-sm font-semibold text-white truncate">
+                            <h3 className={`font-display text-sm font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
                               {activePlanetTile.title}
                             </h3>
-                            <div className="font-mono-tabular text-xs text-sky-300">
+                            <div className={`font-mono-tabular text-xs ${isLight ? 'text-sky-700' : 'text-sky-300'}`}>
                               #{activePlanetTile.config.seed} · R₀={activePlanetTile.config.radius}m
                             </div>
                           </div>
@@ -1692,7 +2500,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       </div>
 
                       <div>
-                        <label className="block text-xs text-slate-400 mb-1">
+                        <label className={`block text-xs mb-1 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                           主种子（数字或文本哈希）
                         </label>
                         <div className="flex gap-1.5">
@@ -1705,15 +2513,23 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                               setSeedText(v);
                               updateActivePlanetConfig({ seed: hashSeedString(v || '1') });
                             }}
-                            className="flex-1 min-w-0 h-8 rounded-xs border border-slate-700 bg-[#060912] px-2.5 text-xs font-mono-tabular text-white focus:border-sky-400 focus:outline-none"
+                            className={`flex-1 min-w-0 h-8 rounded-xs border px-2.5 text-xs font-mono-tabular focus:outline-none ${
+                              isLight
+                                ? 'border-slate-300 bg-slate-50 text-slate-950 focus:border-sky-600'
+                                : 'border-slate-700 bg-[#060912] text-white focus:border-sky-400'
+                            }`}
                           />
                           <button
                             type="button"
                             data-testid="title-random-seed-btn"
                             onClick={handleRandomSeed}
-                            className="h-8 px-2.5 rounded-xs border border-slate-700 hover:border-sky-400 text-xs text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                            className={`h-8 px-2.5 rounded-xs border text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                              isLight
+                                ? 'border-slate-300 hover:border-sky-600 text-slate-800'
+                                : 'border-slate-700 hover:border-sky-400 text-slate-200'
+                            }`}
                           >
-                            <Shuffle className="w-3.5 h-3.5 text-sky-400" />
+                            <Shuffle className={`w-3.5 h-3.5 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
                             <span>随机</span>
                           </button>
                         </div>
@@ -1721,7 +2537,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
                       <div className="grid grid-cols-2 gap-2.5">
                         <label className="flex flex-col gap-1">
-                          <span className="text-xs text-slate-400">星球半径 R₀</span>
+                          <span className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>星球半径 R₀</span>
                           <NumericCadInput
                             value={activePlanetTile.config.radius}
                             minValid={0.05}
@@ -1736,7 +2552,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         </label>
 
                         <label className="flex flex-col gap-1">
-                          <span className="text-xs text-slate-400">初始水体倍率</span>
+                          <span className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>初始水体倍率</span>
                           <NumericCadInput
                             value={activePlanetTile.config.waterFill}
                             minValid={0}
@@ -1751,10 +2567,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         </label>
                       </div>
 
-                      <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+                      <div className={`space-y-1.5 pt-2 border-t ${isLight ? 'border-slate-200' : 'border-slate-800/80'}`}>
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-slate-300 font-medium">体素分辨率</span>
-                          <span className="font-mono-tabular text-slate-400">
+                          <span className={`font-medium ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>体素分辨率</span>
+                          <span className={`font-mono-tabular ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
                             单块{' '}
                             {(
                               activePlanetTile.config.radius /
@@ -1783,8 +2599,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                               onClick={() => updateActivePlanetConfig({ voxelRadius: res })}
                               className={`h-6 rounded-xs border text-[10px] font-mono-tabular cursor-pointer transition-colors ${
                                 Math.round(activePlanetTile.config.voxelRadius) === res
-                                  ? 'border-sky-400 bg-sky-950/70 text-sky-200'
-                                  : 'border-slate-800 bg-[#070b14] text-slate-400 hover:text-white'
+                                  ? isLight
+                                    ? 'border-sky-600 bg-sky-600 text-white'
+                                    : 'border-sky-400 bg-sky-950/70 text-sky-200'
+                                  : isLight
+                                    ? 'border-slate-300 bg-slate-50 text-slate-700 hover:text-slate-950'
+                                    : 'border-slate-800 bg-[#070b14] text-slate-400 hover:text-white'
                               }`}
                             >
                               {fmtVoxelCount(res)}
@@ -1793,12 +2613,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         </div>
                       </div>
 
-                      <div className="rounded-xs border border-slate-800 bg-[#070b14]">
+                      <div className={`rounded-xs border ${isLight ? 'border-slate-300 bg-slate-50' : 'border-slate-800 bg-[#070b14]'}`}>
                         <button
                           type="button"
                           data-testid="toggle-advanced-seed-btn"
                           onClick={() => setAdvancedOpen((v) => !v)}
-                          className="w-full px-3 py-2 flex items-center justify-between text-xs text-slate-300 hover:text-white cursor-pointer"
+                          className={`w-full px-3 py-2 flex items-center justify-between text-xs cursor-pointer ${
+                            isLight ? 'text-slate-800 hover:text-slate-950' : 'text-slate-300 hover:text-white'
+                          }`}
                         >
                           <span>高级地质参数与 TS3 编码</span>
                           {advancedOpen ? (
@@ -1809,10 +2631,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         </button>
 
                         {advancedOpen && (
-                          <div className="px-3 pb-3 pt-2 border-t border-slate-800/80 space-y-2.5">
+                          <div className={`px-3 pb-3 pt-2 border-t space-y-2.5 ${isLight ? 'border-slate-200' : 'border-slate-800/80'}`}>
                             <div className="grid grid-cols-2 gap-2 text-xs">
                               <label className="flex flex-col gap-1">
-                                <span className="text-[11px] text-slate-400">大陆起伏</span>
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>大陆起伏</span>
                                 <NumericCadInput
                                   value={activePlanetTile.config.continentAmp}
                                   sliderMin={0}
@@ -1824,7 +2646,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                 />
                               </label>
                               <label className="flex flex-col gap-1">
-                                <span className="text-[11px] text-slate-400">山脊崎岖</span>
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>山脊崎岖</span>
                                 <NumericCadInput
                                   value={activePlanetTile.config.ridgeAmp}
                                   sliderMin={0}
@@ -1836,7 +2658,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                 />
                               </label>
                               <label className="flex flex-col gap-1">
-                                <span className="text-[11px] text-slate-400">陨石坑数</span>
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>陨石坑数</span>
                                 <NumericCadInput
                                   value={activePlanetTile.config.craterCount}
                                   minValid={0}
@@ -1850,7 +2672,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                 />
                               </label>
                               <label className="flex flex-col gap-1">
-                                <span className="text-[11px] text-slate-400">晶矿丰度</span>
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>晶矿丰度</span>
                                 <NumericCadInput
                                   value={activePlanetTile.config.crystalRichness}
                                   sliderMin={0}
@@ -1864,7 +2686,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                             </div>
 
                             <div>
-                              <label className="block text-[11px] text-slate-400 mb-1">
+                              <label className={`block text-[11px] mb-1 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                                 复合种子编码 (TS3)
                               </label>
                               <div className="flex gap-1.5">
@@ -1872,18 +2694,26 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                   type="text"
                                   value={codeInput}
                                   onChange={(e) => setCodeInput(e.target.value)}
-                                  className="flex-1 min-w-0 h-7 rounded-xs border border-slate-700 bg-[#060912] px-2 text-[11px] font-mono-tabular text-sky-300 focus:border-sky-400 focus:outline-none"
+                                  className={`flex-1 min-w-0 h-7 rounded-xs border px-2 text-[11px] font-mono-tabular focus:outline-none ${
+                                    isLight
+                                      ? 'border-slate-300 bg-white text-sky-800 focus:border-sky-600'
+                                      : 'border-slate-700 bg-[#060912] text-sky-300 focus:border-sky-400'
+                                  }`}
                                 />
                                 <button
                                   type="button"
                                   onClick={handleApplyCode}
-                                  className="h-7 px-2.5 rounded-xs border border-slate-700 hover:border-emerald-400 text-xs text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                                  className={`h-7 px-2.5 rounded-xs border text-xs whitespace-nowrap shrink-0 cursor-pointer ${
+                                    isLight
+                                      ? 'border-slate-300 hover:border-emerald-600 text-slate-800'
+                                      : 'border-slate-700 hover:border-emerald-400 text-slate-200'
+                                  }`}
                                 >
                                   解析
                                 </button>
                               </div>
                               {codeNotice && (
-                                <p className="text-[11px] text-sky-300 mt-1">{codeNotice}</p>
+                                <p className={`text-[11px] mt-1 ${isLight ? 'text-sky-700' : 'text-sky-300'}`}>{codeNotice}</p>
                               )}
                             </div>
                           </div>
@@ -1891,13 +2721,17 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       </div>
                     </div>
 
-                    <div className="space-y-2 pt-3 border-t border-slate-800">
+                    <div className={`space-y-2 pt-3 border-t ${isLight ? 'border-slate-200' : 'border-slate-800'}`}>
                       <button
                         type="button"
                         data-testid="enter-selected-world-btn"
                         disabled={isGenerating}
                         onClick={() => onGenerateAndEnter(activePlanetTile.config)}
-                        className="w-full h-10 rounded-xs bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-display font-bold text-sm cursor-pointer whitespace-nowrap transition-colors"
+                        className={`w-full h-10 rounded-xs disabled:opacity-50 font-display font-bold text-sm cursor-pointer whitespace-nowrap transition-colors ${
+                          isLight
+                            ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                            : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                        }`}
                       >
                         生成并进入三维世界 · #{activePlanetTile.config.seed}
                       </button>
@@ -1908,9 +2742,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                           data-testid="title-enter-companion-btn"
                           disabled={isGenerating}
                           onClick={() => onGenerateAndEnter(activePlanetTile.config, true)}
-                          className="h-8 px-2.5 rounded-xs border border-amber-500/60 bg-amber-950/40 hover:bg-amber-900/55 text-xs font-medium text-amber-100 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          className={`h-8 px-2.5 rounded-xs border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                            isLight
+                              ? 'border-amber-600 bg-amber-100 hover:bg-amber-200 text-amber-950'
+                              : 'border-amber-500/60 bg-amber-950/40 hover:bg-amber-900/55 text-amber-100'
+                          }`}
                         >
-                          <BookOpen className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                          <BookOpen className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-amber-700' : 'text-amber-300'}`} />
                           <span>陪娃模式进入</span>
                         </button>
 
@@ -1918,9 +2756,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                           href={launchUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="h-8 px-2.5 rounded-xs border border-slate-700 bg-[#070b14] hover:border-sky-400/70 text-xs text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          className={`h-8 px-2.5 rounded-xs border text-xs flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                            isLight
+                              ? 'border-slate-300 bg-slate-50 hover:border-sky-600 text-slate-800'
+                              : 'border-slate-700 bg-[#070b14] hover:border-sky-400/70 text-slate-200'
+                          }`}
                         >
-                          <ExternalLink className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <ExternalLink className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
                           <span>新标签页直开</span>
                         </a>
                       </div>
@@ -1933,12 +2775,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             {activeSubmenu === 'settings' && (
               <div
                 data-testid="submenu-settings-view"
-                className="max-w-4xl mx-auto w-full rounded-sm border border-slate-800 overflow-hidden flex flex-col max-h-[calc(100vh-110px)]"
+                className={`max-w-4xl mx-auto w-full rounded-sm border overflow-hidden flex flex-col max-h-[calc(100vh-110px)] ${
+                  isLight ? 'border-slate-300 bg-white' : 'border-slate-800'
+                }`}
               >
                 {renderSystemSettings ? (
                   renderSystemSettings(() => setActiveSubmenu(null))
                 ) : (
-                  <div className="p-6 text-sm text-slate-300">
+                  <div className={`p-6 text-sm ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
                     系统设置模块已就绪，请从主应用入口打开完整参数台。
                   </div>
                 )}
@@ -1947,6 +2791,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
             {activeSubmenu === 'browser' && (
               <TitleBrowserAdaptView
+                appearanceMode={appearanceMode}
                 browserAdaptConfig={config?.browserAdapt}
                 browserCaps={resolvedCaps}
                 fullscreenMode={fullscreenMode}
@@ -1960,7 +2805,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               />
             )}
 
-            {activeSubmenu === 'help' && <TitleHelpView />}
+            {activeSubmenu === 'help' && <TitleHelpView appearanceMode={appearanceMode} />}
           </div>
         </div>
       )}

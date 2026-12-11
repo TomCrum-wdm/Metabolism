@@ -6249,3 +6249,42 @@ export class VoxelPlanet {
     };
   }
 }
+
+export interface PlanetPreviewColors {
+  atmoColor: string;
+  oceanColor: string;
+  landColor: string;
+  ridgeColor: string;
+}
+
+export function computeTilePlanetPreview(config: PlanetSeedConfig): PlanetPreviewColors {
+  const seedMod = Math.abs(config.seed) % 5;
+  let atmo = 'rgba(56, 189, 248, 0.4)';
+  let ocean = '#1e3a8a';
+  let land = '#15803d';
+  let ridge = '#78716c';
+
+  if (seedMod === 1) {
+    atmo = 'rgba(249, 115, 22, 0.4)';
+    ocean = '#431407';
+    land = '#c2410c';
+    ridge = '#f97316';
+  } else if (seedMod === 2) {
+    atmo = 'rgba(168, 85, 247, 0.4)';
+    ocean = '#3b0764';
+    land = '#7e22ce';
+    ridge = '#d8b4fe';
+  } else if (seedMod === 3) {
+    atmo = 'rgba(236, 72, 153, 0.4)';
+    ocean = '#4c0519';
+    land = '#be123c';
+    ridge = '#f43f5e';
+  } else if (seedMod === 4) {
+    atmo = 'rgba(20, 184, 166, 0.4)';
+    ocean = '#042f2e';
+    land = '#0f766e';
+    ridge = '#5eead4';
+  }
+
+  return { atmoColor: atmo, oceanColor: ocean, landColor: land, ridgeColor: ridge };
+}

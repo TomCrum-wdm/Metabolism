@@ -192,6 +192,23 @@ import {
   WebGpuFvmComputeSolver,
 } from './metabolism';
 import {
+  clamp3DOrientation,
+  clampArmParameters,
+  clampGalaxyZoom,
+  computeFocusSystemPan,
+  computeZoomToCursorPan,
+  GALAXY_3D_VIEW_PRESETS,
+  GALAXY_PRESETS,
+  GALAXY_ZOOM_DEFAULT,
+  GALAXY_ZOOM_MAX,
+  GALAXY_ZOOM_MIN,
+  project3DPointToScreen,
+} from './galaxyArmMath';
+import {
+  GALAXY_MORPHOLOGY_SPECS,
+  clampMorphologyMode,
+} from './galaxyMorphology';
+import {
   computeVoxelLithostaticPressureAtm,
   evaluateBlackbodyMagmaRgb,
   GpuVoxelPipeline,
@@ -378,13 +395,22 @@ import {
 import {
   clampTileSpan,
   computeTileBoardColumns,
+  COSMIC_FIVE_UI_STYLE_IDS,
   createFeatureTile,
   createStarterTiles,
   cycleTileSizeSpan,
+  DEFAULT_TITLE_APPEARANCE_MODE,
+  DEFAULT_TITLE_DENSITY_MODE,
+  loadTitleAppearanceMode,
+  loadTitleDensityMode,
   MAIN_LAUNCHER_TILE_SPECS,
+  NEW_FIVE_UI_STYLE_IDS,
   reorderDesktopTiles,
+  saveTitleAppearanceMode,
+  saveTitleDensityMode,
   shouldBootTitle3DEngine,
   START_COLOR_BLOCK_THEMES,
+  TITLE_UI_STYLE_SPECS,
 } from './seedTiles';
 
 const GRAVITY_PARAMS = {
@@ -6219,6 +6245,39 @@ test('Main title launcher defers 3D initialization cleanly and exposes focused p
   const surfaceSet = new Set(START_COLOR_BLOCK_THEMES.map((t) => t.surfaceClass));
   assert.equal(accentSet.size, START_COLOR_BLOCK_THEMES.length);
   assert.equal(surfaceSet.size, START_COLOR_BLOCK_THEMES.length);
+
+  // 5. Start menu minimalist vs dense mode defaults cleanly and persists across reloads
+  const g = globalThis as { localStorage?: Storage };
+  const prevStorage = g.localStorage;
+  const mem = new Map<string, string>();
+  g.localStorage = {
+    get length() {
+      return mem.size;
+    },
+    clear: () => mem.clear(),
+    getItem: (k: string) => mem.get(k) ?? null,
+    key: (i: number) => Array.from(mem.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+  try {
+    assert.equal(DEFAULT_TITLE_DENSITY_MODE, 'minimal');
+    assert.equal(loadTitleDensityMode(), 'minimal');
+    saveTitleDensityMode('dense');
+    assert.equal(loadTitleDensityMode(), 'dense');
+    saveTitleDensityMode('minimal');
+    assert.equal(loadTitleDensityMode(), 'minimal');
+  } finally {
+    if (prevStorage) {
+      g.localStorage = prevStorage;
+    } else {
+      delete g.localStorage;
+    }
+  }
 });
 
 test('Context menu swipe blocking, special vs general button/blank trigger thresholds, and settings persistence work coherently', () => {
@@ -7389,7 +7448,183 @@ test('Genuine multi-viewpoint compound eye lattice, parallax poses, atlas packin
   }
 });
 
+test('Start screen 12 UI design styles & unified independent Light/Dark appearance persistence', () => {
+  assert.equal(TITLE_UI_STYLE_SPECS.length, 12);
+  assert.equal(NEW_FIVE_UI_STYLE_IDS.length, 5);
+  assert.equal(COSMIC_FIVE_UI_STYLE_IDS.length, 5);
+  assert.equal(DEFAULT_TITLE_APPEARANCE_MODE, 'dark');
 
+  const ids = new Set(TITLE_UI_STYLE_SPECS.map((s) => s.id));
+  const shortLabels = new Set(TITLE_UI_STYLE_SPECS.map((s) => s.shortLabel));
+  assert.equal(ids.size, 12);
+  assert.equal(shortLabels.size, 12);
 
+  for (const styleId of [...NEW_FIVE_UI_STYLE_IDS, ...COSMIC_FIVE_UI_STYLE_IDS]) {
+    assert.ok(ids.has(styleId), `Missing style id ${styleId}`);
+  }
 
+  // Every color-block theme must expose both dark and light tokens
+  for (const theme of START_COLOR_BLOCK_THEMES) {
+    assert.ok(theme.surfaceClass.length > 0 && theme.lightSurfaceClass.length > 0);
+    assert.ok(theme.titleClass.length > 0 && theme.lightTitleClass.length > 0);
+    assert.ok(theme.indexClass.length > 0 && theme.lightIndexClass.length > 0);
+  }
+
+  const mockStore = new Map<string, string>();
+  const origLs = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => mockStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mockStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mockStore.delete(k);
+    },
+  };
+  try {
+    // Decoupled: Light/Dark mode persists independently across all 12 styles
+    saveTitleAppearanceMode('light');
+    assert.equal(loadTitleAppearanceMode(), 'light');
+
+    for (const spec of TITLE_UI_STYLE_SPECS) {
+      saveTitleDensityMode(spec.id);
+      assert.equal(loadTitleDensityMode(), spec.id);
+      assert.equal(loadTitleAppearanceMode(), 'light');
+      assert.equal(shouldBootTitle3DEngine('title', false, false), false);
+    }
+
+    saveTitleAppearanceMode('dark');
+    assert.equal(loadTitleAppearanceMode(), 'dark');
+    assert.equal(loadTitleDensityMode(), TITLE_UI_STYLE_SPECS[TITLE_UI_STYLE_SPECS.length - 1].id);
+
+    mockStore.set('metabolism_title_density_mode_v1', 'unknown_legacy_theme');
+    assert.equal(loadTitleDensityMode(), DEFAULT_TITLE_DENSITY_MODE);
+
+    mockStore.set('metabolism_title_appearance_mode_v1', 'invalid_mode');
+    assert.equal(loadTitleAppearanceMode(), 'dark');
+  } finally {
+    if (origLs === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = origLs;
+    }
+  }
+});
+
+test('Procedural galaxy wide-range zoom, 3D perspective projection, and spatial attitude clamps work coherently', () => {
+  // 1. Wide-range zoom clamping (0.1x to 20.0x)
+  assert.equal(clampGalaxyZoom(0.01), GALAXY_ZOOM_MIN);
+  assert.equal(clampGalaxyZoom(0.1), 0.1);
+  assert.equal(clampGalaxyZoom(10.0), 10.0);
+  assert.equal(clampGalaxyZoom(50.0), GALAXY_ZOOM_MAX);
+  assert.equal(clampGalaxyZoom(1.456), 1.46);
+  assert.equal(clampGalaxyZoom(GALAXY_ZOOM_DEFAULT), 1.0);
+
+  // 2. Cursor pan projection preserves focal point under cursor
+  const viewport = { width: 800, height: 400 };
+  const prevPan = { x: 0, y: 0 };
+  const cursor = { x: 600, y: 300 }; // offset from center (400, 200)
+  const zoomedPan = computeZoomToCursorPan(1.0, 2.0, prevPan, cursor, viewport);
+  assert.equal(zoomedPan.x, -200, 'Pan must shift left when zooming into right side');
+  assert.equal(zoomedPan.y, -100, 'Pan must shift up when zooming into bottom side');
+
+  // Zooming back out to 1.0x with cursor at center returns pan toward zero
+  const resetPan = computeZoomToCursorPan(2.0, 1.0, zoomedPan, { x: 400, y: 200 }, viewport);
+  assert.equal(resetPan.x, -100);
+
+  // 3. Focus active system pan centers the targeted planet
+  const targetSysPos = { x: 550, y: 280 };
+  const currentPan = { x: 20, y: -10 };
+  const centeredPan = computeFocusSystemPan(targetSysPos, currentPan, viewport);
+  assert.equal(centeredPan.x, 20 - (550 - 400));
+  assert.equal(centeredPan.y, -10 - (280 - 200));
+
+  // 4. 3D Perspective Projection tests
+  const cx = 400;
+  const cy = 200;
+  const scale = 300;
+
+  // 4a. Point at origin (0, 0, 0) projects directly to center (cx, cy)
+  const centerProj = project3DPointToScreen(0, 0, 0, 0, 0, 0, 0.85, cx, cy, scale);
+  assert.equal(centerProj.visible, true);
+  assert.equal(Math.round(centerProj.screenX), cx);
+  assert.equal(Math.round(centerProj.screenY), cy);
+
+  // 4b. Pure face-on (Pitch 0, Yaw 0): in-plane points (1, 0, 0) and (0, 1, 0)
+  const faceOnX = project3DPointToScreen(1, 0, 0, 0, 0, 0, 0.85, cx, cy, scale);
+  assert.equal(Math.round(faceOnX.screenX), cx + scale);
+  assert.equal(Math.round(faceOnX.screenY), cy);
+
+  // 4c. Edge-on pitch (Pitch -90° / -PI/2): vertical Z axis becomes vertical on screen
+  const pitchRad = -Math.PI / 2;
+  const edgeOnPoint = project3DPointToScreen(0, 1, 0.5, pitchRad, 0, 0, 0.85, cx, cy, scale);
+  assert.equal(edgeOnPoint.visible, true);
+  // With pitch -90°, y (in-plane) rotates into depth Z, and z (thickness) rotates towards screen Y
+  assert.ok(Math.abs(edgeOnPoint.depth) > 0, 'In-plane point should rotate into depth axis in edge-on view');
+
+  // 4d. Depth perspective scaling: points closer (depth < 0) have higher persp factor than points farther (depth > 0)
+  const nearPoint = project3DPointToScreen(0.5, 0, -0.5, 0, 0, 0, 1.0, cx, cy, scale);
+  const farPoint = project3DPointToScreen(0.5, 0, 0.5, 0, 0, 0, 1.0, cx, cy, scale);
+  assert.ok(nearPoint.persp > farPoint.persp, 'Near points must have higher perspective magnification factor');
+
+  // 5. 3D Attitude clamping & view presets
+  assert.ok(GALAXY_3D_VIEW_PRESETS.length >= 5);
+  for (const preset of GALAXY_3D_VIEW_PRESETS) {
+    assert.ok(preset.pitchDeg >= -90 && preset.pitchDeg <= 90);
+    assert.ok(preset.yawDeg >= 0 && preset.yawDeg < 360);
+  }
+
+  const clamped3D = clamp3DOrientation({
+    pitchDeg: -120, // should clamp to -90
+    yawDeg: 400,    // should modulo to 40
+    rollDeg: 250,   // should clamp to 180
+    diskThickness: 0.99, // should clamp to 0.40
+    coreHeight: 1.5,    // should clamp to 0.60
+    fov: 5.0,           // should clamp to 1.80
+  });
+  assert.equal(clamped3D.pitchDeg, -90);
+  assert.equal(clamped3D.yawDeg, 40);
+  assert.equal(clamped3D.rollDeg, 180);
+  assert.equal(clamped3D.diskThickness, 0.40);
+  assert.equal(clamped3D.coreHeight, 0.60);
+  assert.equal(clamped3D.fov, 1.80);
+
+  // 6. Spiral arm parameter clamping & presets
+  assert.equal(GALAXY_PRESETS.length, 6);
+  const barred = GALAXY_PRESETS.find((p) => p.id === 'barred_double')!;
+  assert.ok(barred, 'Must include reference image double barred spiral');
+  assert.equal(barred.armCount, 2);
+  assert.equal(barred.armTwist, 3.2);
+
+  const spore = GALAXY_PRESETS.find((p) => p.id === 'spore_five')!;
+  assert.ok(spore, 'Must include Spore five-arm preset');
+  assert.equal(spore.armCount, 5);
+
+  for (const preset of GALAXY_PRESETS) {
+    const clamped = clampArmParameters(preset);
+    assert.ok(clamped.armCount >= 1 && clamped.armCount <= 6);
+    assert.ok(clamped.armTwist >= 1.0 && clamped.armTwist <= 5.5);
+    assert.ok(clamped.armSpread >= 0.04 && clamped.armSpread <= 0.22);
+    assert.ok(clamped.coreRadius >= 0.18 && clamped.coreRadius <= 0.50);
+  }
+});
+
+test('Procedural galaxy morphology modes (Sc, Barred NGC 1300, Elliptical E0-E7, Ring Cartwheel, Irregular Starburst) are fully defined and clampable', () => {
+  assert.equal(GALAXY_MORPHOLOGY_SPECS.length, 5);
+
+  const expectedIds = ['spiral_sc', 'barred_ngc1300', 'elliptical_giant', 'ring_collisional', 'irregular_starburst'];
+  for (const id of expectedIds) {
+    const spec = GALAXY_MORPHOLOGY_SPECS.find((s) => s.id === id);
+    assert.ok(spec, `Missing morphology spec for ${id}`);
+    assert.ok(spec.name.length > 0);
+    assert.ok(spec.astrophysicalCode.length > 0);
+  }
+
+  assert.equal(clampMorphologyMode('spiral_sc'), 'spiral_sc');
+  assert.equal(clampMorphologyMode('barred_ngc1300'), 'barred_ngc1300');
+  assert.equal(clampMorphologyMode('elliptical_giant'), 'elliptical_giant');
+  assert.equal(clampMorphologyMode('ring_collisional'), 'ring_collisional');
+  assert.equal(clampMorphologyMode('irregular_starburst'), 'irregular_starburst');
+  assert.equal(clampMorphologyMode('unknown_mode'), 'spiral_sc', 'Invalid mode should fall back gracefully');
+});
 

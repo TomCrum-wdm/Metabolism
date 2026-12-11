@@ -279,8 +279,16 @@ export const STUDIO_COMMAND_CATALOG: ReadonlyArray<StudioCommandDescriptor> = [
     shortLabel: '切换相机',
     category: 'view',
     shortcut: 'Tab',
-    desc: '在探索、第一人称、轨道、微距、FPS、降落与透视相机间轮换',
+    desc: '在探索、第一人称、轨道、微距、FPS、降落、透视与生物复眼相机间轮换',
     accentHex: '#38bdf8',
+  },
+  {
+    id: 'view:camera_compound_eye',
+    label: '切换至真实生物复眼视角',
+    shortLabel: '生物复眼',
+    category: 'view',
+    desc: '启用多视点低分辨率小眼拼合、微视差与透镜畸变的生物复眼相机',
+    accentHex: '#f59e0b',
   },
   {
     id: 'view:camera_orbit',

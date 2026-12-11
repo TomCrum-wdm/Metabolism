@@ -271,6 +271,14 @@ import {
   upsertSaveSummaryInList,
 } from './persistence';
 import {
+  buildCompoundEyeLayout,
+  clampCompoundEyeConfig,
+  COMPOUND_EYE_PRESETS,
+  computeOmmatidiumWorldPose,
+  DEFAULT_COMPOUND_EYE_CONFIG,
+  ommatidiumHash01,
+} from './compoundEye';
+import {
   buildTerrainSubVoxelPbrBundle,
   buildWaterWaveNormalNode,
 } from './tslVolumetrics';
@@ -5792,7 +5800,7 @@ test('radialMenu clamps hub center, resolves directional gestures, and routes DO
 
   // 5. Sector builders cover all camera modes, locomotion options, overlays, tools, and UI hub
   const camSectors = buildCameraRadialSectors('detail');
-  assert.equal(camSectors.length, 7);
+  assert.equal(camSectors.length, 8);
   assert.equal(camSectors.find((s) => s.active)?.id, 'cam:detail');
 
   const locoSectors = buildLocomotionRadialSectors('vector_flight');
@@ -7184,6 +7192,187 @@ test('Custom paged scrollbar stays <=1% of content width at rest, expands outwar
   });
   assert.equal(draggedEnd, 360);
 });
+
+test('Genuine multi-viewpoint compound eye lattice, parallax poses, atlas packing, and persistence', () => {
+  // 1. Clamping & presets
+  const clampedLow = clampCompoundEyeConfig({
+    ommatidiaCount: 1,
+    cellResolution: 1,
+    interOmmatidialAngleDeg: 0.01,
+    perEyeFovDeg: 2,
+    parallaxBaseline: -2,
+    coveragePct: 5,
+    lensDistortion: -1,
+    brightnessVariance: -0.5,
+    septumWidth: 0,
+  });
+  assert.deepEqual(clampedLow, {
+    ommatidiaCount: 7,
+    cellResolution: 4,
+    interOmmatidialAngleDeg: 0.2,
+    perEyeFovDeg: 12,
+    parallaxBaseline: 0,
+    coveragePct: 25,
+    lensDistortion: 0,
+    brightnessVariance: 0,
+    septumWidth: 0.02,
+  });
+
+  const clampedHigh = clampCompoundEyeConfig({
+    ommatidiaCount: 999,
+    cellResolution: 256,
+    interOmmatidialAngleDeg: 90,
+    perEyeFovDeg: 170,
+    parallaxBaseline: 99,
+    coveragePct: 200,
+    lensDistortion: 5,
+    brightnessVariance: 5,
+    septumWidth: 2,
+  });
+  assert.deepEqual(clampedHigh, {
+    ommatidiaCount: 217,
+    cellResolution: 64,
+    interOmmatidialAngleDeg: 14,
+    perEyeFovDeg: 88,
+    parallaxBaseline: 4,
+    coveragePct: 100,
+    lensDistortion: 0.75,
+    brightnessVariance: 0.45,
+    septumWidth: 0.28,
+  });
+
+  for (const preset of COMPOUND_EYE_PRESETS) {
+    assert.deepEqual(clampCompoundEyeConfig(preset.config), preset.config);
+  }
+
+  // 2. Hexagonal lattice & atlas tile packing
+  const layout = buildCompoundEyeLayout(DEFAULT_COMPOUND_EYE_CONFIG, 16 / 9, 2048);
+  assert.ok(layout.cells.length >= 25 && layout.cells.length <= 120);
+  assert.equal(layout.atlasWidth, layout.atlasCols * layout.effectiveCellRes);
+  assert.equal(layout.atlasHeight, layout.atlasRows * layout.effectiveCellRes);
+  assert.ok(layout.atlasWidth <= 2048 && layout.atlasHeight <= 2048);
+
+  const seenTiles = new Set<string>();
+  let hasCenter = false;
+  const gains = new Set<number>();
+  for (const cell of layout.cells) {
+    assert.ok(cell.tileCol >= 0 && cell.tileCol < layout.atlasCols);
+    assert.ok(cell.tileRow >= 0 && cell.tileRow < layout.atlasRows);
+    const tileKey = `${cell.tileCol},${cell.tileRow}`;
+    assert.equal(seenTiles.has(tileKey), false, `Duplicate atlas tile ${tileKey}`);
+    seenTiles.add(tileKey);
+    if (cell.ix === 0 && cell.iy === 0) hasCenter = true;
+    gains.add(Number(cell.brightnessGain.toFixed(4)));
+  }
+  assert.equal(hasCenter, true, 'Center optical ommatidium (0,0) must exist');
+  assert.ok(gains.size > 10, 'Per-ommatidium brightness variance should produce distinct gains');
+  assert.ok(ommatidiumHash01(1, 2) >= 0 && ommatidiumHash01(1, 2) < 1);
+
+  // Max texture dimension cap cleanly downscales cell resolution when tight
+  const capped = buildCompoundEyeLayout({ ommatidiaCount: 169, cellResolution: 64, coveragePct: 100 }, 16 / 9, 512);
+  assert.ok(capped.atlasWidth <= 512 && capped.atlasHeight <= 512);
+  assert.ok(capped.effectiveCellRes < 64);
+
+  // Coverage radius shrinks spatial extent smoothly
+  const narrow = buildCompoundEyeLayout({ ommatidiaCount: 49, coveragePct: 45 }, 16 / 9, 2048);
+  const full = buildCompoundEyeLayout({ ommatidiaCount: 49, coveragePct: 100 }, 16 / 9, 2048);
+  const maxR = (l: typeof narrow) =>
+    Math.max(...l.cells.map((c) => Math.hypot(c.centerX / l.aspect, c.centerY)));
+  assert.ok(maxR(narrow) < maxR(full), 'Lower coveragePct must restrict dome radius');
+
+  // 3. Genuine multi-viewpoint 3D world pose divergence + parallax
+  const centerCell = layout.cells.find((c) => c.ix === 0 && c.iy === 0)!;
+  const edgeCell = layout.cells.find((c) => c.ix !== 0 && c.iy !== 0)!;
+  assert.ok(centerCell && edgeCell);
+  assert.notEqual(centerCell.yawOffsetRad, edgeCell.yawOffsetRad);
+  assert.notEqual(centerCell.pitchOffsetRad, edgeCell.pitchOffsetRad);
+
+  const poseCenter = computeOmmatidiumWorldPose(
+    [0, 20, 0],
+    [0, 0, -1],
+    [0, 1, 0],
+    [1, 0, 0],
+    centerCell,
+    0.8,
+    34,
+    25,
+  );
+  const poseEdge = computeOmmatidiumWorldPose(
+    [0, 20, 0],
+    [0, 0, -1],
+    [0, 1, 0],
+    [1, 0, 0],
+    edgeCell,
+    0.8,
+    34,
+    25,
+  );
+  const eyeSeparation = Math.hypot(
+    poseEdge.position[0] - poseCenter.position[0],
+    poseEdge.position[1] - poseCenter.position[1],
+    poseEdge.position[2] - poseCenter.position[2],
+  );
+  assert.ok(eyeSeparation > 0.05, 'Edge ommatidium pupil must displace in 3D space for parallax');
+
+  const dirC = [
+    poseCenter.lookAt[0] - poseCenter.position[0],
+    poseCenter.lookAt[1] - poseCenter.position[1],
+    poseCenter.lookAt[2] - poseCenter.position[2],
+  ];
+  const dirE = [
+    poseEdge.lookAt[0] - poseEdge.position[0],
+    poseEdge.lookAt[1] - poseEdge.position[1],
+    poseEdge.lookAt[2] - poseEdge.position[2],
+  ];
+  const dot =
+    (dirC[0] * dirE[0] + dirC[1] * dirE[1] + dirC[2] * dirE[2]) /
+    (Math.hypot(...dirC) * Math.hypot(...dirE));
+  assert.ok(dot < 0.999, 'Edge ommatidium optical axis must tilt away from central axis');
+  assert.ok(Math.abs(Math.hypot(...poseEdge.up) - 1) < 1e-5);
+  assert.equal(poseEdge.fovDeg, 34);
+
+  // 4. UI descriptors & persistence integration
+  const sectors = buildCameraRadialSectors('compoundEye');
+  const compoundSector = sectors.find((s) => s.id === 'cam:compoundEye');
+  assert.ok(compoundSector && compoundSector.active);
+
+  const joyProfile = resolveJoystickStyleProfile('compoundEye', 'walk_jetpack');
+  assert.equal(joyProfile.variant, 'compound_ommatidia');
+
+  const mockStore = new Map<string, string>();
+  const origLs = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => mockStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mockStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mockStore.delete(k);
+    },
+  };
+  try {
+    saveStoredPrefs({
+      autoSaveEnabled: true,
+      compoundEye: {
+        ...DEFAULT_COMPOUND_EYE_CONFIG,
+        ommatidiaCount: 127,
+        cellResolution: 12,
+        parallaxBaseline: 2.4,
+      },
+    });
+    const prefs = loadStoredPrefs();
+    assert.equal(prefs?.compoundEye?.ommatidiaCount, 127);
+    assert.equal(prefs?.compoundEye?.cellResolution, 12);
+    assert.equal(prefs?.compoundEye?.parallaxBaseline, 2.4);
+  } finally {
+    if (origLs === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = origLs;
+    }
+  }
+});
+
 
 
 

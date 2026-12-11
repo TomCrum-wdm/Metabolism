@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { PagedScrollContainer } from './PagedScrollbar';
 import { RenderStyleControls } from './RenderStyleControls';
+import { CompoundEyeControls } from './CompoundEyeControls';
 import {
   BrowserAdaptConfig,
   BrowserCapabilities,
@@ -562,6 +563,36 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   );
                 })}
               </div>
+            </div>
+
+            <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-400">真实多视点生物复眼光学</span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="sys-activate-compound-eye-btn"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onUpdateConfig({
+                      cameraMode: config.cameraMode === 'compoundEye' ? 'explorer' : 'compoundEye',
+                    });
+                  }}
+                  className={`h-5 px-2 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap transition-colors ${
+                    config.cameraMode === 'compoundEye'
+                      ? 'border-amber-400 bg-amber-950/80 text-amber-100 font-semibold'
+                      : 'border-slate-700 bg-[#080c15] text-amber-300 hover:border-amber-400'
+                  }`}
+                >
+                  {config.cameraMode === 'compoundEye' ? '当前已启用复眼 · 切回探索' : '切换至生物复眼相机'}
+                </button>
+              </div>
+              <CompoundEyeControls
+                compact
+                value={config.compoundEye}
+                telemetry={telemetry}
+                onChange={(compoundEye) => onUpdateConfig({ compoundEye })}
+              />
             </div>
 
             {(onLevelHorizon || onTogglePointerLock) && (

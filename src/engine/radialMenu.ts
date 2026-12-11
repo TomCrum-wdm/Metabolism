@@ -360,6 +360,7 @@ export function buildCameraRadialSectors(current: CameraMode): RadialSectorItem[
     { id: 'fps', label: '自由飞行', shortLabel: 'FPS自由', desc: '无拘束三轴漫游', hex: '#fbbf24' },
     { id: 'landing', label: '行星降落', shortLabel: '降落FPS', desc: '垂直着陆第一视角', hex: '#f472b6' },
     { id: 'perspective', label: '广角透视', shortLabel: '透视', desc: '电影感大景深透视', hex: '#a78bfa' },
+    { id: 'compoundEye', label: '生物复眼', shortLabel: '复眼', desc: '真实多视点低分辨小眼拼合', hex: '#f59e0b' },
   ];
   return list.map((item) => ({
     id: `cam:${item.id}`,

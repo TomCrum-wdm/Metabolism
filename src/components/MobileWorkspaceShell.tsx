@@ -91,6 +91,7 @@ import { RenderStyleControls } from './RenderStyleControls';
 import { RightInspectorTab } from './RightInspectorDock';
 import { SmartRangeSlider } from './SmartRangeSlider';
 import { ToolIcon } from './ToolIcon';
+import { CompoundEyeControls } from './CompoundEyeControls';
 
 export type MobileSheetKind =
   | null
@@ -109,6 +110,7 @@ const CAMERA_LABEL: Record<CameraMode, string> = {
   fps: 'FPS自由',
   landing: '降落FPS',
   perspective: '透视',
+  compoundEye: '生物复眼',
 };
 
 const CAMERA_MODES: ReadonlyArray<{
@@ -123,6 +125,7 @@ const CAMERA_MODES: ReadonlyArray<{
   { id: 'fps', label: '自由 FPS 摄像机', desc: '无约束 6DoF 自由飞行' },
   { id: 'landing', label: '降落摄像机', desc: '选址着陆 + 地表行走' },
   { id: 'perspective', label: '透视摄像机', desc: '可调 FOV 透视相机' },
+  { id: 'compoundEye', label: '生物复眼', desc: '多微视角低分小眼拼像' },
 ];
 
 const NEXT_CAMERA_MODE: Record<CameraMode, CameraMode> = {
@@ -132,7 +135,8 @@ const NEXT_CAMERA_MODE: Record<CameraMode, CameraMode> = {
   detail: 'fps',
   fps: 'landing',
   landing: 'perspective',
-  perspective: 'explorer',
+  perspective: 'compoundEye',
+  compoundEye: 'explorer',
 };
 
 const OVERLAY_OPTIONS: ReadonlyArray<{
@@ -1869,6 +1873,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                   {/* Camera Context Actions */}
                   {(directorPreviewing ||
                     config.cameraMode === 'perspective' ||
+                    config.cameraMode === 'compoundEye' ||
                     config.cameraMode === 'detail' ||
                     config.cameraMode === 'landing' ||
                     config.cameraMode === 'firstPerson') && (
@@ -1910,9 +1915,18 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                           </span>
                         </div>
                       )}
+                      {config.cameraMode === 'compoundEye' && (
+                        <CompoundEyeControls
+                          compact
+                          value={config.compoundEye}
+                          telemetry={telemetry}
+                          onChange={(compoundEye) => onUpdateConfig({ compoundEye })}
+                        />
+                      )}
                       <div className="grid grid-cols-2 gap-1.5">
                         {(config.cameraMode === 'detail' ||
-                          config.cameraMode === 'perspective') && (
+                          config.cameraMode === 'perspective' ||
+                          config.cameraMode === 'compoundEye') && (
                           <button
                             type="button"
                             onClick={() => {
@@ -3478,7 +3492,9 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
               <div className="flex items-center justify-between text-[10.5px] text-slate-400">
                 <span className="font-semibold">摄像机模式 [Tab]</span>
                 <div className="flex items-center gap-1">
-                  {(config.cameraMode === 'detail' || config.cameraMode === 'perspective') && (
+                  {(config.cameraMode === 'detail' ||
+                    config.cameraMode === 'perspective' ||
+                    config.cameraMode === 'compoundEye') && (
                     <button
                       type="button"
                       onClick={onFocusCamera}
@@ -3517,6 +3533,16 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                   );
                 })}
               </div>
+              {config.cameraMode === 'compoundEye' && (
+                <div className="pt-1">
+                  <CompoundEyeControls
+                    compact
+                    value={config.compoundEye}
+                    telemetry={telemetry}
+                    onChange={(compoundEye) => onUpdateConfig({ compoundEye })}
+                  />
+                </div>
+              )}
             </section>
 
             {/* Locomotion 3 Modes + XYZ Ortho */}

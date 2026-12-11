@@ -1,5 +1,6 @@
 import { BrowserAdaptConfig } from './browserAdapt';
 import { GyroscopeStyleId } from './cameraMath';
+import { clampCompoundEyeConfig, CompoundEyeConfig } from './compoundEye';
 import { CoordSystemId } from './coordinates';
 import { FluidSnapshot } from './fluidSim';
 import { PlayerLocomotionMode, UiLayoutMode } from './locomotion';
@@ -133,6 +134,7 @@ export interface StoredUserPrefs {
   isoSurfaceLevel?: number;
   ssfrBlurRadius?: number;
   metaballIsoLevel?: number;
+  compoundEye?: CompoundEyeConfig;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -332,6 +334,7 @@ export function loadStoredPrefs(): StoredUserPrefs {
       isoSurfaceLevel: parsed.isoSurfaceLevel,
       ssfrBlurRadius: parsed.ssfrBlurRadius,
       metaballIsoLevel: parsed.metaballIsoLevel,
+      compoundEye: parsed.compoundEye ? clampCompoundEyeConfig(parsed.compoundEye) : undefined,
     };
   } catch {
     return { autoSaveEnabled: true };

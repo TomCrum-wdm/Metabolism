@@ -80,6 +80,7 @@ import {
   resolveSmoothMeshAlgorithm,
 } from '../engine/renderStyle';
 import { AppUpdateControl } from './AppUpdateControl';
+import { CompoundEyeControls } from './CompoundEyeControls';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { NumericCadInput } from './NumericCadInput';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -161,6 +162,7 @@ const CAMERA_LABEL: Record<CameraMode, string> = {
   fps: 'FPS自由',
   landing: '降落FPS',
   perspective: '透视',
+  compoundEye: '生物复眼',
 };
 
 const NEXT_CAMERA_MODE: Record<CameraMode, CameraMode> = {
@@ -170,7 +172,8 @@ const NEXT_CAMERA_MODE: Record<CameraMode, CameraMode> = {
   detail: 'fps',
   fps: 'landing',
   landing: 'perspective',
-  perspective: 'explorer',
+  perspective: 'compoundEye',
+  compoundEye: 'explorer',
 };
 
 const OVERLAY_LABEL: Record<TerrainOverlayMode, string> = {
@@ -2261,6 +2264,19 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     onUpdateConfig={onUpdateConfig}
                     compact
                     testIdPrefix="spore-render"
+                  />
+                </div>
+              )}
+              {config.cameraMode === 'compoundEye' && (
+                <div
+                  data-testid="spore-compound-eye-panel"
+                  className="pt-1.5 border-t border-slate-800/80"
+                >
+                  <CompoundEyeControls
+                    compact
+                    value={config.compoundEye}
+                    telemetry={telemetry}
+                    onChange={(compoundEye) => onUpdateConfig({ compoundEye })}
                   />
                 </div>
               )}

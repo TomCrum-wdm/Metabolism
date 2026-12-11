@@ -9,7 +9,8 @@ export interface JoystickStyleProfile {
     | 'detail_reticle'
     | 'flight_thruster'
     | 'landing_hud'
-    | 'cinema_frame';
+    | 'cinema_frame'
+    | 'compound_ommatidia';
   shortTag: string;
   axisHint: string;
   shellShapeClass: string;
@@ -103,6 +104,19 @@ export function resolveJoystickStyleProfile(
         knobShapeClass: 'rounded-sm',
         accentHex: '#a78bfa',
         guidePattern: 'cinema',
+      };
+    case 'compoundEye':
+      return {
+        variant: 'compound_ommatidia',
+        shortTag: '生物复眼',
+        axisHint: '漫游 / 视差',
+        shellShapeClass: 'rounded-full',
+        borderClass: 'border-amber-400/75 shadow-[0_0_16px_rgba(245,158,11,0.24)]',
+        bgRgba: 'rgba(20, 14, 6, 0.82)',
+        knobClass: 'border-amber-300 bg-amber-500/45 shadow-[0_0_10px_rgba(245,158,11,0.45)]',
+        knobShapeClass: 'rounded-full',
+        accentHex: '#f59e0b',
+        guidePattern: 'micro_grid',
       };
     case 'explorer':
     default:

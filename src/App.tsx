@@ -32,6 +32,7 @@ import {
 } from './engine/tractorBeam';
 import {
   CameraMode,
+  clampCompoundEyeConfig,
   GamePhase,
   GenerationProgress,
   PlanetarySandboxEngine,
@@ -193,7 +194,8 @@ const NEXT_CAMERA: Record<CameraMode, CameraMode> = {
   detail: 'fps',
   fps: 'landing',
   landing: 'perspective',
-  perspective: 'explorer',
+  perspective: 'compoundEye',
+  compoundEye: 'explorer',
 };
 
 interface InitialLaunchParams {
@@ -247,6 +249,7 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     cameraMode: 'explorer',
     locomotionMode: prefs.locomotionMode ?? 'walk_jetpack',
     perspectiveFov: prefs.perspectiveFov ?? 55,
+    compoundEye: clampCompoundEyeConfig(prefs.compoundEye),
     playerScale: clampPlayerScale(prefs.playerScale ?? DEFAULT_PLAYER_SCALE),
     muted: prefs.muted ?? false,
     simPaused: false,
@@ -927,6 +930,7 @@ export default function App() {
       isoSurfaceLevel: config.isoSurfaceLevel,
       ssfrBlurRadius: config.ssfrBlurRadius,
       metaballIsoLevel: config.metaballIsoLevel,
+      compoundEye: clampCompoundEyeConfig(config.compoundEye),
     });
   }, [
     autoSaveEnabled,
@@ -947,6 +951,7 @@ export default function App() {
     config.lod0Dist,
     config.lod1Dist,
     config.perspectiveFov,
+    config.compoundEye,
     config.playerScale,
     config.coordSystem,
     config.mouseSensitivity,
@@ -1320,7 +1325,8 @@ export default function App() {
         curCam === 'orbit' ||
         curCam === 'detail' ||
         curCam === 'landing' ||
-        curCam === 'perspective';
+        curCam === 'perspective' ||
+        curCam === 'compoundEye';
       handleUpdateConfig({
         locomotionMode: mode,
         ...(shouldSwitchToExplorer ? { cameraMode: 'explorer' as CameraMode } : {}),
@@ -1925,7 +1931,8 @@ export default function App() {
       } else if (e.code === 'KeyF') {
         if (
           configRef.current.cameraMode === 'detail' ||
-          configRef.current.cameraMode === 'perspective'
+          configRef.current.cameraMode === 'perspective' ||
+          configRef.current.cameraMode === 'compoundEye'
         ) {
           e.preventDefault();
           engineRef.current?.focusCameraAtPointer();

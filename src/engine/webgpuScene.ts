@@ -12,6 +12,7 @@ import {
   diffuseColor,
   dot,
   float,
+  floor,
   fract,
   length,
   log,
@@ -34,9 +35,11 @@ import {
   sin,
   smoothstep,
   sqrt,
+  step,
   texture as tslTexture,
   uniform,
   uv,
+  vec2,
   vec3,
   vec4,
   vertexColor,
@@ -105,6 +108,17 @@ import {
   computeSubPaneDirectionVectors,
   ViewportPaneConfig,
 } from './studioWorkspace';
+import {
+  buildCompoundEyeLayout,
+  clampCompoundEyeConfig,
+  COMPOUND_EYE_PRESETS,
+  CompoundEyeConfig,
+  CompoundEyeLayout,
+  computeOmmatidiumWorldPose,
+  DEFAULT_COMPOUND_EYE_CONFIG,
+} from './compoundEye';
+export type { CompoundEyeConfig };
+export { clampCompoundEyeConfig, COMPOUND_EYE_PRESETS, DEFAULT_COMPOUND_EYE_CONFIG };
 import {
   ActiveFluidTractorField,
   FluidSim,
@@ -329,7 +343,8 @@ export type CameraMode =
   | 'detail'
   | 'fps'
   | 'landing'
-  | 'perspective';
+  | 'perspective'
+  | 'compoundEye';
 export type LandingCameraStage = 'selecting' | 'descending' | 'landed';
 export type GamePhase = 'title' | 'playing' | 'paused';
 export type LodMode = 'auto' | ChunkLodLevel;
@@ -443,6 +458,9 @@ export interface SandboxTelemetry {
   orbitCameraUnlocked: boolean;
   smartCameraEnabled: boolean;
   pointerLocked: boolean;
+  compoundEyeActualFacets?: number;
+  compoundEyeCellRes?: number;
+  compoundEyeAtlasSize?: [number, number];
 }
 
 export interface SandboxConfig {
@@ -458,6 +476,7 @@ export interface SandboxConfig {
   cameraMode: CameraMode;
   locomotionMode: PlayerLocomotionMode;
   perspectiveFov: number;
+  compoundEye?: Partial<CompoundEyeConfig>;
   playerScale: number;
   muted: boolean;
   simPaused: boolean;
@@ -1211,6 +1230,31 @@ export class PlanetarySandboxEngine {
   private activeTouches = new Map<number, { x: number; y: number }>();
   private prevPinchDist = 0;
 
+  // Biological Multi-Viewpoint Compound Eye Atlas & Optical Composite
+  private compoundEyeMicroCamera: THREE.PerspectiveCamera | null = null;
+  private compoundEyeAtlas: {
+    rt: THREE.RenderTarget;
+    texNode: ReturnType<typeof tslTexture>;
+    blitMat: THREE.MeshBasicNodeMaterial;
+    quad: THREE.QuadMesh;
+    w: number;
+    h: number;
+    nearest: boolean;
+    uAspect: THREE.UniformNode<'float'>;
+    uHexScale: THREE.UniformNode<'float'>;
+    uMinIx: THREE.UniformNode<'float'>;
+    uMaxIy: THREE.UniformNode<'float'>;
+    uAtlasCols: THREE.UniformNode<'float'>;
+    uAtlasRows: THREE.UniformNode<'float'>;
+    uCellRes: THREE.UniformNode<'float'>;
+    uCoverageNorm: THREE.UniformNode<'float'>;
+    uLensDistortion: THREE.UniformNode<'float'>;
+    uBrightnessVariance: THREE.UniformNode<'float'>;
+    uSeptumWidth: THREE.UniformNode<'float'>;
+  } | null = null;
+  private cachedCompoundEyeLayout: CompoundEyeLayout | null = null;
+  private cachedCompoundEyeLayoutKey = '';
+
   // Simulation state
   private phase: GamePhase = 'title';
   private simTimeSec = 0;
@@ -1226,6 +1270,7 @@ export class PlanetarySandboxEngine {
     cameraMode: 'explorer',
     locomotionMode: 'walk_jetpack',
     perspectiveFov: 55,
+    compoundEye: { ...DEFAULT_COMPOUND_EYE_CONFIG },
     playerScale: DEFAULT_PLAYER_SCALE,
     muted: false,
     simPaused: false,
@@ -3777,7 +3822,10 @@ export class PlanetarySandboxEngine {
         fy = Math.sin(this.landingOrbitPitch);
         fz = cosP * Math.sin(this.landingOrbitYaw);
       }
-    } else if (this.config.cameraMode === 'perspective' && (this.phase === 'playing' || this.isGenerating)) {
+    } else if (
+      (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') &&
+      (this.phase === 'playing' || this.isGenerating)
+    ) {
       const tLen = this.perspTarget.length();
       if (tLen > this.planet.baseRadius * 0.25) {
         fx = this.perspTarget.x / tLen;
@@ -6068,7 +6116,10 @@ export class PlanetarySandboxEngine {
       } else {
         this.raycastDetailAnchor(false);
       }
-    } else if (this.config.cameraMode === 'perspective') {
+    } else if (
+      this.config.cameraMode === 'perspective' ||
+      this.config.cameraMode === 'compoundEye'
+    ) {
       if (hit.hit) {
         this.perspTarget.set(hit.x, hit.y, hit.z);
         this.perspDist = Math.min(
@@ -7010,7 +7061,10 @@ export class PlanetarySandboxEngine {
       const standR = surfR + 3.2 * scale;
       this.fpsPos.set(ux * standR, uy * standR, uz * standR);
       this.camPosSmooth.copy(this.fpsPos);
-    } else if (this.config.cameraMode === 'perspective') {
+    } else if (
+      this.config.cameraMode === 'perspective' ||
+      this.config.cameraMode === 'compoundEye'
+    ) {
       this.perspTarget.set(ux * surfR, uy * surfR, uz * surfR);
     }
     this.syncOrbitTrackballFromAngles();
@@ -7109,6 +7163,11 @@ export class PlanetarySandboxEngine {
       ),
       gyroscopeStyle: resolveGyroscopeStyle(
         partial.gyroscopeStyle ?? this.config.gyroscopeStyle,
+      ),
+      compoundEye: clampCompoundEyeConfig(
+        partial.compoundEye
+          ? { ...this.config.compoundEye, ...partial.compoundEye }
+          : this.config.compoundEye,
       ),
       simSubsystems: nextSubsystems,
       playerScale: nextPlayerScale,
@@ -7248,8 +7307,16 @@ export class PlanetarySandboxEngine {
         this.initDetailCamera(false);
       } else if (this.config.cameraMode === 'landing') {
         this.initLandingCamera();
-      } else if (this.config.cameraMode === 'perspective') {
-        this.initPerspectiveCamera();
+      } else if (
+        this.config.cameraMode === 'perspective' ||
+        this.config.cameraMode === 'compoundEye'
+      ) {
+        const bothPerspLike =
+          (prevCamMode === 'perspective' || prevCamMode === 'compoundEye') &&
+          (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye');
+        if (!bothPerspLike) {
+          this.initPerspectiveCamera();
+        }
       } else if (this.config.cameraMode === 'orbit') {
         const ref = this._v1.copy(this.camPosSmooth);
         if (ref.lengthSq() > 1e-4) {
@@ -7280,11 +7347,19 @@ export class PlanetarySandboxEngine {
           this.firstPersonPitch = 0.08;
         }
       }
+      if (prevCamMode === 'compoundEye' && this.config.cameraMode !== 'compoundEye') {
+        this.disposeCompoundEyeAtlas();
+      }
       if (this.playerGroup) {
         this.playerGroup.visible =
           this.hasWorld && this.phase !== 'title' && this.config.cameraMode !== 'firstPerson';
       }
-      if (this.camera && this.config.cameraMode !== 'detail' && this.config.cameraMode !== 'perspective') {
+      if (
+        this.camera &&
+        this.config.cameraMode !== 'detail' &&
+        this.config.cameraMode !== 'perspective' &&
+        this.config.cameraMode !== 'compoundEye'
+      ) {
         this.camera.fov = 52;
         this.camera.updateProjectionMatrix();
       }
@@ -7370,6 +7445,21 @@ export class PlanetarySandboxEngine {
       this.syncRenderPipeline(this.isOfflineRendering);
       if (!this.isOfflineRendering && !this.isGenerating) {
         this.renderActiveScene();
+      }
+    } else if (
+      (partial.compoundEye !== undefined ||
+        (partial.cameraMode !== undefined && partial.cameraMode !== prevCamMode)) &&
+      this.renderer &&
+      !this.isOfflineRendering &&
+      !this.isGenerating
+    ) {
+      this.renderActiveScene();
+      if (this.hasWorld) {
+        queueMicrotask(() => {
+          if (!this.isDisposed && this.hasWorld && this.renderer) {
+            this.emitTelemetrySnapshot();
+          }
+        });
       }
     }
 
@@ -8088,6 +8178,327 @@ export class PlanetarySandboxEngine {
     return entry;
   }
 
+  private disposeCompoundEyeAtlas(): void {
+    if (this.compoundEyeAtlas) {
+      this.compoundEyeAtlas.rt.dispose();
+      this.compoundEyeAtlas.blitMat.dispose();
+      this.compoundEyeAtlas = null;
+    }
+    this.cachedCompoundEyeLayout = null;
+    this.cachedCompoundEyeLayoutKey = '';
+  }
+
+  private getOrBuildCompoundEyeLayout(aspect: number): CompoundEyeLayout {
+    const ce = clampCompoundEyeConfig(this.config.compoundEye);
+    const maxDim = Math.min(2048, Math.max(512, this.backendDiagnostic.maxTextureDim || 2048));
+    const safeAspect = Math.max(0.35, Math.min(4.0, aspect));
+    const key = [
+      ce.ommatidiaCount,
+      ce.cellResolution,
+      ce.interOmmatidialAngleDeg,
+      ce.perEyeFovDeg,
+      ce.parallaxBaseline,
+      ce.coveragePct,
+      ce.lensDistortion,
+      ce.brightnessVariance,
+      ce.septumWidth,
+      safeAspect.toFixed(3),
+      maxDim,
+    ].join('|');
+    if (this.cachedCompoundEyeLayout && this.cachedCompoundEyeLayoutKey === key) {
+      return this.cachedCompoundEyeLayout;
+    }
+    const layout = buildCompoundEyeLayout(ce, safeAspect, maxDim);
+    this.cachedCompoundEyeLayout = layout;
+    this.cachedCompoundEyeLayoutKey = key;
+    return layout;
+  }
+
+  private ensureCompoundEyeAtlas(width: number, height: number, nearest: boolean) {
+    if (!this.renderer) return null;
+    const existing = this.compoundEyeAtlas;
+    if (
+      existing &&
+      existing.w === width &&
+      existing.h === height &&
+      existing.nearest === nearest
+    ) {
+      return existing;
+    }
+    if (existing) {
+      existing.rt.dispose();
+      existing.blitMat.dispose();
+    }
+    const filter = nearest ? THREE.NearestFilter : THREE.LinearFilter;
+    const rt = new THREE.RenderTarget(width, height, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      colorSpace: THREE.NoColorSpace,
+      depthBuffer: true,
+      stencilBuffer: false,
+      generateMipmaps: false,
+      minFilter: filter,
+      magFilter: filter,
+      samples: 0,
+    });
+    const texNode = tslTexture(rt.texture);
+
+    const uAspect = uniform(16 / 9);
+    const uHexScale = uniform(0.16);
+    const uMinIx = uniform(-4);
+    const uMaxIy = uniform(4);
+    const uAtlasCols = uniform(9);
+    const uAtlasRows = uniform(9);
+    const uCellRes = uniform(20);
+    const uCoverageNorm = uniform(0.92);
+    const uLensDistortion = uniform(0.34);
+    const uBrightnessVariance = uniform(0.16);
+    const uSeptumWidth = uniform(0.08);
+
+    const SQRT3 = 1.73205080757;
+    const INV_SQRT3_TWO = 1.15470053838; // 2 / sqrt(3)
+
+    const compositeColor = Fn(() => {
+      const st = uv();
+      const p = vec2(st.x.sub(0.5).mul(uAspect), st.y.sub(0.5));
+      const period = vec2(uHexScale, uHexScale.mul(SQRT3));
+      const halfP = period.mul(0.5);
+
+      const modA = fract(p.div(period)).mul(period).sub(halfP);
+      const pShift = p.sub(halfP);
+      const modB = fract(pShift.div(period)).mul(period).sub(halfP);
+
+      const useA = dot(modA, modA).lessThan(dot(modB, modB));
+      const gv = select(useA, modA, modB);
+      const cellCenter = p.sub(gv);
+
+      // Exact matching axial lattice indices (ix, iy) matching buildCompoundEyeLayout 1:1
+      const rowStepY = uHexScale.mul(SQRT3 * 0.5);
+      const iy = floor(cellCenter.y.div(rowStepY).add(0.5));
+      const isOdd = abs(iy.sub(floor(iy.mul(0.5)).mul(2.0)));
+      const ix = floor(cellCenter.x.div(uHexScale).sub(isOdd.mul(0.5)).add(0.5));
+
+      const tileCol = tslClamp(ix.sub(uMinIx), 0.0, uAtlasCols.sub(1.0));
+      const tileRow = tslClamp(uMaxIy.sub(iy), 0.0, uAtlasRows.sub(1.0));
+
+      // Hexagonal inradius normalized radial distance (0 at facet center, 1.0 at hex border)
+      const agv = abs(gv);
+      const hexDist = max(agv.x, agv.x.mul(0.5).add(agv.y.mul(SQRT3 * 0.5))).div(uHexScale);
+      const rNorm = tslClamp(hexDist.mul(2.0), 0.0, 1.0);
+
+      // Per-ommatidium radial barrel distortion inside local square tile [0..1]^2
+      const dLocal = gv.div(uHexScale.mul(INV_SQRT3_TWO));
+      const r2 = dot(dLocal, dLocal);
+      const barrelScale = float(1.0).add(uLensDistortion.mul(r2.mul(3.6).sub(0.32)));
+      const localRaw = vec2(0.5, 0.5).add(dLocal.mul(barrelScale));
+      const halfTexel = float(0.65).div(max(float(4.0), uCellRes));
+      const localClamped = tslClamp(localRaw, halfTexel, float(1.0).sub(halfTexel));
+
+      const atlasU = tileCol.add(localClamped.x).div(uAtlasCols);
+      const tileFromBottom = uAtlasRows.sub(1.0).sub(tileRow);
+      const atlasV = tileFromBottom.add(localClamped.y).div(uAtlasRows);
+
+      const sampled = texNode.sample(vec2(atlasU, atlasV));
+
+      // Subtle biological photoreceptor luminance + spectral sensitivity variance
+      const h1 = fract(sin(dot(vec2(ix, iy), vec2(127.1, 311.7))).mul(43758.5453));
+      const h2 = fract(sin(dot(vec2(ix, iy), vec2(269.5, 183.3))).mul(43758.5453));
+      const lumGain = float(1.0).add(h1.sub(0.5).mul(2.0).mul(uBrightnessVariance));
+      const tintScale = uBrightnessVariance.mul(2.2);
+      const tintRgb = vec3(
+        float(1.0).add(h2.sub(0.5).mul(0.16).mul(tintScale)),
+        float(1.0).add(h1.sub(0.5).mul(0.08).mul(tintScale)),
+        float(1.0).sub(h2.sub(0.5).mul(0.16).mul(tintScale)),
+      );
+
+      // Natural corneal acceptance cosine vignette + dark chitin inter-facet septum
+      const lensVignette = tslClamp(
+        float(1.0).sub(pow(rNorm, 1.9).mul(float(0.24).add(uSeptumWidth.mul(1.1)))),
+        0.12,
+        1.0,
+      );
+      const septumInner = max(float(0.55), float(1.0).sub(uSeptumWidth.mul(1.75)));
+      const septumMask = smoothstep(float(0.995), septumInner, rNorm);
+
+      const shadedRgb = sampled.rgb.mul(tintRgb).mul(lumGain).mul(lensVignette);
+      const cellRgb = mix(vec3(0.012, 0.016, 0.022), shadedRgb, septumMask);
+
+      // Dome aperture mask when coveragePct < 100%
+      const halfW = max(float(0.001), uAspect.mul(0.5));
+      const domeDist = length(vec2(cellCenter.x.div(halfW), cellCenter.y.div(0.5)));
+      const inDome = step(domeDist, uCoverageNorm);
+      const outBg = vec3(0.007, 0.009, 0.014);
+      const finalRgb = select(
+        uCoverageNorm.greaterThanEqual(0.995),
+        cellRgb,
+        mix(outBg, cellRgb, inDome),
+      );
+      return vec4(finalRgb, float(1.0));
+    })();
+
+    const blitMat = new THREE.MeshBasicNodeMaterial();
+    blitMat.name = 'CompoundEyeComposite';
+    blitMat.toneMapped = true;
+    blitMat.depthTest = false;
+    blitMat.depthWrite = false;
+    blitMat.blending = THREE.NoBlending;
+    blitMat.colorNode = compositeColor;
+    const quad = new THREE.QuadMesh(blitMat);
+
+    const entry = {
+      rt,
+      texNode,
+      blitMat,
+      quad,
+      w: width,
+      h: height,
+      nearest,
+      uAspect,
+      uHexScale,
+      uMinIx,
+      uMaxIy,
+      uAtlasCols,
+      uAtlasRows,
+      uCellRes,
+      uCoverageNorm,
+      uLensDistortion,
+      uBrightnessVariance,
+      uSeptumWidth,
+    };
+    this.compoundEyeAtlas = entry;
+    return entry;
+  }
+
+  private renderCompoundEyeScene(
+    targetRect?: { x: number; y: number; width: number; height: number },
+    logicalW = 1,
+    logicalH = 1,
+  ): void {
+    if (!this.renderer || !this.scene || !this.camera) return;
+    const viewW = targetRect ? Math.max(1, targetRect.width) : Math.max(1, this.container?.clientWidth ?? 1);
+    const viewH = targetRect ? Math.max(1, targetRect.height) : Math.max(1, this.container?.clientHeight ?? 1);
+    const aspect = viewW / viewH;
+    const layout = this.getOrBuildCompoundEyeLayout(aspect);
+    const atlas = this.ensureCompoundEyeAtlas(
+      layout.atlasWidth,
+      layout.atlasHeight,
+      layout.effectiveCellRes <= 26,
+    );
+    if (!atlas) {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    const ce = layout.config;
+    atlas.uAspect.value = layout.aspect;
+    atlas.uHexScale.value = layout.hexScale;
+    atlas.uMinIx.value = layout.minIx;
+    atlas.uMaxIy.value = layout.maxIy;
+    atlas.uAtlasCols.value = layout.atlasCols;
+    atlas.uAtlasRows.value = layout.atlasRows;
+    atlas.uCellRes.value = layout.effectiveCellRes;
+    atlas.uCoverageNorm.value = layout.coverageNorm;
+    atlas.uLensDistortion.value = ce.lensDistortion;
+    atlas.uBrightnessVariance.value = ce.brightnessVariance;
+    atlas.uSeptumWidth.value = ce.septumWidth;
+
+    if (!this.compoundEyeMicroCamera) {
+      this.compoundEyeMicroCamera = new THREE.PerspectiveCamera(
+        ce.perEyeFovDeg,
+        1.0,
+        this.camera.near,
+        this.camera.far,
+      );
+    }
+    const microCam = this.compoundEyeMicroCamera;
+    microCam.fov = ce.perEyeFovDeg;
+    microCam.aspect = 1.0;
+    microCam.near = this.camera.near;
+    microCam.far = this.camera.far;
+    microCam.updateProjectionMatrix();
+
+    this.camera.updateMatrixWorld();
+    this.camera.getWorldDirection(this._v1).normalize();
+    this._v2.crossVectors(this._v1, this.camera.up);
+    if (this._v2.lengthSq() < 1e-6) {
+      this._v2.set(1, 0, 0);
+    } else {
+      this._v2.normalize();
+    }
+    this._v3.crossVectors(this._v2, this._v1).normalize();
+
+    const basePos: [number, number, number] = [
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+    ];
+    const baseFwd: [number, number, number] = [this._v1.x, this._v1.y, this._v1.z];
+    const baseRight: [number, number, number] = [this._v2.x, this._v2.y, this._v2.z];
+    const baseUp: [number, number, number] = [this._v3.x, this._v3.y, this._v3.z];
+
+    const scale = this.getPlanetScale();
+    const distToTarget = this.camera.position.distanceTo(this.perspTarget);
+    const safeDist = Math.max(this.planet.nativeVoxelSize * 6, distToTarget || this.perspDist);
+    const baseDomeSpan = Math.min(
+      Math.max(safeDist * 0.045, 0.06 * scale),
+      this.planet.baseRadius * 0.35,
+    );
+    const worldBaseline = baseDomeSpan * ce.parallaxBaseline;
+
+    const prevAutoClear = this.renderer.autoClear;
+    const cellRes = layout.effectiveCellRes;
+    try {
+      this.renderer.autoClear = false;
+      this.renderer.setRenderTarget(atlas.rt);
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, layout.atlasWidth, layout.atlasHeight);
+      this.renderer.clear(true, true, true);
+      this.renderer.setScissorTest(true);
+
+      for (let i = 0; i < layout.cells.length; i++) {
+        const cell = layout.cells[i];
+        const pose = computeOmmatidiumWorldPose(
+          basePos,
+          baseFwd,
+          baseUp,
+          baseRight,
+          cell,
+          worldBaseline,
+          ce.perEyeFovDeg,
+          safeDist,
+        );
+        microCam.position.set(pose.position[0], pose.position[1], pose.position[2]);
+        microCam.up.set(pose.up[0], pose.up[1], pose.up[2]);
+        microCam.lookAt(pose.lookAt[0], pose.lookAt[1], pose.lookAt[2]);
+        microCam.updateMatrixWorld();
+
+        const px = cell.tileCol * cellRes;
+        const py = cell.tileRow * cellRes;
+        this.renderer.setViewport(px, py, cellRes, cellRes);
+        this.renderer.setScissor(px, py, cellRes, cellRes);
+        this.renderer.clearDepth();
+        this.renderer.render(this.scene, microCam);
+      }
+
+      this.renderer.setRenderTarget(null);
+      if (targetRect) {
+        this.renderer.setScissorTest(true);
+        this.renderer.setViewport(targetRect.x, targetRect.y, targetRect.width, targetRect.height);
+        this.renderer.setScissor(targetRect.x, targetRect.y, targetRect.width, targetRect.height);
+      } else {
+        this.renderer.setScissorTest(false);
+        this.renderer.setViewport(0, 0, viewW, viewH);
+      }
+      this.renderer.clearDepth();
+      atlas.quad.render(this.renderer);
+    } finally {
+      this.renderer.setRenderTarget(null);
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, targetRect ? logicalW : viewW, targetRect ? logicalH : viewH);
+      this.renderer.autoClear = prevAutoClear;
+    }
+  }
+
   private getEffectiveMultiPaneCanvasScale(): number {
     let effScale = clampRenderResolutionScale(this.config.renderResolutionScale);
     if (this.multiViewportPanes.length > 1) {
@@ -8514,6 +8925,14 @@ export class PlanetarySandboxEngine {
               }
             }
 
+            if (
+              pane.viewPreset === 'active' &&
+              this.config.cameraMode === 'compoundEye'
+            ) {
+              this.renderCompoundEyeScene(rect, logicalW, logicalH);
+              return;
+            }
+
             this.renderer.setScissorTest(true);
             this.renderer.setViewport(rect.x, rect.y, rect.width, rect.height);
             this.renderer.setScissor(rect.x, rect.y, rect.width, rect.height);
@@ -8529,6 +8948,15 @@ export class PlanetarySandboxEngine {
         this.camera.aspect = prevAspect;
         this.camera.updateProjectionMatrix();
       }
+      return;
+    }
+
+    if (
+      this.phase === 'playing' &&
+      !this.isOfflineRendering &&
+      this.config.cameraMode === 'compoundEye'
+    ) {
+      this.renderCompoundEyeScene();
       return;
     }
 
@@ -8789,13 +9217,13 @@ export class PlanetarySandboxEngine {
     const lookDist =
       this.config.cameraMode === 'detail'
         ? Math.max(this.planet.nativeVoxelSize, this.camera.position.distanceTo(this.detailTarget))
-        : this.config.cameraMode === 'perspective'
+        : this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye'
           ? Math.max(this.planet.nativeVoxelSize, this.camera.position.distanceTo(this.perspTarget))
           : Math.max(this.planet.baseRadius * 0.4, 4);
     const lookAt: [number, number, number] =
       this.config.cameraMode === 'detail'
         ? [this.detailTarget.x, this.detailTarget.y, this.detailTarget.z]
-        : this.config.cameraMode === 'perspective'
+        : this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye'
           ? [this.perspTarget.x, this.perspTarget.y, this.perspTarget.z]
           : [
               this.camera.position.x + dir.x * lookDist,
@@ -8819,7 +9247,10 @@ export class PlanetarySandboxEngine {
     let tp: [number, number, number];
     if (this.config.cameraMode === 'detail') {
       tp = [this.detailTarget.x, this.detailTarget.y, this.detailTarget.z];
-    } else if (this.config.cameraMode === 'perspective' && this.perspTarget.lengthSq() > 1e-4) {
+    } else if (
+      (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') &&
+      this.perspTarget.lengthSq() > 1e-4
+    ) {
       const pLen = this.perspTarget.length();
       const nx = this.perspTarget.x / pLen;
       const ny = this.perspTarget.y / pLen;
@@ -12043,7 +12474,10 @@ export class PlanetarySandboxEngine {
           40.0 * scale,
         );
       }
-    } else if (this.config.cameraMode === 'perspective') {
+    } else if (
+      this.config.cameraMode === 'perspective' ||
+      this.config.cameraMode === 'compoundEye'
+    ) {
       const minPersp = Math.max(this.planet.nativeVoxelSize * 6, 1e-7 * scale);
       this.perspDist = clamp(
         this.perspDist * Math.exp(delta * 0.12),
@@ -12097,7 +12531,10 @@ export class PlanetarySandboxEngine {
         max: Math.max(minD * 1.1, this.planet.baseRadius * 6.0),
       };
     }
-    if (this.config.cameraMode === 'perspective') {
+    if (
+      this.config.cameraMode === 'perspective' ||
+      this.config.cameraMode === 'compoundEye'
+    ) {
       const minPersp = Math.max(this.planet.nativeVoxelSize * 6, 1e-7 * scale);
       return {
         cur: this.perspDist,
@@ -12158,7 +12595,10 @@ export class PlanetarySandboxEngine {
       this.orbitDistance = floorR + Math.max(minClearance, targetVal);
     } else if (this.config.cameraMode === 'detail') {
       this.detailViewDist = targetVal;
-    } else if (this.config.cameraMode === 'perspective') {
+    } else if (
+      this.config.cameraMode === 'perspective' ||
+      this.config.cameraMode === 'compoundEye'
+    ) {
       this.perspDist = targetVal;
     } else if (this.config.cameraMode === 'landing' && this.landingStage === 'selecting') {
       this.landingOrbitDist = targetVal;
@@ -12330,7 +12770,8 @@ export class PlanetarySandboxEngine {
 
     if (
       this.config.cameraMode !== 'orbit' &&
-      this.config.cameraMode !== 'perspective'
+      this.config.cameraMode !== 'perspective' &&
+      this.config.cameraMode !== 'compoundEye'
     ) {
       this.updateConfig({ cameraMode: 'perspective' });
       this.perspDir.set(view.radialDir[0], view.radialDir[1], view.radialDir[2]);
@@ -12433,7 +12874,10 @@ export class PlanetarySandboxEngine {
       );
       this.detailBasisFwd.set(rot.forward[0], rot.forward[1], rot.forward[2]);
       this.detailPitch = clamp(this.detailPitch + dyPx * 0.0048 * sens, 0.1, 1.46);
-    } else if (this.config.cameraMode === 'perspective') {
+    } else if (
+      this.config.cameraMode === 'perspective' ||
+      this.config.cameraMode === 'compoundEye'
+    ) {
       if (unlocked) {
         const res = stepSphericalTrackballBasis(
           [this.perspDir.x, this.perspDir.y, this.perspDir.z],
@@ -12608,7 +13052,7 @@ export class PlanetarySandboxEngine {
     }
 
     if (
-      this.config.cameraMode === 'perspective' &&
+      (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') &&
       (e.button === 1 || (e.button === 0 && e.shiftKey))
     ) {
       this.isPanningCamera = true;
@@ -12748,7 +13192,11 @@ export class PlanetarySandboxEngine {
       }
     }
 
-    if (this.isPanningCamera && this.config.cameraMode === 'perspective' && this.camera) {
+    if (
+      this.isPanningCamera &&
+      (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') &&
+      this.camera
+    ) {
       const panSpeed = this.perspDist * 0.0018;
       this.camera.getWorldDirection(this._v1);
       this._v2.crossVectors(this._v1, this.camera.up).normalize(); // right
@@ -15127,7 +15575,10 @@ export class PlanetarySandboxEngine {
       return;
     }
 
-    if (this.config.cameraMode === 'perspective') {
+    if (
+      this.config.cameraMode === 'perspective' ||
+      this.config.cameraMode === 'compoundEye'
+    ) {
       this.updatePerspectiveCamera(dt);
       return;
     }
@@ -16553,6 +17004,11 @@ export class PlanetarySandboxEngine {
       orbitCameraUnlocked: Boolean(this.config.orbitCameraUnlocked),
       smartCameraEnabled: this.config.smartCameraEnabled ?? true,
       pointerLocked: this.isPointerLocked,
+      compoundEyeActualFacets: this.cachedCompoundEyeLayout?.cells.length,
+      compoundEyeCellRes: this.cachedCompoundEyeLayout?.effectiveCellRes,
+      compoundEyeAtlasSize: this.cachedCompoundEyeLayout
+        ? [this.cachedCompoundEyeLayout.atlasWidth, this.cachedCompoundEyeLayout.atlasHeight]
+        : undefined,
     });
   }
 
@@ -17064,6 +17520,7 @@ export class PlanetarySandboxEngine {
 
     if (this.renderer) {
       this.disposePaneRenderTargets();
+      this.disposeCompoundEyeAtlas();
       this.disposeGpuSsaaResources();
       this.disposeRenderPipeline();
       const dom = this.renderer.domElement;

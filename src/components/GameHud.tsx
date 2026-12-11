@@ -86,6 +86,7 @@ import { SmartRangeSlider } from './SmartRangeSlider';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppUpdateControl } from './AppUpdateControl';
+import { CompoundEyeControls } from './CompoundEyeControls';
 
 const CAMERA_LABEL: Record<CameraMode, string> = {
   explorer: '探索',
@@ -95,6 +96,7 @@ const CAMERA_LABEL: Record<CameraMode, string> = {
   fps: 'FPS自由',
   landing: '降落FPS',
   perspective: '透视',
+  compoundEye: '生物复眼',
 };
 
 const CAMERA_MODES: ReadonlyArray<{
@@ -109,6 +111,7 @@ const CAMERA_MODES: ReadonlyArray<{
   { id: 'fps', label: '自由 FPS 摄像机', desc: '无约束 6DoF 自由飞行' },
   { id: 'landing', label: '降落摄像机', desc: '先选址着陆，再按地表 FPS 行走' },
   { id: 'perspective', label: '透视摄像机', desc: '可调 FOV / Shift平移视点透视相机' },
+  { id: 'compoundEye', label: '真实多视点生物复眼', desc: '多微视角低分辨率小眼拼像 · 视差与曲率畸变' },
 ];
 
 const NEXT_CAMERA_MODE: Record<CameraMode, CameraMode> = {
@@ -118,7 +121,8 @@ const NEXT_CAMERA_MODE: Record<CameraMode, CameraMode> = {
   detail: 'fps',
   fps: 'landing',
   landing: 'perspective',
-  perspective: 'explorer',
+  perspective: 'compoundEye',
+  compoundEye: 'explorer',
 };
 
 const OVERLAY_LABEL: Record<TerrainOverlayMode, string> = {
@@ -420,6 +424,16 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <div className="flex items-center gap-1 whitespace-nowrap">
             <span className="text-slate-500">FOV</span>
             <span className="text-indigo-300">{Math.round(config.perspectiveFov)}°</span>
+          </div>
+        )}
+
+        {config.cameraMode === 'compoundEye' && (
+          <div className="flex items-center gap-1 whitespace-nowrap">
+            <span className="text-slate-500">复眼</span>
+            <span className="text-amber-300" data-testid="hud-compound-eye-badge">
+              {telemetry.compoundEyeActualFacets ?? config.compoundEye?.ommatidiaCount ?? 180}眼·
+              {telemetry.compoundEyeCellRes ?? config.compoundEye?.cellResolution ?? 22}px
+            </span>
           </div>
         )}
 
@@ -1242,6 +1256,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
   onStopDirectorPreview,
 }) => {
   const [downgradeBannerDismissed, setDowngradeBannerDismissed] = useState(false);
+  const [compoundEyePanelOpen, setCompoundEyePanelOpen] = useState(true);
   const backendInfo = telemetry.backendInfo;
   const isDowngraded = backendInfo.isDowngraded || telemetry.backend === 'WebGL2';
   const showBackendAlert = isDowngraded || backendInfo.downgradeSeverity !== 'none';
@@ -1251,7 +1266,8 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
     (config.cameraMode === 'firstPerson' ||
       config.cameraMode === 'detail' ||
       config.cameraMode === 'landing' ||
-      config.cameraMode === 'perspective');
+      config.cameraMode === 'perspective' ||
+      config.cameraMode === 'compoundEye');
 
   const hasTractorBar =
     !directorPreviewing &&
@@ -1671,6 +1687,60 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 >
                   重置聚焦 [F]
                 </button>
+              </>
+            )}
+
+            {config.cameraMode === 'compoundEye' && (
+              <>
+                <span className="text-amber-300 font-medium whitespace-nowrap">
+                  真实生物复眼 · 多视点拼像
+                </span>
+                <span className="font-mono-tabular text-[10px] text-slate-300 whitespace-nowrap">
+                  {telemetry.compoundEyeActualFacets ?? config.compoundEye?.ommatidiaCount ?? 180} 小眼
+                  {' · '}
+                  单眼 {telemetry.compoundEyeCellRes ?? config.compoundEye?.cellResolution ?? 22}px
+                  {' · '}
+                  角距 {(config.compoundEye?.interOmmatidialAngleDeg ?? 2.8).toFixed(1)}°
+                </span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="hud-compound-eye-toggle-panel"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setCompoundEyePanelOpen((v) => !v);
+                  }}
+                  className={`h-5 px-2 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                    compoundEyePanelOpen
+                      ? 'border-amber-400 bg-amber-950/80 text-amber-100 font-semibold'
+                      : 'border-amber-500/50 bg-amber-950/40 text-amber-200 hover:border-amber-400'
+                  }`}
+                >
+                  <Eye className="w-2.5 h-2.5" />
+                  <span>{compoundEyePanelOpen ? '收起复眼光学参数' : '调节复眼光学参数'}</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="compound-eye-focus-btn"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onFocusCamera();
+                  }}
+                  className="h-5 px-2 rounded-xs border border-amber-500/60 bg-amber-950/60 hover:bg-amber-900/70 text-[10px] text-amber-200 cursor-pointer whitespace-nowrap"
+                >
+                  重置聚焦 [F]
+                </button>
+                {compoundEyePanelOpen && (
+                  <div className="w-full pt-1">
+                    <CompoundEyeControls
+                      compact
+                      value={config.compoundEye}
+                      telemetry={telemetry}
+                      onChange={(compoundEye) => onUpdateConfig({ compoundEye })}
+                    />
+                  </div>
+                )}
               </>
             )}
           </div>

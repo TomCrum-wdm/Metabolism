@@ -158,8 +158,9 @@ import {
   StudioShortcutsHelpModal,
 } from './StudioQuickFavoritesDialog';
 import { ToolIcon } from './ToolIcon';
+import { CompoundEyeControls } from './CompoundEyeControls';
 
-export type ViewportPopoverId = 'resolution' | 'algorithm' | 'visuals' | null;
+export type ViewportPopoverId = 'resolution' | 'algorithm' | 'visuals' | 'compound_eye' | null;
 
 export interface StudioProControllerInput {
   enabled: boolean;
@@ -261,6 +262,7 @@ const MENU_DEFS: ReadonlyArray<{
           'view:next_camera',
           'view:camera_orbit',
           'view:camera_first_person',
+          'view:camera_compound_eye',
           'view:focus_cursor',
           'view:level_horizon',
           'view:toggle_orbit_unlock',
@@ -459,6 +461,7 @@ const CAMERA_MODES_COMPACT: ReadonlyArray<{ id: CameraMode; label: string }> = [
   { id: 'fps', label: '自由 FPS' },
   { id: 'landing', label: '行星降落' },
   { id: 'perspective', label: '广角透视' },
+  { id: 'compoundEye', label: '生物复眼' },
 ];
 
 const OVERLAY_COMPACT: ReadonlyArray<{ id: TerrainOverlayMode; label: string; hex: string }> = [
@@ -477,7 +480,8 @@ const NEXT_CAMERA_LOCAL: Record<CameraMode, CameraMode> = {
   detail: 'fps',
   fps: 'landing',
   landing: 'perspective',
-  perspective: 'explorer',
+  perspective: 'compoundEye',
+  compoundEye: 'explorer',
 };
 
 const NEXT_OVERLAY_LOCAL: Record<TerrainOverlayMode, TerrainOverlayMode> = {
@@ -763,6 +767,10 @@ export function useStudioProController(input: StudioProControllerInput): StudioP
           break;
         case 'view:camera_first_person':
           onUpdateConfig({ cameraMode: 'firstPerson' });
+          break;
+        case 'view:camera_compound_eye':
+          onUpdateConfig({ cameraMode: 'compoundEye' });
+          setOpenViewportPopover('compound_eye');
           break;
         case 'view:focus_cursor':
           onFocusCamera();
@@ -2360,6 +2368,31 @@ export const StudioProViewportHeader: React.FC<{ ctrl: StudioProController }> = 
           <ChevronDown className="w-2.5 h-2.5 text-slate-400" />
         </button>
 
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="studio-vp-btn-compound-eye"
+          title="调节真实多视点生物复眼相机参数：小眼数量、微分辨率、角度分布、视差与晶状体畸变"
+          onClick={() =>
+            setOpenViewportPopover((prev) => (prev === 'compound_eye' ? null : 'compound_eye'))
+          }
+          className={`h-5 px-2 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+            openViewportPopover === 'compound_eye' || config.cameraMode === 'compoundEye'
+              ? 'border-amber-400 bg-amber-950/85 text-amber-100 font-semibold'
+              : 'border-slate-700/80 bg-[#0c1220] text-slate-300 hover:border-amber-400'
+          }`}
+        >
+          <Aperture className="w-3 h-3 text-amber-400 shrink-0" />
+          <span>复眼</span>
+          {config.cameraMode === 'compoundEye' && (
+            <span className="font-mono-tabular text-amber-300 hidden md:inline">
+              {telemetry.compoundEyeActualFacets ?? config.compoundEye?.ommatidiaCount ?? 180}×
+              {telemetry.compoundEyeCellRes ?? config.compoundEye?.cellResolution ?? 22}px
+            </span>
+          )}
+          <ChevronDown className="w-2.5 h-2.5 text-slate-400" />
+        </button>
+
         <span className="h-3.5 w-px bg-slate-800 mx-0.5" aria-hidden="true" />
 
         <button
@@ -3423,6 +3456,53 @@ export const StudioProViewportOverlays: React.FC<{ ctrl: StudioProController }> 
               })}
             </div>
           </div>
+        </div>
+      )}
+
+      {openViewportPopover === 'compound_eye' && (
+        <div
+          data-testid="studio-vp-popover-compound-eye"
+          data-ui-viewport-shield="true"
+          data-studio-vp-popover-host="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-2 right-2 z-[28] w-[360px] max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] overflow-y-auto rounded-xs border border-amber-500/45 bg-[#080e1b]/95 backdrop-blur-md shadow-2xl p-3 space-y-2.5 text-[11px] text-slate-200"
+        >
+          <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+            <span className="font-semibold text-white flex items-center gap-1.5">
+              <Aperture className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>真实生物复眼多视点光学系统</span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              {config.cameraMode !== 'compoundEye' && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="studio-vp-activate-compound-eye"
+                  onClick={() => onUpdateConfig({ cameraMode: 'compoundEye' })}
+                  className="h-5 px-2 rounded-xs border border-amber-400 bg-amber-950/80 text-[10px] text-amber-100 font-semibold cursor-pointer"
+                >
+                  激活复眼相机
+                </button>
+              )}
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => setOpenViewportPopover(null)}
+                className="w-5 h-5 rounded-xs text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <CompoundEyeControls
+            compact
+            value={config.compoundEye}
+            telemetry={telemetry}
+            onChange={(compoundEye) =>
+              onUpdateConfig({ compoundEye, cameraMode: 'compoundEye' })
+            }
+          />
         </div>
       )}
     </>

@@ -262,7 +262,7 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
             </button>
 
             <div className="flex items-center">
-              <PWAInstallButton launchUrl={launchUrl} />
+              <PWAInstallButton alwaysVisible launchUrl={launchUrl} />
             </div>
           </div>
 

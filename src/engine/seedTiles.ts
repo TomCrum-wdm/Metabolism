@@ -513,6 +513,131 @@ export const MAIN_LAUNCHER_TILE_SPECS: ReadonlyArray<MainLauncherTileSpec> = [
   },
 ];
 
+export type StartColorBlockId =
+  | 'worlds'
+  | 'scale_gravity'
+  | 'hydro_voxel'
+  | 'layout_camera'
+  | 'quality_render'
+  | 'codec_companion'
+  | 'settings'
+  | 'browser'
+  | 'help'
+  | 'fullscreen_pwa';
+
+export interface StartColorBlockTheme {
+  id: StartColorBlockId;
+  indexNum: string;
+  label: string;
+  accentHex: string;
+  surfaceClass: string;
+  titleClass: string;
+  indexClass: string;
+}
+
+export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
+  {
+    id: 'worlds',
+    indexNum: '01',
+    label: '星球存档 · 立即启程',
+    accentHex: '#0284c7',
+    surfaceClass:
+      'border-sky-400/70 bg-gradient-to-br from-[#0b2a4a] via-[#0a1d38] to-[#081529] hover:border-sky-300',
+    titleClass: 'text-sky-50',
+    indexClass: 'text-sky-300',
+  },
+  {
+    id: 'scale_gravity',
+    indexNum: '02',
+    label: '尺度 · 引力 · 星体半径',
+    accentHex: '#06b6d4',
+    surfaceClass:
+      'border-cyan-400/65 bg-gradient-to-br from-[#08303b] via-[#09232c] to-[#071920] hover:border-cyan-300',
+    titleClass: 'text-cyan-50',
+    indexClass: 'text-cyan-300',
+  },
+  {
+    id: 'hydro_voxel',
+    indexNum: '03',
+    label: '水圈 · 体素分辨率 · 地貌',
+    accentHex: '#d97706',
+    surfaceClass:
+      'border-amber-400/65 bg-gradient-to-br from-[#3a2508] via-[#281908] to-[#1a1106] hover:border-amber-300',
+    titleClass: 'text-amber-50',
+    indexClass: 'text-amber-300',
+  },
+  {
+    id: 'layout_camera',
+    indexNum: '04',
+    label: '界面布局 · 机动 · 镜头',
+    accentHex: '#8b5cf6',
+    surfaceClass:
+      'border-violet-400/65 bg-gradient-to-br from-[#29174a] via-[#1d1137] to-[#130c26] hover:border-violet-300',
+    titleClass: 'text-violet-50',
+    indexClass: 'text-violet-300',
+  },
+  {
+    id: 'quality_render',
+    indexNum: '05',
+    label: '渲染管线 · 网格算法 · 画质',
+    accentHex: '#10b981',
+    surfaceClass:
+      'border-emerald-400/65 bg-gradient-to-br from-[#093427] via-[#08241c] to-[#061813] hover:border-emerald-300',
+    titleClass: 'text-emerald-50',
+    indexClass: 'text-emerald-300',
+  },
+  {
+    id: 'codec_companion',
+    indexNum: '06',
+    label: 'TS3 编码 · 快速存档 · 陪娃',
+    accentHex: '#e11d48',
+    surfaceClass:
+      'border-rose-400/65 bg-gradient-to-br from-[#3f1123] via-[#2b0c19] to-[#1d0811] hover:border-rose-300',
+    titleClass: 'text-rose-50',
+    indexClass: 'text-rose-300',
+  },
+  {
+    id: 'settings',
+    indexNum: '07',
+    label: '全局系统设置',
+    accentHex: '#6366f1',
+    surfaceClass:
+      'border-indigo-400/65 bg-gradient-to-br from-[#1b2152] via-[#13183d] to-[#0d112b] hover:border-indigo-300',
+    titleClass: 'text-indigo-50',
+    indexClass: 'text-indigo-300',
+  },
+  {
+    id: 'browser',
+    indexNum: '08',
+    label: '浏览器专项防护',
+    accentHex: '#d946ef',
+    surfaceClass:
+      'border-fuchsia-400/65 bg-gradient-to-br from-[#381347] via-[#260e31] to-[#190922] hover:border-fuchsia-300',
+    titleClass: 'text-fuchsia-50',
+    indexClass: 'text-fuchsia-300',
+  },
+  {
+    id: 'help',
+    indexNum: '09',
+    label: '系统帮助与指南',
+    accentHex: '#ea580c',
+    surfaceClass:
+      'border-orange-400/65 bg-gradient-to-br from-[#3d1d09] via-[#291407] to-[#1b0d05] hover:border-orange-300',
+    titleClass: 'text-orange-50',
+    indexClass: 'text-orange-300',
+  },
+  {
+    id: 'fullscreen_pwa',
+    indexNum: '10',
+    label: '全屏显示 · 版本与 PWA',
+    accentHex: '#14b8a6',
+    surfaceClass:
+      'border-teal-400/70 bg-gradient-to-br from-[#093634] via-[#082424] to-[#061818] hover:border-teal-300',
+    titleClass: 'text-teal-50',
+    indexClass: 'text-teal-300',
+  },
+];
+
 /**
  * Ensures the main title launcher renders zero 3D/WebGPU/WebGL content until the user
  * explicitly launches or loads a world (or enters via direct URL autostart/slot launch).

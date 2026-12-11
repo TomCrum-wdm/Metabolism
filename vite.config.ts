@@ -9,9 +9,9 @@ function readPackageVersion(): string {
   try {
     const raw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8');
     const parsed = JSON.parse(raw) as { version?: string };
-    return parsed.version?.trim() || '2.12.0';
+    return parsed.version?.trim() || '0.1.0';
   } catch {
-    return '2.12.0';
+    return '0.1.0';
   }
 }
 
@@ -32,7 +32,7 @@ function versionManifestPlugin(
     );
 
   return {
-    name: 'terrasphere-version-manifest',
+    name: 'metabolism-version-manifest',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const cleanUrl = (req.url || '').split('?')[0];
@@ -82,8 +82,8 @@ export default defineConfig(() => {
         includeAssets: ['apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: base,
-          name: 'TerraSphere 星球造物沙盒',
-          short_name: 'TerraSphere',
+          name: 'Metabolism',
+          short_name: 'Metabolism',
           description:
             'WebGPU planetary voxel sandbox with Marching Cubes terrain sculpting, Newtonian radial gravity, physics-based SPH fluid simulation, and real-time shadows.',
           theme_color: '#050810',

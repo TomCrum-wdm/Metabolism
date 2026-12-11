@@ -2002,7 +2002,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             <div className="flex items-center gap-1.5 min-w-0">
               <Globe2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               <span className="font-display text-[11.5px] font-semibold text-white truncate">
-                TerraSphere · #{telemetry.seed}
+                Metabolism · #{telemetry.seed}
               </span>
               <span className="text-[10px] font-mono-tabular text-cyan-300 shrink-0">
                 {Math.round(telemetry.fps)} FPS

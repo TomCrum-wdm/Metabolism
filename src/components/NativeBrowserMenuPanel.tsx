@@ -58,7 +58,7 @@ export const NativeBrowserMenuPanel: React.FC<NativeBrowserMenuPanelProps> = ({
     if (capabilities.webShareSupported && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: document.title || 'TerraSphere Planet Sandbox',
+          title: document.title || 'Metabolism',
           url: currentUrl,
         });
         onClose();

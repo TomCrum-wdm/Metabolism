@@ -285,7 +285,9 @@ import {
 import { uniform, vec3 } from 'three/tsl';
 import {
   compareSemver,
+  DEFAULT_APP_VERSION,
   evaluateVersionComparison,
+  getNextSequentialVersion,
   parseRemoteVersionInfo,
 } from './appVersion';
 import {
@@ -382,6 +384,7 @@ import {
   MAIN_LAUNCHER_TILE_SPECS,
   reorderDesktopTiles,
   shouldBootTitle3DEngine,
+  START_COLOR_BLOCK_THEMES,
 } from './seedTiles';
 
 const GRAVITY_PARAMS = {
@@ -4263,6 +4266,12 @@ test('AppVersion comparison & remote version manifest parsing handle semver, bui
     hasUpdate: false,
     reason: 'up-to-date',
   });
+
+  // 4. Sequential versioning starts at 0.1.0 and increments patch step by step
+  assert.equal(DEFAULT_APP_VERSION, '0.1.0');
+  assert.equal(getNextSequentialVersion('0.1.0'), '0.1.1');
+  assert.equal(getNextSequentialVersion('v0.1.1'), '0.1.2');
+  assert.ok(compareSemver(getNextSequentialVersion('0.1.0'), '0.1.0') > 0);
 });
 
 test('Companion Suite: KidSafeGuard, Parent Math Gate, Spherical Geo-Treasure Radar, Presets, Quiz & Badges', () => {
@@ -6203,6 +6212,13 @@ test('Main title launcher defers 3D initialization cleanly and exposes focused p
   assert.equal(MAIN_LAUNCHER_TILE_SPECS[2].submenu, 'browser');
   assert.equal(MAIN_LAUNCHER_TILE_SPECS[3].submenu, 'help');
   assert.equal(MAIN_LAUNCHER_TILE_SPECS[4].submenu, undefined);
+
+  // 4. Start menu color-block tiles give each module a distinct color identity
+  assert.equal(START_COLOR_BLOCK_THEMES.length, 10);
+  const accentSet = new Set(START_COLOR_BLOCK_THEMES.map((t) => t.accentHex));
+  const surfaceSet = new Set(START_COLOR_BLOCK_THEMES.map((t) => t.surfaceClass));
+  assert.equal(accentSet.size, START_COLOR_BLOCK_THEMES.length);
+  assert.equal(surfaceSet.size, START_COLOR_BLOCK_THEMES.length);
 });
 
 test('Context menu swipe blocking, special vs general button/blank trigger thresholds, and settings persistence work coherently', () => {

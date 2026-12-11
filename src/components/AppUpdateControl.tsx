@@ -13,12 +13,14 @@ import { usePWAInstall } from '../pwa/usePWAInstall';
 interface AppUpdateControlProps {
   compact?: boolean;
   iconOnly?: boolean;
+  alwaysShowVersionLabel?: boolean;
   launchUrl?: string;
 }
 
 export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
   compact = false,
   iconOnly = false,
+  alwaysShowVersionLabel = false,
   launchUrl,
 }) => {
   const {
@@ -38,6 +40,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
 
   const isChecking = status === 'checking';
   const hasUpdate = needRefresh || status === 'update-available';
+  const effectiveIconOnly = iconOnly && !alwaysShowVersionLabel;
 
   const lastCheckedStr = lastCheckedAt
     ? new Date(lastCheckedAt).toLocaleTimeString([], {
@@ -60,7 +63,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
         title={`当前版本 v${current.version} (${current.buildId}) · 点击查看构建详情与检查更新`}
         aria-label={`当前版本 v${current.version}`}
         className={`rounded-xs border font-mono-tabular transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-          iconOnly
+          effectiveIconOnly
             ? 'h-7 px-1.5 text-[10px]'
             : compact
               ? 'h-7 px-2 text-[10.5px]'
@@ -68,11 +71,11 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
         } ${
           hasUpdate
             ? 'border-amber-400/80 bg-amber-950/70 text-amber-200 hover:bg-amber-900/75'
-            : 'border-slate-700/80 bg-[#0d1322] text-slate-300 hover:border-cyan-400/70 hover:text-white'
+            : 'border-cyan-500/45 bg-[#091b2b] text-cyan-200 hover:border-cyan-400 hover:text-white'
         }`}
       >
         <span>v{current.version}</span>
-        {hasUpdate && !iconOnly && (
+        {hasUpdate && !effectiveIconOnly && (
           <span className="text-amber-300 font-semibold">· 有更新</span>
         )}
       </button>
@@ -89,7 +92,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
           title="检测到新版本，点击立即应用更新并重载"
           aria-label="立即更新"
           className={`rounded-xs border border-amber-400 bg-amber-600/85 hover:bg-amber-500 text-white font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            iconOnly
+            effectiveIconOnly
               ? 'h-7 w-7 px-0'
               : compact
                 ? 'h-7 px-2 text-[11px]'
@@ -97,7 +100,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
           }`}
         >
           <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
-          {!iconOnly && <span>立即更新</span>}
+          {!effectiveIconOnly && <span>立即更新</span>}
         </button>
       ) : (
         <button
@@ -112,7 +115,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
           title="手动检查服务器最新版本与 PWA Service Worker 缓存"
           aria-label="检查更新"
           className={`rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-cyan-400/80 text-slate-200 font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-60 ${
-            iconOnly
+            effectiveIconOnly
               ? 'h-7 w-7 px-0'
               : compact
                 ? 'h-7 px-2 text-[11px]'
@@ -124,7 +127,7 @@ export const AppUpdateControl: React.FC<AppUpdateControlProps> = ({
               isChecking ? 'animate-spin' : ''
             }`}
           />
-          {!iconOnly && <span>{isChecking ? '检查中...' : '检查更新'}</span>}
+          {!effectiveIconOnly && <span>{isChecking ? '检查中...' : '检查更新'}</span>}
         </button>
       )}
 

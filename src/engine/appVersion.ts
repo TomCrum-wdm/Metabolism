@@ -4,24 +4,45 @@ export interface AppVersionInfo {
   buildTime: string;
 }
 
+export const DEFAULT_APP_VERSION = '0.1.0';
+
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.12.0';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : DEFAULT_APP_VERSION;
 
 export const APP_BUILD_ID: string =
   typeof __APP_BUILD_ID__ !== 'undefined'
     ? __APP_BUILD_ID__
-    : '2.12.0-local';
+    : `${DEFAULT_APP_VERSION}-local`;
 
 export const APP_BUILD_TIME: string =
   typeof __APP_BUILD_TIME__ !== 'undefined'
     ? __APP_BUILD_TIME__
-    : '2026-12-01T00:00:00.000Z';
+    : '2026-12-11T00:00:00.000Z';
 
 export const CURRENT_VERSION_INFO: AppVersionInfo = {
   version: APP_VERSION,
   buildId: APP_BUILD_ID,
   buildTime: APP_BUILD_TIME,
 };
+
+/**
+ * Computes the next sequential release version (e.g. "0.1.0" -> "0.1.1" -> "0.1.2").
+ */
+export function getNextSequentialVersion(currentVersion: string): string {
+  const parts = currentVersion
+    .trim()
+    .replace(/^v/i, '')
+    .split('-')[0]
+    .split('.')
+    .map((n) => {
+      const parsed = Number.parseInt(n, 10);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    });
+  const major = parts[0] ?? 0;
+  const minor = parts[1] ?? 1;
+  const patch = (parts[2] ?? 0) + 1;
+  return `${major}.${minor}.${patch}`;
+}
 
 /**
  * Compares two semantic version strings (e.g. "2.12.1" vs "2.12.0").

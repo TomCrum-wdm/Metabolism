@@ -432,8 +432,8 @@ export function buildSmartSharePayload(
       ? ` · 水体 ${Math.round(opts.waterParticles)}`
       : ` · 含水 ${Math.round(seedCfg.waterFill * 100)}%`;
 
-  const title = `TerraSphere 星球造物沙盒 · 种子 #${seedCfg.seed}`;
-  const text = `我在 TerraSphere 构建了一颗行星（种子 #${seedCfg.seed} · R=${seedCfg.radius}m${waterInfo}），点击链接即可直接进入三维体素与流体沙盒：`;
+  const title = `Metabolism · 种子 #${seedCfg.seed}`;
+  const text = `我在 Metabolism 构建了一颗行星（种子 #${seedCfg.seed} · R=${seedCfg.radius}m${waterInfo}），点击链接即可直接进入三维体素与代谢流体沙盒：`;
   const copyBundleText = `${title}\n${text}\n${directUrl}`;
 
   return {

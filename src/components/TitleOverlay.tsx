@@ -3,13 +3,19 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
+  Compass,
   Copy,
+  Cpu,
+  Droplets,
   ExternalLink,
   Eye,
   EyeOff,
   HelpCircle,
+  Layers,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   Pencil,
@@ -23,17 +29,26 @@ import {
   SlidersHorizontal,
   Star,
   Trash2,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { CURRENT_VERSION_INFO } from '../engine/appVersion';
 import {
   BrowserAdaptConfig,
   BrowserCapabilities,
+  copyTextReliable,
   DEFAULT_BROWSER_ADAPT_CONFIG,
   detectBrowserCapabilities,
   FullscreenRuntimeMode,
   resolveBrowserAdaptConfig,
 } from '../engine/browserAdapt';
-import { getUiLayoutLabel, PlayerLocomotionMode, UiLayoutMode } from '../engine/locomotion';
+import {
+  getUiLayoutLabel,
+  LOCOMOTION_MODES,
+  PlayerLocomotionMode,
+  UI_LAYOUT_MODE_META,
+  UiLayoutMode,
+} from '../engine/locomotion';
 import { BackendDiagnosticInfo } from '../engine/perfMonitor';
 import {
   buildNewTabLaunchUrl,
@@ -47,6 +62,9 @@ import {
   PlanetTileItem,
   resetStarterTiles,
   saveSeedTiles,
+  START_COLOR_BLOCK_THEMES,
+  StartColorBlockId,
+  StartColorBlockTheme,
   TitleSubmenuId,
 } from '../engine/seedTiles';
 import {
@@ -56,9 +74,11 @@ import {
   hashSeedString,
   PlanetSeedConfig,
 } from '../engine/voxelPlanet';
-import { SandboxConfig } from '../engine/webgpuScene';
+import { CameraMode, SandboxConfig } from '../engine/webgpuScene';
+import { AppUpdateControl } from './AppUpdateControl';
 import { PlanetPreviewDisc } from './DesktopLiveTileCard';
 import { NumericCadInput } from './NumericCadInput';
+import { PWAInstallButton } from './PWAInstallButton';
 import { TitleBrowserAdaptView } from './TitleBrowserAdaptView';
 import { TitleHelpView } from './TitleHelpView';
 
@@ -95,11 +115,57 @@ interface TitleOverlayProps {
 
 type WorldsSubTab = 'saves' | 'presets';
 
+const START_THEME_MAP: Record<StartColorBlockId, StartColorBlockTheme> =
+  Object.fromEntries(
+    START_COLOR_BLOCK_THEMES.map((t) => [t.id, t]),
+  ) as Record<StartColorBlockId, StartColorBlockTheme>;
+
+const GRAVITY_QUICK_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: '0g', value: 0 },
+  { label: '0.16g', value: 0.16 },
+  { label: '0.38g', value: 0.38 },
+  { label: '1.0g', value: 1.0 },
+  { label: '2.5g', value: 2.5 },
+];
+
+const SCALE_QUICK_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: '10⁻⁷×', value: 1e-7 },
+  { label: '0.35×', value: 0.35 },
+  { label: '1.0×', value: 1.0 },
+  { label: '10³×', value: 1e3 },
+  { label: '10⁶×', value: 1e6 },
+];
+
+const RADIUS_QUICK_PRESETS = [6, 13, 26, 60] as const;
+const WATER_QUICK_PRESETS = [0, 0.55, 1.0, 2.2] as const;
+const VOXEL_QUICK_PRESETS = [18, 64, 512, 20000, 500000000] as const;
+
+const CAMERA_MODE_QUICK_OPTIONS: ReadonlyArray<{ id: CameraMode; label: string }> = [
+  { id: 'explorer', label: '自由探索' },
+  { id: 'firstPerson', label: '第一人称' },
+  { id: 'orbit', label: '球面轨道' },
+  { id: 'perspective', label: '广角透视' },
+  { id: 'compoundEye', label: '生物复眼' },
+];
+
+const QUALITY_QUICK_OPTIONS: ReadonlyArray<{ id: RenderQualityPreset; label: string }> = [
+  { id: 'performance', label: '性能' },
+  { id: 'balanced', label: '均衡' },
+  { id: 'high', label: '高画质' },
+  { id: 'cinematic', label: '电影光追' },
+  { id: 'offline_raytraced', label: '离线光追' },
+];
+
 function fmtVoxelCount(v: number): string {
   if (v >= 1e8) return `${Number((v / 1e8).toFixed(1))}亿`;
   if (v >= 1e6) return `${Number((v / 1e6).toFixed(1))}M`;
   if (v >= 1000) return `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k`;
   return String(Math.round(v));
+}
+
+function fmtScaleLabel(s: number): string {
+  if (s >= 1e5 || (s > 0 && s < 1e-2)) return `${s.toExponential(0)}×`;
+  return `${Number(s.toFixed(2))}×`;
 }
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
@@ -108,18 +174,28 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   isGenerating,
   config,
   browserCaps,
+  backendInfo,
   uiLayoutMode = 'workstation',
+  locomotionMode = 'walk_jetpack',
   gravityScale = 1.0,
+  playerScale = 1.0,
   qualityTier = 'high',
   iconOnlyMode = false,
   fullscreenMode = 'off',
+  zenViewport = false,
   onGenerateAndEnter,
   onLoadSaveSlot,
   onDeleteSaveSlot,
   onUpdateConfig,
   renderSystemSettings,
+  onChangeUiLayoutMode,
+  onChangeLocomotionMode,
+  onChangeGravityScale,
+  onChangePlayerScale,
+  onChangeQualityTier,
   onToggleIconOnlyMode,
   onToggleFullscreen,
+  onToggleZenViewport,
   onOpenShare,
 }) => {
   const [activeSubmenu, setActiveSubmenu] = useState<TitleSubmenuId | null>(null);
@@ -134,7 +210,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     }
   }, [saves.length]);
 
-  // Saved / preset planet schemes (kept strictly inside Secondary Menu "星球与存档")
   const [tiles, setTiles] = useState<PlanetTileItem[]>(() => {
     const loaded = loadSeedTiles();
     if (initialSeedConfig) {
@@ -167,12 +242,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   const [seedText, setSeedText] = useState('');
   const [codeInput, setCodeInput] = useState('');
   const [codeNotice, setCodeNotice] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => {
     saveSeedTiles(tiles);
   }, [tiles]);
 
-  // Escape key returns from secondary menu back to main launcher
   useEffect(() => {
     if (!activeSubmenu) return;
     const onKey = (e: KeyboardEvent) => {
@@ -341,6 +416,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   const tileHelpSpec = MAIN_LAUNCHER_TILE_SPECS[3];
   const tileFullscreenSpec = MAIN_LAUNCHER_TILE_SPECS[4];
 
+  const activeCameraMode: CameraMode = config?.cameraMode ?? 'explorer';
+  const activeTerrainMode = config?.terrainRenderMode ?? 'smooth';
+  const activeMuted = Boolean(config?.muted);
+  const activeCoordGrid = Boolean(config?.showCoordGrid);
+  const activeWireframe = Boolean(config?.wireframe);
+  const activeOrbitUnlocked = Boolean(config?.orbitCameraUnlocked);
+  const gpuBackendName =
+    backendInfo?.backend ??
+    (typeof navigator !== 'undefined' && 'gpu' in navigator ? 'WebGPU' : 'WebGL2');
+
   return (
     <div
       data-testid="title-launcher"
@@ -351,7 +436,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         aria-hidden="true"
         viewBox="0 0 1440 900"
         preserveAspectRatio="xMidYMid slice"
-        className="absolute inset-0 w-full h-full pointer-events-none opacity-45"
+        className="absolute inset-0 w-full h-full pointer-events-none opacity-40"
       >
         <defs>
           <radialGradient id="ts-title-sky" cx="30%" cy="42%" r="72%">
@@ -371,149 +456,211 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </g>
       </svg>
 
-      {/* LEVEL 1: CLEAN FOCUSED MAIN LAUNCHER (Zero 3D, Zero Clutter, Curated Architectural Tiles) */}
+      {/* LEVEL 1: DENSE COLOR-BLOCKED INTERACTIVE START DESKTOP (Zero 3D / Zero GPU Cost) */}
       {activeSubmenu === null ? (
-        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto flex flex-col justify-between px-4 sm:px-8 lg:px-12 py-5 sm:py-8">
-          {/* Masthead */}
-          <header className="max-w-5xl w-full mx-auto flex items-center justify-between gap-4 pb-4 border-b border-slate-800/70">
-            <div className="flex items-center gap-3 min-w-0">
-              <svg viewBox="0 0 48 48" className="w-8 h-8 shrink-0" aria-hidden="true">
-                <circle cx="24" cy="24" r="15" fill="#0b1528" stroke="#38bdf8" strokeWidth="1.6" />
-                <ellipse
-                  cx="24"
-                  cy="24"
-                  rx="21"
-                  ry="6.5"
-                  transform="rotate(-24 24 24)"
-                  fill="none"
-                  stroke="#f59e0b"
-                  strokeWidth="1.3"
-                  strokeDasharray="3 3"
-                />
-                <path
-                  d="M12 22 Q22 15, 35 21"
-                  fill="none"
-                  stroke="#34d399"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                />
-              </svg>
-              <div className="min-w-0">
-                <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-white whitespace-nowrap leading-none">
-                  TerraSphere
-                </h1>
-                <p className="text-xs text-slate-400 mt-1 truncate">
-                  三维行星体素沙盒 · 静默零负载主菜单
-                </p>
+        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto flex flex-col justify-between px-2 sm:px-3 py-1.5 sm:py-2">
+          <div className="max-w-[1440px] w-full mx-auto flex-1 flex flex-col gap-1.5">
+            {/* Compact Full-Width Masthead with Always-Visible Version & PWA Install */}
+            <header className="shrink-0 rounded-sm border border-slate-700/70 bg-[#0b1222]/95 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <svg viewBox="0 0 48 48" className="w-7 h-7 shrink-0" aria-hidden="true">
+                  <circle cx="24" cy="24" r="15" fill="#0b1528" stroke="#38bdf8" strokeWidth="1.6" />
+                  <ellipse
+                    cx="24"
+                    cy="24"
+                    rx="21"
+                    ry="6.5"
+                    transform="rotate(-24 24 24)"
+                    fill="none"
+                    stroke="#f59e0b"
+                    strokeWidth="1.3"
+                    strokeDasharray="3 3"
+                  />
+                  <path
+                    d="M12 22 Q22 15, 35 21"
+                    fill="none"
+                    stroke="#34d399"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <div className="min-w-0 flex items-baseline gap-2 flex-wrap">
+                  <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap leading-none">
+                    Metabolism
+                  </h1>
+                  <span className="text-[11px] text-slate-300 truncate hidden sm:inline">
+                    行星与细胞多尺度耗散体素沙盒 · 静默零负载启动台
+                  </span>
+                </div>
               </div>
-            </div>
 
-            <div className="flex items-center gap-3 shrink-0 text-xs text-slate-400">
-              {onToggleIconOnlyMode && (
-                <button
-                  type="button"
-                  data-testid="title-icon-only-btn"
-                  onClick={onToggleIconOnlyMode}
-                  title={iconOnlyMode ? '切换图标与文字显示' : '切换精简无字模式'}
-                  className="h-8 px-2.5 rounded-xs border border-slate-800 bg-[#0b111e] hover:border-slate-600 text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  {iconOnlyMode ? (
-                    <Eye className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                  ) : (
-                    <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  )}
-                  {!iconOnlyMode && <span>{iconOnlyMode ? '精简图标' : '标准标签'}</span>}
-                </button>
-              )}
-              {onOpenShare && (
-                <button
-                  type="button"
-                  data-testid="title-share-btn"
-                  onClick={onOpenShare}
-                  className="h-8 px-2.5 rounded-xs border border-slate-800 bg-[#0b111e] hover:border-sky-400/70 text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <Share2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  {!iconOnlyMode && <span>分享</span>}
-                </button>
-              )}
-            </div>
-          </header>
-
-          {/* Center Curated Tile Composition */}
-          <div className="max-w-5xl w-full mx-auto my-auto py-6">
-            <div
-              data-testid="main-tile-mosaic"
-              className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch"
-            >
-              {/* 01 · Primary Focal Tile: 星球存档 · 开始游戏 (Opens Secondary Menu) */}
-              <article
-                onClick={() => setActiveSubmenu('worlds')}
-                className="lg:col-span-6 group relative rounded-sm border border-sky-400/35 bg-[#0b1221] hover:bg-[#0f182c] hover:border-sky-400/80 p-6 sm:p-7 flex flex-col justify-between gap-6 cursor-pointer transition-[background-color,border-color] duration-150"
-              >
-                <div className="flex items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <span className="font-mono-tabular text-xs font-semibold text-sky-400 block">
-                      {tileWorldSpec.indexNum}
-                    </span>
-                    <div className="text-xs text-slate-400">
-                      存档 {saves.length} 份 · 星系预设 {planetTiles.length} 颗
-                    </div>
-                  </div>
-                  <div className="relative shrink-0 flex items-center justify-center w-24 h-24 sm:w-28 sm:h-28">
-                    <svg
-                      viewBox="0 0 112 112"
-                      className="absolute inset-0 w-full h-full text-sky-400/30 transition-transform duration-300 group-hover:rotate-12 motion-reduce:transition-none"
-                      aria-hidden="true"
-                    >
-                      <circle
-                        cx="56"
-                        cy="56"
-                        r="50"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1"
-                        strokeDasharray="4 5"
-                      />
-                      <circle
-                        cx="56"
-                        cy="56"
-                        r="41"
-                        fill="none"
-                        stroke="rgba(245, 158, 11, 0.35)"
-                        strokeWidth="1"
-                      />
-                      <line x1="56" y1="2" x2="56" y2="12" stroke="#38bdf8" strokeWidth="1.2" />
-                      <line x1="56" y1="100" x2="56" y2="110" stroke="#38bdf8" strokeWidth="1.2" />
-                      <line x1="2" y1="56" x2="12" y2="56" stroke="#38bdf8" strokeWidth="1.2" />
-                      <line x1="100" y1="56" x2="110" y2="56" stroke="#38bdf8" strokeWidth="1.2" />
-                    </svg>
-                    <PlanetPreviewDisc config={planetConfigForLaunch} size={68} />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                    {tileWorldSpec.title}
-                  </h2>
-                  <p className="text-sm text-slate-300 leading-relaxed max-w-md">
-                    {latestSave
-                      ? `最近存档「${latestSave.name}」(#${latestSave.seed}) · 进入二级菜单挑选星球、编辑种子或读取进度`
-                      : tileWorldSpec.subtitle}
-                  </p>
-                </div>
-
-                <div className="pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0 text-xs">
+                <AppUpdateControl
+                  compact
+                  alwaysShowVersionLabel
+                  launchUrl={launchUrl}
+                />
+                <PWAInstallButton
+                  compact
+                  alwaysVisible
+                  launchUrl={launchUrl}
+                />
+                {onUpdateConfig && (
                   <button
                     type="button"
-                    data-testid="main-tile-worlds"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActiveSubmenu('worlds');
-                    }}
-                    className="inline-flex items-center gap-2 text-sm font-semibold text-sky-300 group-hover:text-sky-200 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-xs"
+                    data-testid="title-mute-btn"
+                    onClick={() => onUpdateConfig({ muted: !activeMuted })}
+                    title={activeMuted ? '开启系统音频' : '静音'}
+                    className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      activeMuted
+                        ? 'border-rose-500/60 bg-rose-950/60 text-rose-200'
+                        : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
+                    }`}
                   >
-                    <span>打开星球与存档菜单</span>
-                    <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-1" />
+                    {activeMuted ? (
+                      <VolumeX className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    )}
+                    {!iconOnlyMode && <span>{activeMuted ? '已静音' : '音效'}</span>}
+                  </button>
+                )}
+                {onToggleZenViewport && (
+                  <button
+                    type="button"
+                    data-testid="title-zen-btn"
+                    onClick={onToggleZenViewport}
+                    title="进入世界后启用净空无遮挡视口"
+                    className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      zenViewport
+                        ? 'border-violet-400/80 bg-violet-950/70 text-violet-100'
+                        : 'border-slate-700 bg-[#0d1425] hover:border-violet-400/60 text-slate-200'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                    {!iconOnlyMode && <span>{zenViewport ? '净空已开' : '净空'}</span>}
+                  </button>
+                )}
+                {onToggleIconOnlyMode && (
+                  <button
+                    type="button"
+                    data-testid="title-icon-only-btn"
+                    onClick={onToggleIconOnlyMode}
+                    title={iconOnlyMode ? '切换图标与文字显示' : '切换精简无字模式'}
+                    className="h-7 px-2 rounded-xs border border-slate-700 bg-[#0d1425] hover:border-slate-500 text-[11px] text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    {iconOnlyMode ? (
+                      <Eye className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
+                    {!iconOnlyMode && <span>{iconOnlyMode ? '精简图标' : '标准标签'}</span>}
+                  </button>
+                )}
+                {onOpenShare && (
+                  <button
+                    type="button"
+                    data-testid="title-share-btn"
+                    onClick={onOpenShare}
+                    className="h-7 px-2 rounded-xs border border-sky-500/50 bg-sky-950/50 hover:border-sky-300 text-[11px] text-sky-100 flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    {!iconOnlyMode && <span>分享</span>}
+                  </button>
+                )}
+              </div>
+            </header>
+
+            {/* Dense 12-Column Distinct Color-Blocked Interactive Tile Grid */}
+            <div
+              data-testid="main-tile-mosaic"
+              className="grid grid-cols-1 md:grid-cols-6 lg:grid-cols-12 gap-1.5 sm:gap-2 items-stretch flex-1"
+            >
+              {/* TILE 01 · SKY BLUE BLOCK: 星球档案 · 种子与立即启程 */}
+              <section
+                className={`md:col-span-6 lg:col-span-5 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.worlds.surfaceClass}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 font-mono-tabular text-[11px]">
+                      <span className={`font-bold ${START_THEME_MAP.worlds.indexClass}`}>
+                        {START_THEME_MAP.worlds.indexNum}
+                      </span>
+                      <span className="text-sky-200/80">
+                        存档 {saves.length} · 预设 {planetTiles.length}
+                      </span>
+                    </div>
+                    <h2 className={`font-display text-base sm:text-lg font-bold leading-tight ${START_THEME_MAP.worlds.titleClass}`}>
+                      {activePlanetTile?.title ?? tileWorldSpec.title}
+                    </h2>
+                    <p className="text-[11px] text-sky-100/75 truncate">
+                      {latestSave
+                        ? `最近存档「${latestSave.name}」(#${latestSave.seed})`
+                        : activePlanetTile?.notes || tileWorldSpec.subtitle}
+                    </p>
+                  </div>
+
+                  <div className="shrink-0 relative flex items-center justify-center w-16 h-16">
+                    <PlanetPreviewDisc config={planetConfigForLaunch} size={58} />
+                  </div>
+                </div>
+
+                {/* Preset Strip + Inline Seed Input & Dice */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap gap-1">
+                    {planetTiles.slice(0, 5).map((pt) => {
+                      const isSel = pt.id === activePlanetTile?.id;
+                      return (
+                        <button
+                          key={pt.id}
+                          type="button"
+                          onClick={() => setSelectedPlanetId(pt.id)}
+                          className={`h-6 px-2 rounded-xs border text-[10.5px] font-medium cursor-pointer transition-colors truncate max-w-[116px] ${
+                            isSel
+                              ? 'border-sky-300 bg-sky-500/35 text-white'
+                              : 'border-sky-500/30 bg-[#071529]/80 text-sky-200/80 hover:border-sky-400/70 hover:text-white'
+                          }`}
+                        >
+                          {pt.title}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      aria-label="主世界种子"
+                      value={seedText}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setSeedText(v);
+                        updateActivePlanetConfig({ seed: hashSeedString(v || '1') });
+                      }}
+                      className="flex-1 min-w-0 h-7 rounded-xs border border-sky-400/40 bg-[#051020] px-2 text-xs font-mono-tabular text-sky-100 focus:border-sky-300 focus:outline-none"
+                      placeholder="输入主种子或地名..."
+                    />
+                    <button
+                      type="button"
+                      onClick={handleRandomSeed}
+                      title="随机生成新种子"
+                      className="h-7 px-2 rounded-xs border border-sky-400/50 bg-sky-900/50 hover:bg-sky-800/70 text-[11px] text-sky-100 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Shuffle className="w-3.5 h-3.5 text-sky-300" />
+                      <span>随机</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-1.5 border-t border-sky-400/25 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
+                    className="flex-1 min-w-[120px] h-8 px-2.5 rounded-xs bg-sky-400 hover:bg-sky-300 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                    <span>生成进入 #{planetConfigForLaunch.seed}</span>
                   </button>
 
                   {latestSave && (
@@ -521,184 +668,706 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       type="button"
                       data-testid="main-quick-continue-btn"
                       disabled={isGenerating}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onLoadSaveSlot(latestSave.id);
-                      }}
-                      className="h-8 px-3 rounded-xs bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                      onClick={() => onLoadSaveSlot(latestSave.id)}
+                      className="h-8 px-2.5 rounded-xs bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                     >
                       <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-                      <span>续玩最近存档</span>
+                      <span>续玩存档</span>
                     </button>
                   )}
-                </div>
-              </article>
 
-              {/* 02-05 · Right 2x2 Essential System & Utility Tiles */}
-              <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {/* 02 · 系统设置 */}
+                  <button
+                    type="button"
+                    data-testid="main-tile-worlds"
+                    onClick={() => setActiveSubmenu('worlds')}
+                    className="h-8 px-2.5 rounded-xs border border-sky-300/60 bg-sky-950/70 hover:bg-sky-900/80 text-xs font-semibold text-sky-100 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <span>全部星球</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                </div>
+              </section>
+
+              {/* TILE 02 · CYAN BLOCK: 物理尺度 · 行星引力 · 星球半径 */}
+              <section
+                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.scale_gravity.surfaceClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.scale_gravity.indexClass}`}>
+                      {START_THEME_MAP.scale_gravity.indexNum}
+                    </span>
+                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.scale_gravity.titleClass}`}>
+                      {START_THEME_MAP.scale_gravity.label}
+                    </h2>
+                  </div>
+                  <Compass className="w-4 h-4 text-cyan-300 shrink-0" />
+                </div>
+
+                <div className="space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between text-cyan-200/80">
+                    <span>重力倍率</span>
+                    <span className="font-mono-tabular text-cyan-100 font-semibold">
+                      {gravityScale}g · 尺度 {fmtScaleLabel(playerScale)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {GRAVITY_QUICK_PRESETS.map((g) => (
+                      <button
+                        key={g.label}
+                        type="button"
+                        onClick={() => onChangeGravityScale?.(g.value)}
+                        className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
+                          Math.abs(gravityScale - g.value) < 0.02
+                            ? 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
+                            : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
+                        }`}
+                      >
+                        {g.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between text-cyan-200/80 pt-0.5">
+                    <span>微观/宇观尺度</span>
+                    <span className="font-mono-tabular text-cyan-100">R₀={planetConfigForLaunch.radius}m</span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {SCALE_QUICK_PRESETS.map((sc) => (
+                      <button
+                        key={sc.label}
+                        type="button"
+                        onClick={() => onChangePlayerScale?.(sc.value)}
+                        className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
+                          Math.abs(playerScale - sc.value) <= Math.max(1e-9, sc.value * 0.05)
+                            ? 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
+                            : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
+                        }`}
+                      >
+                        {sc.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1 pt-0.5">
+                    {RADIUS_QUICK_PRESETS.map((rad) => (
+                      <button
+                        key={rad}
+                        type="button"
+                        onClick={() => updateActivePlanetConfig({ radius: rad })}
+                        className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
+                          Math.round(planetConfigForLaunch.radius) === rad
+                            ? 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
+                            : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
+                        }`}
+                      >
+                        R={rad}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              {/* TILE 03 · AMBER OCHRE BLOCK: 水圈环境 · 体素分辨率 · 地貌 */}
+              <section
+                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.hydro_voxel.surfaceClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.hydro_voxel.indexClass}`}>
+                      {START_THEME_MAP.hydro_voxel.indexNum}
+                    </span>
+                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.hydro_voxel.titleClass}`}>
+                      {START_THEME_MAP.hydro_voxel.label}
+                    </h2>
+                  </div>
+                  <Droplets className="w-4 h-4 text-amber-300 shrink-0" />
+                </div>
+
+                <div className="space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between text-amber-200/85">
+                    <span>水体倍率</span>
+                    <span className="font-mono-tabular text-amber-100 font-semibold">
+                      {Math.round(planetConfigForLaunch.waterFill * 100)}%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {WATER_QUICK_PRESETS.map((wf) => (
+                      <button
+                        key={wf}
+                        type="button"
+                        onClick={() => updateActivePlanetConfig({ waterFill: wf })}
+                        className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
+                          Math.abs(planetConfigForLaunch.waterFill - wf) < 0.05
+                            ? 'border-amber-300 bg-amber-500/35 text-white font-semibold'
+                            : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/85 hover:border-amber-400'
+                        }`}
+                      >
+                        {Math.round(wf * 100)}%
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between text-amber-200/85 pt-0.5">
+                    <span>体素精度</span>
+                    <span className="font-mono-tabular text-amber-100">
+                      {fmtVoxelCount(planetConfigForLaunch.voxelRadius)}块
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {VOXEL_QUICK_PRESETS.map((vr) => (
+                      <button
+                        key={vr}
+                        type="button"
+                        onClick={() => updateActivePlanetConfig({ voxelRadius: vr })}
+                        className={`h-6 rounded-xs border font-mono-tabular text-[10px] cursor-pointer transition-colors ${
+                          Math.round(planetConfigForLaunch.voxelRadius) === vr
+                            ? 'border-amber-300 bg-amber-500/35 text-white font-semibold'
+                            : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/85 hover:border-amber-400'
+                        }`}
+                      >
+                        {fmtVoxelCount(vr)}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateActivePlanetConfig({ hasArch: !planetConfigForLaunch.hasArch })
+                      }
+                      className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
+                        planetConfigForLaunch.hasArch
+                          ? 'border-amber-300 bg-amber-500/35 text-white'
+                          : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/80'
+                      }`}
+                    >
+                      天然岩拱 {planetConfigForLaunch.hasArch ? '开' : '关'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateActivePlanetConfig({
+                          craterCount:
+                            planetConfigForLaunch.craterCount === 0
+                              ? 8
+                              : planetConfigForLaunch.craterCount <= 10
+                                ? 24
+                                : 0,
+                        })
+                      }
+                      className="h-6 rounded-xs border border-amber-500/40 bg-[#181106]/90 hover:border-amber-300 text-[10.5px] font-mono-tabular text-amber-100 cursor-pointer"
+                    >
+                      陨坑 {planetConfigForLaunch.craterCount} 座
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              {/* TILE 04 · VIOLET BLOCK: 界面布局 · 机动 · 镜头模式 */}
+              <section
+                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.layout_camera.surfaceClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.layout_camera.indexClass}`}>
+                      {START_THEME_MAP.layout_camera.indexNum}
+                    </span>
+                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.layout_camera.titleClass}`}>
+                      {START_THEME_MAP.layout_camera.label}
+                    </h2>
+                  </div>
+                  <LayoutGrid className="w-4 h-4 text-violet-300 shrink-0" />
+                </div>
+
+                <div className="space-y-1.5 text-[11px]">
+                  <div className="grid grid-cols-3 gap-1">
+                    {UI_LAYOUT_MODE_META.map((lm) => (
+                      <button
+                        key={lm.id}
+                        type="button"
+                        onClick={() => onChangeUiLayoutMode?.(lm.id)}
+                        className={`h-6 rounded-xs border text-[10.5px] font-medium cursor-pointer transition-colors ${
+                          uiLayoutMode === lm.id
+                            ? 'border-violet-300 bg-violet-500/40 text-white'
+                            : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
+                        }`}
+                      >
+                        {lm.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    {LOCOMOTION_MODES.map((loc) => (
+                      <button
+                        key={loc.id}
+                        type="button"
+                        onClick={() => onChangeLocomotionMode?.(loc.id)}
+                        className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
+                          locomotionMode === loc.id
+                            ? 'border-violet-300 bg-violet-500/40 text-white'
+                            : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
+                        }`}
+                      >
+                        {loc.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    {CAMERA_MODE_QUICK_OPTIONS.map((cam) => (
+                      <button
+                        key={cam.id}
+                        type="button"
+                        onClick={() => onUpdateConfig?.({ cameraMode: cam.id })}
+                        className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
+                          activeCameraMode === cam.id
+                            ? 'border-violet-300 bg-violet-500/40 text-white font-semibold'
+                            : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
+                        }`}
+                      >
+                        {cam.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateConfig?.({ orbitCameraUnlocked: !activeOrbitUnlocked })
+                      }
+                      className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
+                        activeOrbitUnlocked
+                          ? 'border-amber-300/80 bg-amber-500/30 text-amber-100'
+                          : 'border-violet-500/30 bg-[#120b23]/90 text-violet-200/80 hover:border-violet-300/70'
+                      }`}
+                    >
+                      {activeOrbitUnlocked ? '极点已解锁' : '地平锁定'}
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              {/* TILE 05 · EMERALD FOREST BLOCK: 渲染管线 · 表面算法 · 画质 */}
+              <section
+                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.quality_render.surfaceClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.quality_render.indexClass}`}>
+                      {START_THEME_MAP.quality_render.indexNum}
+                    </span>
+                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.quality_render.titleClass}`}>
+                      {START_THEME_MAP.quality_render.label}
+                    </h2>
+                  </div>
+                  <span className="font-mono-tabular text-[10.5px] text-emerald-200 flex items-center gap-1 shrink-0">
+                    <Cpu className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>{gpuBackendName}</span>
+                  </span>
+                </div>
+
+                <div className="space-y-1.5 text-[11px]">
+                  <div className="grid grid-cols-5 gap-1">
+                    {QUALITY_QUICK_OPTIONS.map((q) => (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => onChangeQualityTier?.(q.id)}
+                        className={`h-6 rounded-xs border text-[10px] cursor-pointer transition-colors whitespace-nowrap ${
+                          qualityTier === q.id
+                            ? 'border-emerald-300 bg-emerald-500/40 text-white font-semibold'
+                            : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80 hover:border-emerald-300/70'
+                        }`}
+                      >
+                        {q.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateConfig?.({ terrainRenderMode: 'smooth' })}
+                      className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
+                        activeTerrainMode === 'smooth'
+                          ? 'border-emerald-300 bg-emerald-500/40 text-white font-semibold'
+                          : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
+                      }`}
+                    >
+                      光滑等值面网格
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateConfig?.({ terrainRenderMode: 'blocky' })}
+                      className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
+                        activeTerrainMode === 'blocky'
+                          ? 'border-emerald-300 bg-emerald-500/40 text-white font-semibold'
+                          : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
+                      }`}
+                    >
+                      体素方块渲染
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateConfig?.({ wireframe: !activeWireframe })}
+                      className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
+                        activeWireframe
+                          ? 'border-emerald-300 bg-emerald-500/40 text-white'
+                          : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
+                      }`}
+                    >
+                      线框拓扑 {activeWireframe ? '开' : '关'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateConfig?.({ showCoordGrid: !activeCoordGrid })}
+                      className={`h-6 rounded-xs border text-[10.5px] cursor-pointer transition-colors ${
+                        activeCoordGrid
+                          ? 'border-emerald-300 bg-emerald-500/40 text-white'
+                          : 'border-emerald-500/30 bg-[#061812]/90 text-emerald-200/80'
+                      }`}
+                    >
+                      经纬网格 {activeCoordGrid ? '开' : '关'}
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              {/* TILE 06 · ROSE CRIMSON BLOCK: TS3 编码 · 本地存档 · 陪娃直达 */}
+              <section
+                className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.codec_companion.surfaceClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.codec_companion.indexClass}`}>
+                      {START_THEME_MAP.codec_companion.indexNum}
+                    </span>
+                    <h2 className={`font-display text-sm font-bold truncate ${START_THEME_MAP.codec_companion.titleClass}`}>
+                      {START_THEME_MAP.codec_companion.label}
+                    </h2>
+                  </div>
+                  <BookOpen className="w-4 h-4 text-rose-300 shrink-0" />
+                </div>
+
+                <div className="space-y-1.5 text-[11px]">
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      aria-label="TS3 星球编码"
+                      value={codeInput}
+                      onChange={(e) => setCodeInput(e.target.value)}
+                      className="flex-1 min-w-0 h-6 rounded-xs border border-rose-400/40 bg-[#1a070f] px-1.5 text-[10.5px] font-mono-tabular text-rose-100 focus:border-rose-300 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyCode}
+                      className="h-6 px-2 rounded-xs border border-rose-400/50 bg-rose-900/50 hover:bg-rose-800/70 text-[10.5px] text-rose-100 cursor-pointer shrink-0"
+                    >
+                      解析
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void copyTextReliable(codeInput).then((ok) => {
+                          if (ok) {
+                            setCopiedCode(true);
+                            window.setTimeout(() => setCopiedCode(false), 1500);
+                          }
+                        });
+                      }}
+                      className="h-6 px-2 rounded-xs border border-rose-400/40 bg-[#1a070f] hover:border-rose-300 text-[10.5px] text-rose-100 flex items-center gap-1 cursor-pointer shrink-0"
+                      title="复制当前星球 TS3 编码"
+                    >
+                      {copiedCode ? (
+                        <Check className="w-3 h-3 text-emerald-300" />
+                      ) : (
+                        <Copy className="w-3 h-3 text-rose-300" />
+                      )}
+                      <span>{copiedCode ? '已复制' : '复制'}</span>
+                    </button>
+                  </div>
+                  {codeNotice && (
+                    <div className="text-[10px] text-rose-200 truncate">{codeNotice}</div>
+                  )}
+
+                  <div className="flex flex-wrap gap-1">
+                    {saves.length > 0 ? (
+                      saves.slice(0, 2).map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          disabled={isGenerating}
+                          onClick={() => onLoadSaveSlot(s.id)}
+                          className="flex-1 min-w-[100px] h-6 px-2 rounded-xs border border-rose-400/40 bg-[#1a070f]/90 hover:border-rose-300 text-[10.5px] text-rose-100 truncate cursor-pointer text-left"
+                        >
+                          载入：{s.name} #{s.seed}
+                        </button>
+                      ))
+                    ) : (
+                      <div className="text-[10.5px] text-rose-200/75 py-0.5">
+                        暂无存档 · 可直接通过下方按钮开启亲子陪娃护眼舱
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => onGenerateAndEnter(planetConfigForLaunch, true)}
+                    className="w-full h-7 rounded-xs border border-rose-300/70 bg-rose-500/35 hover:bg-rose-500/50 text-white font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-rose-200 shrink-0" />
+                    <span>亲子陪娃护眼模式进入</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* TILE 07 · INDIGO BLOCK: 全局系统设置 */}
+              <section
+                onClick={() => setActiveSubmenu('settings')}
+                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${START_THEME_MAP.settings.surfaceClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.settings.indexClass}`}>
+                    {START_THEME_MAP.settings.indexNum}
+                  </span>
+                  <SlidersHorizontal className="w-4 h-4 text-indigo-300 shrink-0" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className={`font-display text-sm font-bold ${START_THEME_MAP.settings.titleClass}`}>
+                    {tileSettingsSpec.title}
+                  </h2>
+                  <p className="text-[11px] text-indigo-200/80 leading-snug">
+                    {gravityScale}g · {getUiLayoutLabel(uiLayoutMode)} · {qualityLabelMap[qualityTier]}
+                  </p>
+                </div>
                 <button
                   type="button"
                   data-testid="main-tile-settings"
-                  onClick={() => setActiveSubmenu('settings')}
-                  className="group rounded-sm border border-slate-800 bg-[#0b111e] hover:bg-[#10182b] hover:border-slate-600 p-5 flex flex-col justify-between gap-5 text-left cursor-pointer transition-[background-color,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveSubmenu('settings');
+                  }}
+                  className="h-7 w-full px-2.5 rounded-xs border border-indigo-400/60 bg-indigo-950/60 hover:bg-indigo-900/75 text-xs font-semibold text-indigo-100 flex items-center justify-between cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center justify-between gap-2 w-full">
-                    <span className="font-mono-tabular text-xs font-semibold text-slate-400">
-                      {tileSettingsSpec.indexNum}
-                    </span>
-                    <SlidersHorizontal className="w-4 h-4 text-sky-400 shrink-0" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h2 className="font-display text-lg font-semibold text-white">
-                      {tileSettingsSpec.title}
-                    </h2>
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      {gravityScale}g · {getUiLayoutLabel(uiLayoutMode)} ·{' '}
-                      {qualityLabelMap[qualityTier]}
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between text-xs text-slate-300 group-hover:text-white pt-3 border-t border-slate-800/70 w-full">
-                    <span>打开设置面板</span>
-                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
-                  </div>
+                  <span>打开系统设置</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
+              </section>
 
-                {/* 03 · 浏览器专项适配 */}
+              {/* TILE 08 · FUCHSIA PLUM BLOCK: 浏览器专项防护 + 快速开关 */}
+              <section
+                onClick={() => setActiveSubmenu('browser')}
+                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${START_THEME_MAP.browser.surfaceClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.browser.indexClass}`}>
+                    {START_THEME_MAP.browser.indexNum}
+                  </span>
+                  <ShieldCheck className="w-4 h-4 text-fuchsia-300 shrink-0" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className={`font-display text-sm font-bold ${START_THEME_MAP.browser.titleClass}`}>
+                    {tileBrowserSpec.title}
+                  </h2>
+                  <p className="text-[11px] text-fuchsia-200/80 font-mono-tabular">
+                    {containerShort} · {enabledAdaptCount}/7 项启用
+                  </p>
+                  <div className="grid grid-cols-2 gap-1" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchBrowserAdapt({ disableBrowserZoom: !adaptCfg.disableBrowserZoom })
+                      }
+                      className={`h-6 rounded-xs border text-[10px] cursor-pointer ${
+                        adaptCfg.disableBrowserZoom
+                          ? 'border-fuchsia-300 bg-fuchsia-500/35 text-white'
+                          : 'border-fuchsia-500/30 bg-[#1a0823] text-fuchsia-200/80'
+                      }`}
+                    >
+                      禁缩放 {adaptCfg.disableBrowserZoom ? '开' : '关'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchBrowserAdapt({
+                          blockContextMenuOnSwipe: !adaptCfg.blockContextMenuOnSwipe,
+                        })
+                      }
+                      className={`h-6 rounded-xs border text-[10px] cursor-pointer ${
+                        adaptCfg.blockContextMenuOnSwipe
+                          ? 'border-fuchsia-300 bg-fuchsia-500/35 text-white'
+                          : 'border-fuchsia-500/30 bg-[#1a0823] text-fuchsia-200/80'
+                      }`}
+                    >
+                      防误触 {adaptCfg.blockContextMenuOnSwipe ? '开' : '关'}
+                    </button>
+                  </div>
+                </div>
                 <button
                   type="button"
                   data-testid="main-tile-browser"
-                  onClick={() => setActiveSubmenu('browser')}
-                  className="group rounded-sm border border-slate-800 bg-[#0b111e] hover:bg-[#10182b] hover:border-cyan-500/60 p-5 flex flex-col justify-between gap-5 text-left cursor-pointer transition-[background-color,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveSubmenu('browser');
+                  }}
+                  className="h-7 w-full px-2.5 rounded-xs border border-fuchsia-400/60 bg-fuchsia-950/60 hover:bg-fuchsia-900/75 text-xs font-semibold text-fuchsia-100 flex items-center justify-between cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center justify-between gap-2 w-full">
-                    <span className="font-mono-tabular text-xs font-semibold text-slate-400">
-                      {tileBrowserSpec.indexNum}
-                    </span>
-                    <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h2 className="font-display text-lg font-semibold text-white">
-                      {tileBrowserSpec.title}
-                    </h2>
-                    <p className="text-xs text-slate-400 leading-relaxed font-mono-tabular">
-                      {containerShort} · {enabledAdaptCount}/7 项防干扰生效
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between text-xs text-slate-300 group-hover:text-white pt-3 border-t border-slate-800/70 w-full">
-                    <span>浏览器专项配置</span>
-                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
-                  </div>
+                  <span>浏览器专项配置</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
+              </section>
 
-                {/* 04 · 系统帮助 */}
+              {/* TILE 09 · ORANGE TERRACOTTA BLOCK: 系统帮助与快捷键速查 */}
+              <section
+                onClick={() => setActiveSubmenu('help')}
+                className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${START_THEME_MAP.help.surfaceClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.help.indexClass}`}>
+                    {START_THEME_MAP.help.indexNum}
+                  </span>
+                  <HelpCircle className="w-4 h-4 text-orange-300 shrink-0" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className={`font-display text-sm font-bold ${START_THEME_MAP.help.titleClass}`}>
+                    {tileHelpSpec.title}
+                  </h2>
+                  <div className="grid grid-cols-2 gap-1 text-[10px] font-mono-tabular text-orange-100/90">
+                    <span className="rounded-xs border border-orange-400/30 bg-[#1a0d05]/80 px-1.5 py-0.5 truncate">
+                      Tab 换视角
+                    </span>
+                    <span className="rounded-xs border border-orange-400/30 bg-[#1a0d05]/80 px-1.5 py-0.5 truncate">
+                      F4 换布局
+                    </span>
+                    <span className="rounded-xs border border-orange-400/30 bg-[#1a0d05]/80 px-1.5 py-0.5 truncate">
+                      Esc 暂停台
+                    </span>
+                    <span className="rounded-xs border border-orange-400/30 bg-[#1a0d05]/80 px-1.5 py-0.5 truncate">
+                      F11 全屏
+                    </span>
+                  </div>
+                </div>
                 <button
                   type="button"
                   data-testid="main-tile-help"
-                  onClick={() => setActiveSubmenu('help')}
-                  className="group rounded-sm border border-slate-800 bg-[#0b111e] hover:bg-[#10182b] hover:border-slate-600 p-5 flex flex-col justify-between gap-5 text-left cursor-pointer transition-[background-color,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveSubmenu('help');
+                  }}
+                  className="h-7 w-full px-2.5 rounded-xs border border-orange-400/60 bg-orange-950/60 hover:bg-orange-900/75 text-xs font-semibold text-orange-100 flex items-center justify-between cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center justify-between gap-2 w-full">
-                    <span className="font-mono-tabular text-xs font-semibold text-slate-400">
-                      {tileHelpSpec.indexNum}
-                    </span>
-                    <HelpCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h2 className="font-display text-lg font-semibold text-white">
-                      {tileHelpSpec.title}
-                    </h2>
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      相机视角 · 径向流畅拖拽 · 工具快捷键
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between text-xs text-slate-300 group-hover:text-white pt-3 border-t border-slate-800/70 w-full">
-                    <span>查看操作手册</span>
-                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
-                  </div>
+                  <span>查看操作指南</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
+              </section>
 
-                {/* 05 · 全屏显示 */}
+              {/* TILE 10 · TEAL JADE BLOCK: 全屏显示 · 常驻版本 v0.1.0 & PWA 安装 */}
+              <section
+                className={`md:col-span-6 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${START_THEME_MAP.fullscreen_pwa.surfaceClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`font-mono-tabular text-[11px] font-bold ${START_THEME_MAP.fullscreen_pwa.indexClass}`}>
+                    {START_THEME_MAP.fullscreen_pwa.indexNum}
+                  </span>
+                  <span className="font-mono-tabular text-[11px] font-semibold text-teal-200">
+                    Metabolism v{CURRENT_VERSION_INFO.version}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  <h2 className={`font-display text-sm font-bold ${START_THEME_MAP.fullscreen_pwa.titleClass}`}>
+                    {fullscreenMode !== 'off' ? '全屏运行中 · PWA 与版本' : `${tileFullscreenSpec.title} · PWA 与版本`}
+                  </h2>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <AppUpdateControl
+                      compact
+                      alwaysShowVersionLabel
+                      launchUrl={launchUrl}
+                    />
+                    <PWAInstallButton
+                      compact
+                      alwaysVisible
+                      launchUrl={launchUrl}
+                    />
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   data-testid="title-fullscreen-btn"
                   onClick={() => onToggleFullscreen?.()}
-                  className={`group rounded-sm border p-5 flex flex-col justify-between gap-5 text-left cursor-pointer transition-[background-color,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                  className={`h-7 w-full px-2.5 rounded-xs border text-xs font-semibold flex items-center justify-between cursor-pointer transition-colors ${
                     fullscreenMode !== 'off'
-                      ? 'border-emerald-400/70 bg-emerald-950/35 hover:bg-emerald-950/55'
-                      : 'border-slate-800 bg-[#0b111e] hover:bg-[#10182b] hover:border-emerald-500/60'
+                      ? 'border-emerald-300 bg-emerald-500/35 text-white'
+                      : 'border-teal-400/65 bg-teal-950/65 hover:bg-teal-900/80 text-teal-100'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 w-full">
-                    <span className="font-mono-tabular text-xs font-semibold text-slate-400">
-                      {tileFullscreenSpec.indexNum}
-                    </span>
-                    {fullscreenMode !== 'off' ? (
-                      <Minimize2 className="w-4 h-4 text-emerald-300 shrink-0" />
-                    ) : (
-                      <Maximize2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    )}
-                  </div>
-                  <div className="space-y-1.5">
-                    <h2 className="font-display text-lg font-semibold text-white">
-                      {fullscreenMode !== 'off' ? '退出全屏模式' : tileFullscreenSpec.title}
-                    </h2>
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      {fullscreenMode === 'native'
-                        ? '当前处于浏览器原生全屏'
-                        : fullscreenMode === 'software'
-                          ? '当前处于强制沉浸全屏视口'
-                          : '支持原生及 Edge/iOS 强制视口接管'}
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between text-xs text-slate-300 group-hover:text-white pt-3 border-t border-slate-800/70 w-full">
-                    <span>{fullscreenMode !== 'off' ? '点击恢复窗口' : '点击立即全屏'}</span>
-                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
-                  </div>
+                  <span>{fullscreenMode !== 'off' ? '退出全屏显示' : '切换全屏视口'}</span>
+                  {fullscreenMode !== 'off' ? (
+                    <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
                 </button>
-              </div>
+              </section>
             </div>
-          </div>
 
-          {/* Quiet Minimal Footer */}
-          <footer className="max-w-5xl w-full mx-auto pt-4 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-            <span className="font-mono-tabular">
-              TerraSphere v{CURRENT_VERSION_INFO.version} · 仅加载纯磁贴界面（无后台三维渲染负载）
-            </span>
-            <div className="flex items-center gap-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setWorldsTab('presets');
-                  setActiveSubmenu('worlds');
-                }}
-                className="text-slate-300 hover:text-sky-300 cursor-pointer whitespace-nowrap transition-colors"
-              >
-                快速启动预设星球 #{planetConfigForLaunch.seed}
-              </button>
-              <a
-                href={launchUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-slate-400 hover:text-white whitespace-nowrap transition-colors"
-              >
-                <ExternalLink className="w-3 h-3 shrink-0" />
-                <span>新标签页</span>
-              </a>
-            </div>
-          </footer>
+            {/* Compact Persistent Footer Bar (Always Displays Version & PWA Install) */}
+            <footer className="shrink-0 rounded-sm border border-slate-700/70 bg-[#0b1222]/95 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+              <div className="flex flex-wrap items-center gap-2 font-mono-tabular">
+                <span className="text-white font-semibold">
+                  Metabolism v{CURRENT_VERSION_INFO.version}
+                </span>
+                <span className="text-slate-400 hidden sm:inline">
+                  · 静默零三维负载开始界面 · 下次更新按 0.1.0 序列递进
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <PWAInstallButton
+                  compact
+                  alwaysVisible
+                  launchUrl={launchUrl}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorldsTab('presets');
+                    setActiveSubmenu('worlds');
+                  }}
+                  className="text-sky-300 hover:text-sky-200 cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  管理预设 #{planetConfigForLaunch.seed}
+                </button>
+                <a
+                  href={launchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-slate-300 hover:text-white whitespace-nowrap transition-colors"
+                >
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                  <span>新标签页</span>
+                </a>
+              </div>
+            </footer>
+          </div>
         </div>
       ) : (
         /* LEVEL 2: DEDICATED SECONDARY MENU WORKSPACE */
         <div className="relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Secondary Navigation Header */}
-          <header className="shrink-0 px-4 sm:px-8 py-3 border-b border-slate-800 bg-[#080c16]/95 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+          {/* Secondary Navigation Header (Also Keeps Version & PWA Install Always Visible) */}
+          <header className="shrink-0 px-3 sm:px-5 py-2 border-b border-slate-800 bg-[#080c16]/95 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 data-testid="submenu-back-btn"
                 onClick={() => setActiveSubmenu(null)}
-                className="h-8 px-3 rounded-xs border border-slate-700 bg-[#0b111e] hover:border-sky-400 text-xs font-medium text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className="h-8 px-2.5 rounded-xs border border-slate-700 bg-[#0b111e] hover:border-sky-400 text-xs font-medium text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
                 <ArrowLeft className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 <span>返回主界面</span>
@@ -708,40 +1377,53 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   {submenuMeta[activeSubmenu].num}
                 </span>
                 <h2 className="font-display text-sm sm:text-base font-semibold text-white truncate">
-                  {submenuMeta[activeSubmenu].label}
+                  Metabolism · {submenuMeta[activeSubmenu].label}
                 </h2>
               </div>
             </div>
 
-            {/* Clean Single-Line Secondary Switcher */}
-            <nav className="flex items-center gap-1 p-1 rounded-xs border border-slate-800 bg-[#0b111e] overflow-x-auto">
-              {(
-                [
-                  { id: 'worlds', label: '星球与存档' },
-                  { id: 'settings', label: '系统设置' },
-                  { id: 'browser', label: '浏览器适配' },
-                  { id: 'help', label: '系统帮助' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`submenu-nav-${item.id}`}
-                  onClick={() => setActiveSubmenu(item.id)}
-                  className={`h-7 px-3 rounded-xs text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    activeSubmenu === item.id
-                      ? 'bg-sky-500/20 border border-sky-400/60 text-sky-100'
-                      : 'border border-transparent text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </nav>
+            <div className="flex flex-wrap items-center gap-2">
+              <AppUpdateControl
+                compact
+                alwaysShowVersionLabel
+                launchUrl={launchUrl}
+              />
+              <PWAInstallButton
+                compact
+                alwaysVisible
+                launchUrl={launchUrl}
+              />
+
+              {/* Clean Single-Line Secondary Switcher */}
+              <nav className="flex items-center gap-1 p-1 rounded-xs border border-slate-800 bg-[#0b111e] overflow-x-auto">
+                {(
+                  [
+                    { id: 'worlds', label: '星球与存档' },
+                    { id: 'settings', label: '系统设置' },
+                    { id: 'browser', label: '浏览器适配' },
+                    { id: 'help', label: '系统帮助' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`submenu-nav-${item.id}`}
+                    onClick={() => setActiveSubmenu(item.id)}
+                    className={`h-7 px-2.5 rounded-xs text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      activeSubmenu === item.id
+                        ? 'bg-sky-500/20 border border-sky-400/60 text-sky-100'
+                        : 'border border-transparent text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </nav>
+            </div>
           </header>
 
           {/* Secondary View Body */}
-          <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-8 py-5">
+          <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-3.5">
             {activeSubmenu === 'worlds' && (
               <div
                 data-testid="submenu-worlds-view"

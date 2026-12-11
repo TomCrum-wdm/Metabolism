@@ -3129,6 +3129,7 @@ export default function App() {
           isGenerating={Boolean(genProgress?.active)}
           config={config}
           browserCaps={browserAdapt.capabilities}
+          backendInfo={telemetry.backendInfo}
           uiLayoutMode={uiLayoutMode}
           locomotionMode={config.locomotionMode}
           gravityScale={config.gravityScale}

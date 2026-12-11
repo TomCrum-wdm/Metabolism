@@ -259,13 +259,13 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           {iconOnlyMode ? (
             <span
               className="w-6 h-6 rounded-xs border border-slate-800 bg-[#0d1322] flex items-center justify-center text-sky-400 shrink-0"
-              title="TerraSphere Workstation"
+              title="Metabolism Workstation"
             >
               <Globe2 className="w-3.5 h-3.5" />
             </span>
           ) : (
             <span className="font-display font-semibold text-xs text-white tracking-tight whitespace-nowrap shrink-0">
-              TerraSphere Workstation
+              Metabolism Workstation
             </span>
           )}
           <button

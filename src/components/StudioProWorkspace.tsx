@@ -1205,7 +1205,7 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
           <div className="flex items-center gap-1.5 pr-1.5 border-r border-slate-800 shrink-0">
             <Globe2 className="w-4 h-4 text-sky-400 shrink-0" />
             <span className="hidden xl:inline font-display text-xs font-semibold tracking-tight text-white whitespace-nowrap">
-              TerraSphere
+              Metabolism
             </span>
           </div>
 

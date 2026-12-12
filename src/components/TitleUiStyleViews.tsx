@@ -68,6 +68,7 @@ export interface TitleUiStyleRenderProps {
   onChangeUiLayoutMode?: (mode: UiLayoutMode) => void;
   onChangeLocomotionMode?: (mode: PlayerLocomotionMode) => void;
   onChangeGravityScale?: (g: number) => void;
+  onChangePlayerScale?: (scale: number) => void;
   onChangeQualityTier?: (tier: RenderQualityPreset) => void;
   onUpdateConfig?: (partial: Partial<SandboxConfig>) => void;
   onToggleFullscreen?: () => void;
@@ -126,6 +127,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
   onChangeUiLayoutMode,
   onChangeLocomotionMode,
   onChangeGravityScale,
+  onChangePlayerScale,
   onChangeQualityTier,
   onUpdateConfig,
   onToggleFullscreen,
@@ -175,6 +177,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
         onChangeUiLayoutMode={onChangeUiLayoutMode}
         onChangeLocomotionMode={onChangeLocomotionMode}
         onChangeGravityScale={onChangeGravityScale}
+        onChangePlayerScale={onChangePlayerScale}
         onChangeQualityTier={onChangeQualityTier}
         onUpdateConfig={onUpdateConfig}
         onToggleFullscreen={onToggleFullscreen}

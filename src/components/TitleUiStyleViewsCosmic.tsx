@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Compass,
@@ -27,8 +27,14 @@ import {
   TitleAppearanceMode,
 } from '../engine/seedTiles';
 import { CameraMode } from '../engine/webgpuScene';
+import {
+  PLANET_PREVIEW_ALGORITHMS,
+  PLANET_SEED_PARAM_LIMITS,
+  PlanetPreviewAlgorithmId,
+} from '../engine/voxelPlanet';
 import { PlanetPreviewDisc } from './DesktopLiveTileCard';
 import { InteractivePlanetGlobeModel } from './InteractivePlanetGlobeModel';
+import { NumericCadInput } from './NumericCadInput';
 import {
   GalaxyLayerFilter,
   ProceduralGalaxyCanvas,
@@ -100,12 +106,41 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
   onChangeUiLayoutMode,
   onChangeLocomotionMode,
   onChangeGravityScale,
+  onChangePlayerScale,
   onChangeQualityTier,
   onUpdateConfig,
   onToggleFullscreen,
 }) => {
   const isLight = appearanceMode === 'light';
   const [galaxyFilter, setGalaxyFilter] = useState<GalaxyLayerFilter>('all_arms');
+  const [previewAlgorithm, setPreviewAlgorithm] = useState<PlanetPreviewAlgorithmId>('tectonic_pbr');
+  const [isPlanetExpanded70, setIsPlanetExpanded70] = useState<boolean>(false);
+  const [expandedViewport, setExpandedViewport] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
+
+  useEffect(() => {
+    if (!isPlanetExpanded70) return;
+    const updateDims = () => {
+      setExpandedViewport({
+        width: window.innerWidth || 1280,
+        height: window.innerHeight || 800,
+      });
+    };
+    updateDims();
+    window.addEventListener('resize', updateDims);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsPlanetExpanded70(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('resize', updateDims);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isPlanetExpanded70]);
 
   const worldSpec = MAIN_LAUNCHER_TILE_SPECS[0];
   const settingsSpec = MAIN_LAUNCHER_TILE_SPECS[1];
@@ -870,10 +905,15 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
     );
   }
 
-  /* 9. PLANETARY ATLAS (星球仪轨 · 支持白天地理天体图册 / 黑夜星穹仪轨) */
+  /* 9. PLANETARY ATLAS (星球仪轨 · 环绕式触控条星环工作台 + 6种高复杂度星球预览算法 + 70%巨幕) */
   if (mode === 'planetary_atlas') {
     const waterPct = Math.round(planetConfigForLaunch.waterFill * 100);
     const estVoxels = Math.round((4 / 3) * Math.PI * Math.pow(planetConfigForLaunch.voxelRadius, 3));
+    const podSurface = isLight
+      ? 'border-sky-300/90 bg-white/88 text-slate-900 shadow-xs'
+      : 'border-sky-400/30 bg-[#071528]/88 text-slate-100';
+    const labelTone = isLight ? 'text-sky-800' : 'text-sky-200/90';
+
     return (
       <div
         data-testid="main-tile-mosaic"
@@ -881,49 +921,120 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
           isLight ? 'text-slate-950' : 'text-slate-100'
         }`}
       >
-        <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
-          {/* Giant Planetary Centerpiece (8 cols) */}
+        <div className="max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
+          {/* Giant Orbital Ring Observatory surrounding the Planet (9 cols) */}
           <section
-            className={`lg:col-span-8 rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-3 ${
+            className={`lg:col-span-9 relative overflow-hidden rounded-2xl border p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 ${
               isLight
                 ? 'border-sky-500/50 bg-gradient-to-br from-white via-sky-50 to-blue-50 shadow-lg'
                 : 'border-sky-400/40 bg-gradient-to-br from-[#071830] via-[#061124] to-[#040a16]'
             }`}
           >
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
-              {/* Central Hero Planet Globe (Main Centerpiece 50% prominence) */}
-              <div className="sm:col-span-6 flex flex-col items-center justify-center relative py-1">
-                <InteractivePlanetGlobeModel
-                  config={planetConfigForLaunch}
-                  size={340}
-                  interactive={true}
-                  showLiveSliders={true}
-                  onUpdateConfig={onUpdatePlanetConfig}
-                />
-              </div>
+            {/* Subtle Concentric Orbital Guide Rings */}
+            <svg
+              viewBox="0 0 900 460"
+              className="pointer-events-none absolute inset-0 w-full h-full opacity-45"
+              aria-hidden="true"
+            >
+              <circle
+                cx="450"
+                cy="235"
+                r="175"
+                fill="none"
+                stroke={isLight ? '#0284c7' : '#38bdf8'}
+                strokeOpacity="0.24"
+                strokeWidth="1"
+                strokeDasharray="4 6"
+              />
+              <circle
+                cx="450"
+                cy="235"
+                r="265"
+                fill="none"
+                stroke={isLight ? '#0ea5e9' : '#22d3ee'}
+                strokeOpacity="0.16"
+                strokeWidth="1"
+              />
+              <ellipse
+                cx="450"
+                cy="235"
+                rx="380"
+                ry="165"
+                fill="none"
+                stroke={isLight ? '#6366f1' : '#818cf8'}
+                strokeOpacity="0.14"
+                strokeWidth="1"
+                strokeDasharray="6 8"
+              />
+            </svg>
 
-              {/* Planetary Telemetry & Layer Sliders */}
-              <div className="sm:col-span-6 space-y-2.5">
-                <div>
-                  <div className={`text-[11px] font-mono-tabular ${isLight ? 'text-sky-700 font-bold' : 'text-sky-300'}`}>
-                    PLANETARY ATLAS · 行星仪轨与圈层参数
+            {/* Top Orbital Header: Title + Seed + 6 Algorithms + 70% Expand */}
+            <div className="relative z-10 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className={`text-[10.5px] font-mono-tabular ${isLight ? 'text-sky-700 font-bold' : 'text-sky-300'}`}>
+                    PLANETARY ATLAS // R₀={planetConfigForLaunch.radius}m · {fmtVoxelCountCompact(planetConfigForLaunch.voxelRadius)}半径块 · 水圈 {waterPct}%
                   </div>
-                  <h2 className={`font-display text-2xl font-bold ${isLight ? 'text-slate-950' : 'text-white'}`}>
-                    {activePlanetTile?.title ?? worldSpec.title}
-                  </h2>
-                  <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-                    {activePlanetTile?.notes || worldSpec.subtitle}
-                  </p>
+                  <div className="flex items-baseline gap-2 flex-wrap">
+                    <h2 className={`font-display text-lg sm:text-xl font-bold ${isLight ? 'text-slate-950' : 'text-white'}`}>
+                      {activePlanetTile?.title ?? worldSpec.title}
+                    </h2>
+                    <span className={`text-[11px] truncate max-w-md ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+                      {activePlanetTile?.notes || worldSpec.subtitle}
+                    </span>
+                  </div>
                 </div>
 
-                {/* Preset Chips */}
-                <div className="flex flex-wrap gap-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="text"
+                    aria-label="主种子"
+                    value={seedText}
+                    onChange={(e) => onChangeSeedText(e.target.value)}
+                    className={`w-28 h-7 rounded-xs border px-2 text-xs font-mono-tabular focus:outline-none ${
+                      isLight
+                        ? 'border-sky-300 bg-white text-slate-950 focus:border-sky-600'
+                        : 'border-sky-400/40 bg-[#040c18] text-sky-100 focus:border-sky-300'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={onRandomSeed}
+                    className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer ${
+                      isLight
+                        ? 'border-sky-500 bg-sky-100 hover:bg-sky-200 text-sky-900 font-semibold'
+                        : 'border-sky-400/50 bg-sky-900/50 hover:bg-sky-800/60 text-sky-100'
+                    }`}
+                  >
+                    <Shuffle className="w-3 h-3" />
+                    <span>随机</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="atlas-expand-70-btn"
+                    onClick={() => setIsPlanetExpanded70(true)}
+                    className={`h-7 px-2.5 rounded-xs border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                      isLight
+                        ? 'border-sky-500 bg-sky-600 hover:bg-sky-700 text-white'
+                        : 'border-sky-300/60 bg-sky-500/25 hover:bg-sky-500/40 text-sky-100 shadow-[0_0_16px_rgba(56,189,248,0.22)]'
+                    }`}
+                    title="将星球放大至占界面70%的沉浸式大视野预览"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>70%巨幕放大</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Preset Planets & 6 Complex Preview Algorithms */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
                   {planetTiles.slice(0, 5).map((pt) => (
                     <button
                       key={pt.id}
                       type="button"
                       onClick={() => onSelectPlanetTile(pt.id)}
-                      className={`h-6 px-2.5 rounded-lg border text-[11px] cursor-pointer ${
+                      className={`h-6 px-2 rounded-xs border text-[10.5px] cursor-pointer ${
                         pt.id === activePlanetTile?.id
                           ? isLight
                             ? 'border-sky-700 bg-sky-600 text-white font-semibold'
@@ -938,108 +1049,399 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                   ))}
                 </div>
 
-                {/* Radius & Hydrosphere Quick Calibrators */}
-                <div className="grid grid-cols-2 gap-2">
-                  <div
-                    className={`rounded-lg border p-2 ${
-                      isLight ? 'border-sky-300 bg-white' : 'border-sky-500/30 bg-[#081931]'
-                    }`}
-                  >
-                    <div className={`text-[10px] font-mono-tabular flex items-center justify-between ${isLight ? 'text-sky-800 font-bold' : 'text-sky-300'}`}>
-                      <span>星球半径</span>
-                      <span>{planetConfigForLaunch.radius}m</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1 mt-1">
-                      {[10, 13, 15.2, 20].map((r) => (
-                        <button
-                          key={r}
-                          type="button"
-                          onClick={() => onUpdatePlanetConfig({ radius: r })}
-                          className={`h-5 px-1.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
-                            Math.abs(planetConfigForLaunch.radius - r) < 0.05
-                              ? isLight
-                                ? 'border-sky-700 bg-sky-600 text-white'
-                                : 'border-sky-300 bg-sky-500/35 text-white'
-                              : isLight
-                                ? 'border-slate-300 text-slate-700'
-                                : 'border-slate-700 text-slate-300'
-                          }`}
-                        >
-                          {r}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div
-                    className={`rounded-lg border p-2 ${
-                      isLight ? 'border-cyan-300 bg-white' : 'border-cyan-500/30 bg-[#071f2e]'
-                    }`}
-                  >
-                    <div className={`text-[10px] font-mono-tabular flex items-center justify-between ${isLight ? 'text-cyan-800 font-bold' : 'text-cyan-300'}`}>
-                      <span className="inline-flex items-center gap-0.5">
-                        <Droplets className="w-3 h-3" /> 海洋水圈
-                      </span>
-                      <span>{waterPct}%</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1 mt-1">
-                      {[0.5, 1.0, 1.4, 2.0].map((w) => (
-                        <button
-                          key={w}
-                          type="button"
-                          onClick={() => onUpdatePlanetConfig({ waterFill: w })}
-                          className={`h-5 px-1.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
-                            Math.abs(planetConfigForLaunch.waterFill - w) < 0.05
-                              ? isLight
-                                ? 'border-cyan-700 bg-cyan-600 text-white'
-                                : 'border-cyan-300 bg-cyan-500/35 text-white'
-                              : isLight
-                                ? 'border-slate-300 text-slate-700'
-                                : 'border-slate-700 text-slate-300'
-                          }`}
-                        >
-                          {Math.round(w * 100)}%
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Seed & Dice */}
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    aria-label="主种子"
-                    value={seedText}
-                    onChange={(e) => onChangeSeedText(e.target.value)}
-                    className={`flex-1 min-w-0 h-8 rounded-lg border px-2.5 text-xs font-mono-tabular focus:outline-none ${
-                      isLight
-                        ? 'border-sky-300 bg-white text-slate-950 focus:border-sky-600'
-                        : 'border-sky-400/40 bg-[#040c18] text-sky-100 focus:border-sky-300'
-                    }`}
-                  />
-                  <button
-                    type="button"
-                    onClick={onRandomSeed}
-                    className={`h-8 px-2.5 rounded-lg border text-xs flex items-center gap-1 cursor-pointer ${
-                      isLight
-                        ? 'border-sky-500 bg-sky-100 hover:bg-sky-200 text-sky-900 font-semibold'
-                        : 'border-sky-400/50 bg-sky-900/50 hover:bg-sky-800/60 text-sky-100'
-                    }`}
-                  >
-                    <Shuffle className="w-3.5 h-3.5" />
-                    <span>新行星</span>
-                  </button>
+                <div
+                  data-testid="atlas-algorithm-bar"
+                  className="flex flex-wrap items-center gap-1"
+                >
+                  {PLANET_PREVIEW_ALGORITHMS.map((alg) => {
+                    const selected = previewAlgorithm === alg.id;
+                    return (
+                      <button
+                        key={alg.id}
+                        type="button"
+                        data-testid={`atlas-alg-${alg.id}`}
+                        onClick={() => setPreviewAlgorithm(alg.id)}
+                        title={`${alg.label}：${alg.desc}`}
+                        className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer transition-colors ${
+                          selected
+                            ? isLight
+                              ? 'border-slate-900 bg-slate-900 text-cyan-300 font-bold'
+                              : 'border-cyan-300 bg-cyan-500/25 text-cyan-100 font-bold'
+                            : isLight
+                              ? 'border-sky-300 bg-white/80 text-slate-700 hover:border-sky-500'
+                              : 'border-white/15 bg-[#061224]/80 text-slate-300 hover:border-cyan-400/50'
+                        }`}
+                      >
+                        {alg.shortLabel}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
 
-            {/* Bottom Launch Row */}
+            {/* Middle 3-Wing Orbital Ring surrounding the Centered Planet */}
+            <div className="relative z-10 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center my-auto">
+              {/* Left Orbital Arc Wing (5 Geometric/Terrain Touch-Strip Pods) */}
+              <div className="md:col-span-4 flex flex-col gap-1.5">
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface}`}>
+                  <div className={`text-[10px] font-mono-tabular flex justify-between mb-0.5 ${labelTone}`}>
+                    <span>星球半径 R₀</span>
+                    <span className="opacity-70">0.5~100km</span>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.radius}
+                    minValid={PLANET_SEED_PARAM_LIMITS.radius.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.radius.max}
+                    unit="m"
+                    sliderScale="log"
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.radius.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.radius.max}
+                    presets={[
+                      { label: '6m', value: 6 },
+                      { label: '13m', value: 13 },
+                      { label: '60m', value: 60 },
+                      { label: '1km', value: 1000 },
+                      { label: '20km', value: 20000 },
+                    ]}
+                    ariaLabel="星球半径"
+                    accentColor="#38bdf8"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ radius: v })}
+                  />
+                </div>
+
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface} md:-translate-x-2`}>
+                  <div className={`text-[10px] font-mono-tabular flex justify-between mb-0.5 ${labelTone}`}>
+                    <span>体素分辨率</span>
+                    <span className="opacity-70">6~5亿块</span>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.voxelRadius}
+                    integer
+                    minValid={PLANET_SEED_PARAM_LIMITS.voxelRadius.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.voxelRadius.max}
+                    unit="块"
+                    sliderScale="log"
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.voxelRadius.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.voxelRadius.max}
+                    presets={[
+                      { label: '18', value: 18 },
+                      { label: '64', value: 64 },
+                      { label: '512', value: 512 },
+                      { label: '20k', value: 20000 },
+                      { label: '5亿', value: 500000000 },
+                    ]}
+                    ariaLabel="体素分辨率"
+                    accentColor="#22d3ee"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ voxelRadius: v })}
+                  />
+                </div>
+
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface} md:-translate-x-3`}>
+                  <div className={`text-[10px] font-mono-tabular flex justify-between mb-0.5 ${labelTone}`}>
+                    <span>大陆板块起伏</span>
+                    <span className="opacity-70">0~24</span>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.continentAmp}
+                    minValid={PLANET_SEED_PARAM_LIMITS.continentAmp.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.continentAmp.max}
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.continentAmp.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.continentAmp.max}
+                    sliderStep={0.1}
+                    presets={[
+                      { label: '0.8', value: 0.8 },
+                      { label: '2.15', value: 2.15 },
+                      { label: '6', value: 6 },
+                      { label: '14', value: 14 },
+                    ]}
+                    ariaLabel="大陆板块起伏"
+                    accentColor="#34d399"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ continentAmp: v })}
+                  />
+                </div>
+
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface} md:-translate-x-2`}>
+                  <div className={`text-[10px] font-mono-tabular flex justify-between mb-0.5 ${labelTone}`}>
+                    <span>山脊崎岖度</span>
+                    <span className="opacity-70">0~24</span>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.ridgeAmp}
+                    minValid={PLANET_SEED_PARAM_LIMITS.ridgeAmp.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.ridgeAmp.max}
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.ridgeAmp.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.ridgeAmp.max}
+                    sliderStep={0.1}
+                    presets={[
+                      { label: '0.8', value: 0.8 },
+                      { label: '2.25', value: 2.25 },
+                      { label: '8', value: 8 },
+                      { label: '18', value: 18 },
+                    ]}
+                    ariaLabel="山脊崎岖度"
+                    accentColor="#f59e0b"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ ridgeAmp: v })}
+                  />
+                </div>
+
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface}`}>
+                  <div className={`text-[10px] font-mono-tabular flex justify-between mb-0.5 ${labelTone}`}>
+                    <span>山脊褶皱频率</span>
+                    <span className="opacity-70">0.2~16</span>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.ridgeFreq}
+                    minValid={PLANET_SEED_PARAM_LIMITS.ridgeFreq.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.ridgeFreq.max}
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.ridgeFreq.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.ridgeFreq.max}
+                    sliderStep={0.1}
+                    presets={[
+                      { label: '1.0', value: 1.0 },
+                      { label: '2.6', value: 2.6 },
+                      { label: '6.5', value: 6.5 },
+                      { label: '12', value: 12 },
+                    ]}
+                    ariaLabel="山脊褶皱频率"
+                    accentColor="#fb7185"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ ridgeFreq: v })}
+                  />
+                </div>
+              </div>
+
+              {/* Center Stage: Surrounded Interactive 3D Planet Globe */}
+              <div className="md:col-span-4 flex flex-col items-center justify-center relative py-1">
+                <InteractivePlanetGlobeModel
+                  config={planetConfigForLaunch}
+                  size={274}
+                  interactive={true}
+                  showLiveSliders={false}
+                  showAlgorithmSwitcher={false}
+                  previewAlgorithm={previewAlgorithm}
+                  onChangePreviewAlgorithm={setPreviewAlgorithm}
+                  appearanceMode={appearanceMode}
+                  onUpdateConfig={onUpdatePlanetConfig}
+                  isExpanded70={isPlanetExpanded70}
+                  onToggleExpand70={() => setIsPlanetExpanded70(true)}
+                />
+              </div>
+
+              {/* Right Orbital Arc Wing (5 Geo/Hydro/Crystal/Cavern Touch-Strip Pods + Arch Toggle) */}
+              <div className="md:col-span-4 flex flex-col gap-1.5">
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface}`}>
+                  <div className={`text-[10px] font-mono-tabular flex justify-between mb-0.5 ${labelTone}`}>
+                    <span className="inline-flex items-center gap-0.5">
+                      <Droplets className="w-3 h-3" /> 海洋水圈液位
+                    </span>
+                    <span className="opacity-70">0~5.0×</span>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.waterFill}
+                    minValid={PLANET_SEED_PARAM_LIMITS.waterFill.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.waterFill.max}
+                    unit="×"
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.waterFill.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.waterFill.max}
+                    sliderStep={0.05}
+                    presets={[
+                      { label: '0', value: 0 },
+                      { label: '0.55', value: 0.55 },
+                      { label: '1.0', value: 1.0 },
+                      { label: '2.2', value: 2.2 },
+                      { label: '4.0', value: 4.0 },
+                    ]}
+                    ariaLabel="海洋水圈液位"
+                    accentColor="#0ea5e9"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ waterFill: v })}
+                  />
+                </div>
+
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface} md:translate-x-2`}>
+                  <div className={`text-[10px] font-mono-tabular flex justify-between mb-0.5 ${labelTone}`}>
+                    <span>陨石撞击坑数</span>
+                    <span className="opacity-70">0~120座</span>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.craterCount}
+                    integer
+                    minValid={PLANET_SEED_PARAM_LIMITS.craterCount.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.craterCount.max}
+                    unit="座"
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.craterCount.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.craterCount.max}
+                    sliderStep={1}
+                    presets={[
+                      { label: '0', value: 0 },
+                      { label: '3', value: 3 },
+                      { label: '18', value: 18 },
+                      { label: '60', value: 60 },
+                    ]}
+                    ariaLabel="陨石坑数"
+                    accentColor="#fb923c"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ craterCount: v })}
+                  />
+                </div>
+
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface} md:translate-x-3`}>
+                  <div className={`text-[10px] font-mono-tabular flex justify-between mb-0.5 ${labelTone}`}>
+                    <span>陨坑挖掘深度</span>
+                    <span className="opacity-70">0~25m</span>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.craterDepth}
+                    minValid={PLANET_SEED_PARAM_LIMITS.craterDepth.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.craterDepth.max}
+                    unit="m"
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.craterDepth.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.craterDepth.max}
+                    sliderStep={0.2}
+                    presets={[
+                      { label: '1.5', value: 1.5 },
+                      { label: '3.9', value: 3.9 },
+                      { label: '10', value: 10 },
+                      { label: '20', value: 20 },
+                    ]}
+                    ariaLabel="陨坑深度"
+                    accentColor="#f97316"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ craterDepth: v })}
+                  />
+                </div>
+
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface} md:translate-x-2`}>
+                  <div className={`text-[10px] font-mono-tabular flex justify-between mb-0.5 ${labelTone}`}>
+                    <span>地下溶洞密度</span>
+                    <span className="opacity-70">0~6.0×</span>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.caveDensity}
+                    minValid={PLANET_SEED_PARAM_LIMITS.caveDensity.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.caveDensity.max}
+                    unit="×"
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.caveDensity.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.caveDensity.max}
+                    sliderStep={0.1}
+                    presets={[
+                      { label: '0', value: 0 },
+                      { label: '1.0', value: 1.0 },
+                      { label: '2.5', value: 2.5 },
+                      { label: '5.0', value: 5.0 },
+                    ]}
+                    ariaLabel="溶洞密度"
+                    accentColor="#818cf8"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ caveDensity: v })}
+                  />
+                </div>
+
+                <div className={`rounded-lg border px-2 py-1.5 ${podSurface}`}>
+                  <div className={`text-[10px] font-mono-tabular flex items-center justify-between mb-0.5 ${labelTone}`}>
+                    <span>晶矿脉丰度 (0~5.0)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdatePlanetConfig({ hasArch: !planetConfigForLaunch.hasArch })
+                      }
+                      className={`px-1.5 py-0.5 rounded-xs border text-[9.5px] cursor-pointer ${
+                        planetConfigForLaunch.hasArch
+                          ? isLight
+                            ? 'border-amber-600 bg-amber-500 text-white font-bold'
+                            : 'border-amber-300 bg-amber-500/30 text-amber-100 font-bold'
+                          : isLight
+                            ? 'border-slate-300 bg-slate-100 text-slate-600'
+                            : 'border-slate-700 bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      岩拱 {planetConfigForLaunch.hasArch ? '开' : '关'}
+                    </button>
+                  </div>
+                  <NumericCadInput
+                    value={planetConfigForLaunch.crystalRichness}
+                    minValid={PLANET_SEED_PARAM_LIMITS.crystalRichness.min}
+                    maxValid={PLANET_SEED_PARAM_LIMITS.crystalRichness.max}
+                    sliderMin={PLANET_SEED_PARAM_LIMITS.crystalRichness.min}
+                    sliderMax={PLANET_SEED_PARAM_LIMITS.crystalRichness.max}
+                    sliderStep={0.05}
+                    presets={[
+                      { label: '0', value: 0 },
+                      { label: '0.35', value: 0.35 },
+                      { label: '1.5', value: 1.5 },
+                      { label: '4.0', value: 4.0 },
+                    ]}
+                    ariaLabel="晶矿丰度"
+                    accentColor="#a78bfa"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onUpdatePlanetConfig({ crystalRichness: v })}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Orbital Physics Console + Launch CTA */}
             <div
-              className={`pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 ${
+              className={`relative z-10 pt-2 border-t flex flex-wrap items-end justify-between gap-2.5 ${
                 isLight ? 'border-sky-200' : 'border-sky-400/25'
               }`}
             >
+              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                <div className={`rounded-lg border px-2 py-1 min-w-[145px] flex-1 max-w-[205px] ${podSurface}`}>
+                  <div className={`text-[9.5px] font-mono-tabular mb-0.5 ${labelTone}`}>重力倍率 (0~10g)</div>
+                  <NumericCadInput
+                    value={gravityScale}
+                    minValid={0}
+                    maxValid={10}
+                    unit="g"
+                    sliderMin={0}
+                    sliderMax={10}
+                    sliderStep={0.05}
+                    presets={[
+                      { label: '0g', value: 0 },
+                      { label: '0.38g', value: 0.38 },
+                      { label: '1g', value: 1 },
+                      { label: '3g', value: 3 },
+                    ]}
+                    ariaLabel="重力倍率"
+                    accentColor="#2dd4bf"
+                    theme={appearanceMode}
+                    onChangeValue={(v) => onChangeGravityScale?.(v)}
+                  />
+                </div>
+
+                {onChangePlayerScale && (
+                  <div className={`rounded-lg border px-2 py-1 min-w-[155px] flex-1 max-w-[225px] ${podSurface}`}>
+                    <div className={`text-[9.5px] font-mono-tabular mb-0.5 ${labelTone}`}>角色尺度 (10⁻⁷~10⁶)</div>
+                    <NumericCadInput
+                      value={playerScale}
+                      minValid={1e-7}
+                      maxValid={1e6}
+                      unit="×"
+                      sliderScale="log"
+                      sliderMin={1e-7}
+                      sliderMax={1e6}
+                      presets={[
+                        { label: '10⁻⁷', value: 1e-7 },
+                        { label: '0.35', value: 0.35 },
+                        { label: '1', value: 1 },
+                        { label: '10³', value: 1e3 },
+                        { label: '10⁶', value: 1e6 },
+                      ]}
+                      ariaLabel="角色大小"
+                      accentColor="#38bdf8"
+                      theme={appearanceMode}
+                      onChangeValue={(v) => onChangePlayerScale(v)}
+                    />
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -1060,32 +1462,31 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                     data-testid="main-quick-continue-btn"
                     disabled={isGenerating}
                     onClick={() => onLoadSaveSlot(latestSave.id)}
-                    className="h-9 px-3.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                    className="h-9 px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>续玩存档</span>
+                    <span>续玩</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  data-testid="main-tile-worlds"
+                  onClick={() => onOpenSubmenu('worlds')}
+                  className={`h-9 px-3 rounded-lg border text-xs flex items-center gap-1 cursor-pointer ${
+                    isLight
+                      ? 'border-sky-400 bg-white hover:bg-sky-50 text-sky-900 font-semibold'
+                      : 'border-sky-400/40 bg-[#081c36] hover:border-sky-300 text-sky-100'
+                  }`}
+                >
+                  <span>存档 ({saves.length})</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-
-              <button
-                type="button"
-                data-testid="main-tile-worlds"
-                onClick={() => onOpenSubmenu('worlds')}
-                className={`h-9 px-3 rounded-lg border text-xs flex items-center gap-1 cursor-pointer ${
-                  isLight
-                    ? 'border-sky-400 bg-white hover:bg-sky-50 text-sky-900 font-semibold'
-                    : 'border-sky-400/40 bg-[#081c36] hover:border-sky-300 text-sky-100'
-                }`}
-              >
-                <span>星球与存档 ({saves.length})</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
             </div>
           </section>
 
-          {/* Right 4 Cols: 4 Color-Coded Orbital Station Cards */}
-          <div className="lg:col-span-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+          {/* Right 3 Cols: 4 Color-Coded Orbital Station Cards */}
+          <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
             <button
               type="button"
               data-testid="main-tile-settings"
@@ -1181,9 +1582,333 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             </button>
           </div>
         </div>
+
+        {/* 70%-Screen Giant Hero Planet Preview Modal (Synced Algorithms + Orbital Touch-Strip Parameter Matrix) */}
+        {isPlanetExpanded70 && (
+          <div
+            data-testid="planet-expanded-70-overlay"
+            className="fixed inset-0 z-50 w-screen h-screen bg-[#02050d] text-slate-100 overflow-hidden select-none"
+          >
+            {/* Full-Viewport Interactive 70%-Scale 3D Planet Model Backdrop */}
+            <div className="absolute inset-0">
+              <InteractivePlanetGlobeModel
+                config={planetConfigForLaunch}
+                width={expandedViewport.width}
+                height={expandedViewport.height}
+                interactive={true}
+                showLiveSliders={false}
+                showAlgorithmSwitcher={true}
+                previewAlgorithm={previewAlgorithm}
+                onChangePreviewAlgorithm={setPreviewAlgorithm}
+                planetCenterBiasX={0.65}
+                planetCenterBiasY={0.52}
+                baseRadiusFraction={0.46}
+                showSpaceBackdrop={true}
+                seamlessCanvas={true}
+                isExpanded70={true}
+              />
+            </div>
+
+            {/* Subtle left gradient scrim */}
+            <div className="absolute inset-y-0 left-0 w-full max-w-2xl bg-gradient-to-r from-[#02050d]/88 via-[#02050d]/50 to-transparent pointer-events-none" />
+
+            {/* Top-Right Collapse / Exit Control */}
+            <div className="absolute top-4 right-5 z-20 flex items-center gap-2">
+              <span className="hidden sm:inline-flex items-center px-2.5 h-8 rounded-lg border border-sky-400/30 bg-[#050c1d]/80 text-[11px] font-mono-tabular text-sky-200 backdrop-blur-md">
+                R₀={planetConfigForLaunch.radius}m · 约 {fmtVoxelCountCompact(estVoxels)} 体素 · 水圈 {waterPct}%
+              </span>
+              <button
+                type="button"
+                data-testid="planet-collapse-70-btn"
+                onClick={() => setIsPlanetExpanded70(false)}
+                className="h-8 px-3 rounded-lg border border-sky-300/60 bg-[#07152e]/90 hover:bg-sky-500 hover:text-slate-950 text-sky-100 font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-lg backdrop-blur-md transition-colors"
+                title="收起巨幕视图 (ESC)"
+              >
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>退出放大 (ESC)</span>
+              </button>
+            </div>
+
+            {/* Left Hero Overlay + Expanded Orbital Touch-Strip Parameter Matrix */}
+            <div className="relative z-10 h-full flex flex-col justify-between p-5 sm:p-8 md:p-10 pointer-events-none">
+              <div className="max-w-lg space-y-3.5 mt-7 sm:mt-8 pointer-events-auto">
+                {/* Brand / Planet Header */}
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full border border-sky-400/50 bg-sky-500/15 flex items-center justify-center shadow-[0_0_24px_rgba(56,189,248,0.3)] shrink-0">
+                    <Orbit className="w-5 h-5 text-sky-300" />
+                  </div>
+                  <div>
+                    <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white drop-shadow">
+                      {activePlanetTile?.title ?? 'Metabolism'}
+                    </h1>
+                    <div className="text-xs text-sky-300/90 font-medium">
+                      星球体素沙盒 · 等值面地形与流体物理引擎
+                    </div>
+                  </div>
+                </div>
+
+                {/* Primary Sky-Blue CTA Row */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => {
+                      setIsPlanetExpanded70(false);
+                      onGenerateAndEnter(planetConfigForLaunch);
+                    }}
+                    className="h-10 px-5 rounded-lg bg-[#4da8ec] hover:bg-[#64b7f5] text-slate-950 font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer shadow-[0_6px_28px_rgba(77,168,236,0.4)] transition-colors"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>降落星球并开始创造 #{planetConfigForLaunch.seed}</span>
+                  </button>
+                  {latestSave && (
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => {
+                        setIsPlanetExpanded70(false);
+                        onLoadSaveSlot(latestSave.id);
+                      }}
+                      className="h-10 px-3.5 rounded-lg border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>续玩存档</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Unified Smart Touch-Strip Orbital Parameter Matrix (Zero raw <input type="range">) */}
+                <div className="rounded-xl border border-white/15 bg-[#040a18]/82 p-3 space-y-2 backdrop-blur-md shadow-2xl">
+                  <div className="flex items-center justify-between text-[11px] font-mono-tabular text-sky-300 border-b border-white/10 pb-1.5">
+                    <span>环绕式高级触控条参数台 · #{planetConfigForLaunch.seed}</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePlanetConfig({ hasArch: !planetConfigForLaunch.hasArch })
+                        }
+                        className={`px-2 py-0.5 rounded border text-[10px] cursor-pointer ${
+                          planetConfigForLaunch.hasArch
+                            ? 'border-amber-300 bg-amber-500/30 text-amber-100'
+                            : 'border-slate-700 bg-slate-900 text-slate-400'
+                        }`}
+                      >
+                        天然岩拱 {planetConfigForLaunch.hasArch ? '开' : '关'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onRandomSeed}
+                        className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-200 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Shuffle className="w-3 h-3" />
+                        <span>随机</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Preset Star Chips */}
+                  <div className="flex flex-wrap gap-1">
+                    {planetTiles.slice(0, 5).map((pt) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        onClick={() => onSelectPlanetTile(pt.id)}
+                        className={`h-6 px-2 rounded border text-[10.5px] cursor-pointer ${
+                          pt.id === activePlanetTile?.id
+                            ? 'border-sky-300 bg-sky-500/35 text-white font-semibold'
+                            : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-sky-400/60'
+                        }`}
+                      >
+                        {pt.title}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="text-[10px] text-slate-300 mb-0.5">星球半径 R₀ (0.5~100km)</div>
+                      <NumericCadInput
+                        value={planetConfigForLaunch.radius}
+                        unit="m"
+                        minValid={PLANET_SEED_PARAM_LIMITS.radius.min}
+                        maxValid={PLANET_SEED_PARAM_LIMITS.radius.max}
+                        sliderScale="log"
+                        sliderMin={PLANET_SEED_PARAM_LIMITS.radius.min}
+                        sliderMax={PLANET_SEED_PARAM_LIMITS.radius.max}
+                        ariaLabel="巨幕星球半径"
+                        accentColor="#38bdf8"
+                        theme="dark"
+                        onChangeValue={(v) => onUpdatePlanetConfig({ radius: v })}
+                      />
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-300 mb-0.5">体素精度 (6~5亿块)</div>
+                      <NumericCadInput
+                        value={planetConfigForLaunch.voxelRadius}
+                        integer
+                        unit="块"
+                        minValid={PLANET_SEED_PARAM_LIMITS.voxelRadius.min}
+                        maxValid={PLANET_SEED_PARAM_LIMITS.voxelRadius.max}
+                        sliderScale="log"
+                        sliderMin={PLANET_SEED_PARAM_LIMITS.voxelRadius.min}
+                        sliderMax={PLANET_SEED_PARAM_LIMITS.voxelRadius.max}
+                        ariaLabel="巨幕体素精度"
+                        accentColor="#22d3ee"
+                        theme="dark"
+                        onChangeValue={(v) => onUpdatePlanetConfig({ voxelRadius: v })}
+                      />
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-300 mb-0.5">大陆起伏 (0~24)</div>
+                      <NumericCadInput
+                        value={planetConfigForLaunch.continentAmp}
+                        minValid={PLANET_SEED_PARAM_LIMITS.continentAmp.min}
+                        maxValid={PLANET_SEED_PARAM_LIMITS.continentAmp.max}
+                        sliderMin={PLANET_SEED_PARAM_LIMITS.continentAmp.min}
+                        sliderMax={PLANET_SEED_PARAM_LIMITS.continentAmp.max}
+                        sliderStep={0.1}
+                        ariaLabel="巨幕大陆起伏"
+                        accentColor="#34d399"
+                        theme="dark"
+                        onChangeValue={(v) => onUpdatePlanetConfig({ continentAmp: v })}
+                      />
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-300 mb-0.5">山脊崎岖 (0~24)</div>
+                      <NumericCadInput
+                        value={planetConfigForLaunch.ridgeAmp}
+                        minValid={PLANET_SEED_PARAM_LIMITS.ridgeAmp.min}
+                        maxValid={PLANET_SEED_PARAM_LIMITS.ridgeAmp.max}
+                        sliderMin={PLANET_SEED_PARAM_LIMITS.ridgeAmp.min}
+                        sliderMax={PLANET_SEED_PARAM_LIMITS.ridgeAmp.max}
+                        sliderStep={0.1}
+                        ariaLabel="巨幕山脊崎岖"
+                        accentColor="#f59e0b"
+                        theme="dark"
+                        onChangeValue={(v) => onUpdatePlanetConfig({ ridgeAmp: v })}
+                      />
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-300 mb-0.5">褶皱频率 (0.2~16)</div>
+                      <NumericCadInput
+                        value={planetConfigForLaunch.ridgeFreq}
+                        minValid={PLANET_SEED_PARAM_LIMITS.ridgeFreq.min}
+                        maxValid={PLANET_SEED_PARAM_LIMITS.ridgeFreq.max}
+                        sliderMin={PLANET_SEED_PARAM_LIMITS.ridgeFreq.min}
+                        sliderMax={PLANET_SEED_PARAM_LIMITS.ridgeFreq.max}
+                        sliderStep={0.1}
+                        ariaLabel="巨幕褶皱频率"
+                        accentColor="#fb7185"
+                        theme="dark"
+                        onChangeValue={(v) => onUpdatePlanetConfig({ ridgeFreq: v })}
+                      />
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-300 mb-0.5">海洋水圈 (0~5.0×)</div>
+                      <NumericCadInput
+                        value={planetConfigForLaunch.waterFill}
+                        unit="×"
+                        minValid={PLANET_SEED_PARAM_LIMITS.waterFill.min}
+                        maxValid={PLANET_SEED_PARAM_LIMITS.waterFill.max}
+                        sliderMin={PLANET_SEED_PARAM_LIMITS.waterFill.min}
+                        sliderMax={PLANET_SEED_PARAM_LIMITS.waterFill.max}
+                        sliderStep={0.05}
+                        ariaLabel="巨幕海洋水圈"
+                        accentColor="#0ea5e9"
+                        theme="dark"
+                        onChangeValue={(v) => onUpdatePlanetConfig({ waterFill: v })}
+                      />
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-300 mb-0.5">陨坑数量 / 深度</div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <NumericCadInput
+                          value={planetConfigForLaunch.craterCount}
+                          integer
+                          unit="座"
+                          minValid={PLANET_SEED_PARAM_LIMITS.craterCount.min}
+                          maxValid={PLANET_SEED_PARAM_LIMITS.craterCount.max}
+                          sliderMin={PLANET_SEED_PARAM_LIMITS.craterCount.min}
+                          sliderMax={PLANET_SEED_PARAM_LIMITS.craterCount.max}
+                          sliderStep={1}
+                          ariaLabel="巨幕陨坑数"
+                          accentColor="#fb923c"
+                          theme="dark"
+                          onChangeValue={(v) => onUpdatePlanetConfig({ craterCount: v })}
+                        />
+                        <NumericCadInput
+                          value={planetConfigForLaunch.craterDepth}
+                          unit="m"
+                          minValid={PLANET_SEED_PARAM_LIMITS.craterDepth.min}
+                          maxValid={PLANET_SEED_PARAM_LIMITS.craterDepth.max}
+                          sliderMin={PLANET_SEED_PARAM_LIMITS.craterDepth.min}
+                          sliderMax={PLANET_SEED_PARAM_LIMITS.craterDepth.max}
+                          sliderStep={0.2}
+                          ariaLabel="巨幕陨坑深度"
+                          accentColor="#f97316"
+                          theme="dark"
+                          onChangeValue={(v) => onUpdatePlanetConfig({ craterDepth: v })}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-300 mb-0.5">溶洞密度 / 晶矿</div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <NumericCadInput
+                          value={planetConfigForLaunch.caveDensity}
+                          unit="×"
+                          minValid={PLANET_SEED_PARAM_LIMITS.caveDensity.min}
+                          maxValid={PLANET_SEED_PARAM_LIMITS.caveDensity.max}
+                          sliderMin={PLANET_SEED_PARAM_LIMITS.caveDensity.min}
+                          sliderMax={PLANET_SEED_PARAM_LIMITS.caveDensity.max}
+                          sliderStep={0.1}
+                          ariaLabel="巨幕溶洞密度"
+                          accentColor="#818cf8"
+                          theme="dark"
+                          onChangeValue={(v) => onUpdatePlanetConfig({ caveDensity: v })}
+                        />
+                        <NumericCadInput
+                          value={planetConfigForLaunch.crystalRichness}
+                          minValid={PLANET_SEED_PARAM_LIMITS.crystalRichness.min}
+                          maxValid={PLANET_SEED_PARAM_LIMITS.crystalRichness.max}
+                          sliderMin={PLANET_SEED_PARAM_LIMITS.crystalRichness.min}
+                          sliderMax={PLANET_SEED_PARAM_LIMITS.crystalRichness.max}
+                          sliderStep={0.05}
+                          ariaLabel="巨幕晶矿丰度"
+                          accentColor="#a78bfa"
+                          theme="dark"
+                          onChangeValue={(v) => onUpdatePlanetConfig({ crystalRichness: v })}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bottom Control Hint Bar */}
+              <div className="text-[11px] font-mono-tabular text-slate-400/90 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>左键拖拽 旋转星球视角</span>
+                <span>·</span>
+                <span>滚轮 独立放大缩小（已隔离界面滚动）</span>
+                <span>·</span>
+                <span>点击滑块右侧工作台按钮展开精密数轴/摇杆</span>
+                <span>·</span>
+                <span>ESC 退出 70% 巨幕预览</span>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
+
 
   /* 10. ASTRONOMICAL CODEX (铜版星盘 · 支持白天古羊皮星象手稿 / 黑夜黑曜石金箔星盘) */
   return (

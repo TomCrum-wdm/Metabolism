@@ -22,6 +22,7 @@ import {
   resolveBrowserAdaptConfig,
 } from '../engine/browserAdapt';
 import { useAppUpdate } from '../pwa/useAppUpdate';
+import { NumericCadInput } from './NumericCadInput';
 import { PWAInstallButton } from './PWAInstallButton';
 
 import { TitleAppearanceMode } from '../engine/seedTiles';
@@ -448,89 +449,101 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <label className="space-y-1.5">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className={isLight ? 'text-slate-800' : 'text-slate-300'}>滑动拦截判定距离</span>
                 <span className={`font-mono-tabular ${isLight ? 'text-amber-700 font-semibold' : 'text-amber-300'}`}>
                   {adaptCfg.swipeGuardDistancePx} px
                 </span>
               </div>
-              <input
-                type="range"
-                data-testid="title-browser-swipeGuardDistancePx"
-                min={4}
-                max={28}
-                step={1}
+              <NumericCadInput
                 value={adaptCfg.swipeGuardDistancePx}
-                onChange={(e) =>
-                  onPatchBrowserAdapt({ swipeGuardDistancePx: Number(e.target.value) })
-                }
-                className="studio-slider"
+                minValid={2}
+                maxValid={64}
+                integer
+                unit="px"
+                ariaLabel="滑动拦截判定距离"
+                testId="title-browser-swipeGuardDistancePx"
+                sliderMin={4}
+                sliderMax={32}
+                sliderStep={1}
+                accentColor="#f59e0b"
+                theme={isLight ? 'light' : 'dark'}
+                onChangeValue={(v) => onPatchBrowserAdapt({ swipeGuardDistancePx: v })}
               />
-            </label>
+            </div>
 
-            <label className="space-y-1.5">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className={isLight ? 'text-slate-800' : 'text-slate-300'}>特殊多功能按钮长按阈值</span>
                 <span className={`font-mono-tabular ${isLight ? 'text-cyan-800 font-semibold' : 'text-cyan-300'}`}>
                   {adaptCfg.specialButtonTriggerMs} ms
                 </span>
               </div>
-              <input
-                type="range"
-                data-testid="title-browser-specialButtonTriggerMs"
-                min={160}
-                max={700}
-                step={20}
+              <NumericCadInput
                 value={adaptCfg.specialButtonTriggerMs}
-                onChange={(e) =>
-                  onPatchBrowserAdapt({ specialButtonTriggerMs: Number(e.target.value) })
-                }
-                className="studio-slider"
+                minValid={80}
+                maxValid={1500}
+                integer
+                unit="ms"
+                ariaLabel="特殊多功能按钮长按阈值"
+                testId="title-browser-specialButtonTriggerMs"
+                sliderMin={120}
+                sliderMax={800}
+                sliderStep={20}
+                accentColor="#22d3ee"
+                theme={isLight ? 'light' : 'dark'}
+                onChangeValue={(v) => onPatchBrowserAdapt({ specialButtonTriggerMs: v })}
               />
-            </label>
+            </div>
 
-            <label className="space-y-1.5">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className={isLight ? 'text-slate-800' : 'text-slate-300'}>普通按钮 / 空白区长按阈值</span>
                 <span className={`font-mono-tabular ${isLight ? 'text-emerald-700 font-semibold' : 'text-emerald-300'}`}>
                   {adaptCfg.generalContextTriggerMs} ms
                 </span>
               </div>
-              <input
-                type="range"
-                data-testid="title-browser-generalContextTriggerMs"
-                min={450}
-                max={2200}
-                step={50}
+              <NumericCadInput
                 value={adaptCfg.generalContextTriggerMs}
-                onChange={(e) =>
-                  onPatchBrowserAdapt({ generalContextTriggerMs: Number(e.target.value) })
-                }
-                className="studio-slider"
+                minValid={200}
+                maxValid={4000}
+                integer
+                unit="ms"
+                ariaLabel="普通按钮或空白区长按阈值"
+                testId="title-browser-generalContextTriggerMs"
+                sliderMin={400}
+                sliderMax={2400}
+                sliderStep={50}
+                accentColor="#34d399"
+                theme={isLight ? 'light' : 'dark'}
+                onChangeValue={(v) => onPatchBrowserAdapt({ generalContextTriggerMs: v })}
               />
-            </label>
+            </div>
 
-            <label className="space-y-1.5">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className={isLight ? 'text-slate-800' : 'text-slate-300'}>普通按钮 / 空白区右键按住阈值</span>
                 <span className={`font-mono-tabular ${isLight ? 'text-sky-700 font-semibold' : 'text-sky-300'}`}>
                   {adaptCfg.generalRightClickHoldMs} ms
                 </span>
               </div>
-              <input
-                type="range"
-                data-testid="title-browser-generalRightClickHoldMs"
-                min={0}
-                max={1000}
-                step={20}
+              <NumericCadInput
                 value={adaptCfg.generalRightClickHoldMs}
-                onChange={(e) =>
-                  onPatchBrowserAdapt({ generalRightClickHoldMs: Number(e.target.value) })
-                }
-                className="studio-slider"
+                minValid={0}
+                maxValid={2000}
+                integer
+                unit="ms"
+                ariaLabel="普通按钮或空白区右键按住阈值"
+                testId="title-browser-generalRightClickHoldMs"
+                sliderMin={0}
+                sliderMax={1200}
+                sliderStep={20}
+                accentColor="#38bdf8"
+                theme={isLight ? 'light' : 'dark'}
+                onChangeValue={(v) => onPatchBrowserAdapt({ generalRightClickHoldMs: v })}
               />
-            </label>
+            </div>
           </div>
         </div>
       </div>

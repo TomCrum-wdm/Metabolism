@@ -24,6 +24,8 @@ import {
   encodeSeedCode,
   MaterialId,
   PLANET_PRESETS,
+  PLANET_PREVIEW_ALGORITHMS,
+  PLANET_SEED_PARAM_LIMITS,
   VoxelPlanet,
 } from './voxelPlanet';
 import {
@@ -114,6 +116,7 @@ import {
   classifyAdapterGpuTier,
   classifyBackendDiagnostic,
   countEnabledSubsystems,
+  createDefaultPerfSnapshot,
   DEFAULT_SIM_SUBSYSTEMS,
   RollingPerfTracker,
   SIM_SUBSYSTEM_IDS,
@@ -307,6 +310,12 @@ import {
   getNextSequentialVersion,
   parseRemoteVersionInfo,
 } from './appVersion';
+import {
+  ARCH_EDGE_DEFS,
+  ARCH_MODULE_DEFS,
+  buildSelfArchitectureSnapshot,
+  formatBytesCompact,
+} from './selfArchitectureModel';
 import {
   buildHomeAppUrl,
   buildSmartSharePayload,
@@ -7627,4 +7636,139 @@ test('Procedural galaxy morphology modes (Sc, Barred NGC 1300, Elliptical E0-E7,
   assert.equal(clampMorphologyMode('irregular_starburst'), 'irregular_starburst');
   assert.equal(clampMorphologyMode('unknown_mode'), 'spiral_sc', 'Invalid mode should fall back gracefully');
 });
+
+test('Self-bootstrapping architecture model computes complete module graph, memory slabs, boolean registers, mechanical RPM, and bottleneck advisories', () => {
+  const titleSnap = buildSelfArchitectureSnapshot({
+    runtimePhase: 'title',
+    seedConfig: { ...DEFAULT_SEED_CONFIG, voxelRadius: 64, waterFill: 0.7 },
+  });
+
+  assert.equal(titleSnap.nodes.length, ARCH_MODULE_DEFS.length);
+  assert.equal(titleSnap.edges.length, ARCH_EDGE_DEFS.length);
+  assert.ok(titleSnap.flywheelRpm > 0, 'Flywheel RPM should be positive on title preview');
+  assert.ok(titleSnap.totalEstimatedMemoryBytes > 0);
+  const slabSum = titleSnap.memorySlabs.reduce((acc, s) => acc + s.bytes, 0);
+  assert.equal(slabSum, titleSnap.totalEstimatedMemoryBytes);
+  assert.ok(formatBytesCompact(slabSum).includes('MB') || formatBytesCompact(slabSum).includes('KB'));
+
+  // WebGL2 downgrade flips IS_WEBGPU register to 0 and triggers bottleneck advisory
+  const downgradedSnap = buildSelfArchitectureSnapshot({
+    runtimePhase: 'playing',
+    seedConfig: DEFAULT_SEED_CONFIG,
+    backendInfo: {
+      backend: 'WebGL2',
+      gpuTier: 'integrated',
+      navigatorGpuAvailable: false,
+      webgpuAttempted: true,
+      isDowngraded: true,
+      downgradeSeverity: 'warn',
+      downgradeReason: 'WebGPU unavailable',
+      adapterLabel: 'Mesa WebGL2',
+      adapterVendor: 'Mesa',
+      adapterArchitecture: '-',
+      isCompatibilityMode: false,
+      isSoftwareRenderer: false,
+      gpuTimestampSupported: false,
+      gpuTimestampSource: '不可用 (仅CPU提交计时)',
+      maxTextureDim: 4096,
+    },
+  });
+
+  const webgpuReg = downgradedSnap.booleanRegisters.find((r) => r.id === 'reg_webgpu')!;
+  assert.equal(webgpuReg.bit, 0);
+  const backendGate = downgradedSnap.logicGates.find((g) => g.id === 'gate_backend_mux')!;
+  assert.equal(backendGate.evaluatesTrue, false);
+  assert.ok(
+    downgradedSnap.advisories.some((a) => a.id === 'adv_backend_fallback'),
+    'WebGL2 fallback must emit backend advisory',
+  );
+
+  // Mechanical clutch decoupling when all SPH fluid subsystems are switched off
+  const decoupledSnap = buildSelfArchitectureSnapshot({
+    runtimePhase: 'playing',
+    sandboxConfig: {
+      simPaused: false,
+      simSubsystems: {
+        waterFluid: false,
+        magmaFluid: false,
+        steamFluid: false,
+      },
+    },
+  });
+  const fluidNode = decoupledSnap.nodes.find((n) => n.id === 'sph_multiphase_fluid')!;
+  assert.equal(fluidNode.mechanical.engaged, false);
+  assert.equal(fluidNode.mechanical.rpm, 0);
+  assert.equal(decoupledSnap.enabledSubsystems, decoupledSnap.totalSubsystems - 3);
+
+  // Pausing simulation halts main flywheel RPM while leaving UI bootstrap active
+  const pausedSnap = buildSelfArchitectureSnapshot({
+    runtimePhase: 'playing',
+    sandboxConfig: { simPaused: true },
+  });
+  assert.equal(pausedSnap.flywheelRpm, 0);
+  const pauseReg = pausedSnap.booleanRegisters.find((r) => r.id === 'reg_paused')!;
+  assert.equal(pauseReg.bit, 1);
+
+  // Hot subsystem profiling triggers critical severity & actionable advisory
+  const perfHot = createDefaultPerfSnapshot();
+  perfHot.frameTimeMs = 24.0;
+  perfHot.fps = 41;
+  perfHot.subsystems = perfHot.subsystems.map((s) =>
+    s.id === 'fvmFlux'
+      ? { ...s, avgActiveMs: 9.2, currentMs: 9.4, sharePct: 38.3, active: true, workloadLabel: '4096 cells' }
+      : s,
+  );
+  const hotSnap = buildSelfArchitectureSnapshot({
+    runtimePhase: 'playing',
+    perfSnapshot: perfHot,
+    telemetry: { fps: 41, frameTimeMs: 24.0 },
+  });
+  assert.equal(hotSnap.hottestNodeId, 'eulerian_fvm_hypergraph');
+  const fvmNode = hotSnap.nodes.find((n) => n.id === 'eulerian_fvm_hypergraph')!;
+  assert.equal(fvmNode.severity, 'critical');
+  assert.ok(hotSnap.advisories.some((a) => a.toggleSubsystemId === 'fvmFlux'));
+});
+
+test('Planet preview algorithms catalog and expanded seed parameter limits are valid and distinct', () => {
+  assert.equal(PLANET_PREVIEW_ALGORITHMS.length, 6);
+  const ids = new Set(PLANET_PREVIEW_ALGORITHMS.map((a) => a.id));
+  assert.equal(ids.size, 6, 'All 6 preview algorithm IDs must be unique');
+
+  for (const alg of PLANET_PREVIEW_ALGORITHMS) {
+    assert.ok(alg.label.length >= 2);
+    assert.ok(alg.shortLabel.length >= 2);
+    assert.ok(alg.desc.length >= 6);
+    assert.ok(/^#[0-9a-f]{6}$/i.test(alg.accentHex), `Invalid accent color ${alg.accentHex}`);
+  }
+
+  // Verify enlarged parameter limits cover all exposed seed fields and stay well-ordered
+  const requiredFields = [
+    'radius',
+    'voxelRadius',
+    'continentAmp',
+    'ridgeAmp',
+    'ridgeFreq',
+    'waterFill',
+    'craterCount',
+    'craterDepth',
+    'caveDensity',
+    'crystalRichness',
+  ] as const;
+
+  for (const key of requiredFields) {
+    const bounds = PLANET_SEED_PARAM_LIMITS[key];
+    assert.ok(bounds.max > bounds.min, `${key} max must exceed min`);
+    assert.ok(
+      DEFAULT_SEED_CONFIG[key] >= bounds.min && DEFAULT_SEED_CONFIG[key] <= bounds.max,
+      `Default ${key} (${DEFAULT_SEED_CONFIG[key]}) must fit inside [${bounds.min}, ${bounds.max}]`,
+    );
+  }
+
+  assert.ok(PLANET_SEED_PARAM_LIMITS.radius.max >= 100000);
+  assert.ok(PLANET_SEED_PARAM_LIMITS.voxelRadius.max >= 500000000);
+  assert.ok(PLANET_SEED_PARAM_LIMITS.ridgeAmp.max >= 24);
+  assert.ok(PLANET_SEED_PARAM_LIMITS.waterFill.max >= 5.0);
+  assert.ok(PLANET_SEED_PARAM_LIMITS.craterCount.max >= 120);
+});
+
 

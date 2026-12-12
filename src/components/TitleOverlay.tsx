@@ -51,7 +51,12 @@ import {
   UI_LAYOUT_MODE_META,
   UiLayoutMode,
 } from '../engine/locomotion';
-import { BackendDiagnosticInfo } from '../engine/perfMonitor';
+import {
+  BackendDiagnosticInfo,
+  resolveSimSubsystems,
+  SimulationSubsystemId,
+} from '../engine/perfMonitor';
+import { buildSelfArchitectureSnapshot } from '../engine/selfArchitectureModel';
 import {
   buildNewTabLaunchUrl,
   PlanetSaveSummary,
@@ -81,10 +86,12 @@ import {
   DEFAULT_SEED_CONFIG,
   encodeSeedCode,
   hashSeedString,
+  PLANET_SEED_PARAM_LIMITS,
   PlanetSeedConfig,
 } from '../engine/voxelPlanet';
 import { CameraMode, SandboxConfig } from '../engine/webgpuScene';
 import { AppUpdateControl } from './AppUpdateControl';
+import { ArchitectureObservatoryModal } from './ArchitectureObservatoryModal';
 import { PlanetPreviewDisc } from './DesktopLiveTileCard';
 import { NumericCadInput } from './NumericCadInput';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -267,6 +274,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   const [codeInput, setCodeInput] = useState('');
   const [codeNotice, setCodeNotice] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [architectureModalOpen, setArchitectureModalOpen] = useState(false);
 
   useEffect(() => {
     saveSeedTiles(tiles);
@@ -389,6 +397,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   const launchUrl = useMemo(
     () => buildNewTabLaunchUrl(planetConfigForLaunch),
     [planetConfigForLaunch],
+  );
+  const titleArchitectureSnapshot = useMemo(
+    () =>
+      architectureModalOpen
+        ? buildSelfArchitectureSnapshot({
+            runtimePhase: 'title',
+            seedConfig: planetConfigForLaunch,
+            sandboxConfig: config,
+            backendInfo,
+          })
+        : null,
+    [architectureModalOpen, backendInfo, config, planetConfigForLaunch],
   );
 
   const adaptCfg = resolveBrowserAdaptConfig(config?.browserAdapt);
@@ -811,6 +831,20 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     {!iconOnlyMode && <span>分享</span>}
                   </button>
                 )}
+                <button
+                  type="button"
+                  data-testid="title-architecture-btn"
+                  onClick={() => setArchitectureModalOpen(true)}
+                  title="打开 Metabolism 自举式引擎架构可视化台（计算机底层 / 精密机械 / 瓶颈热力图）"
+                  className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    isLight
+                      ? 'border-slate-900 bg-slate-900 hover:bg-slate-800 text-white'
+                      : 'border-cyan-400/60 bg-cyan-950/55 hover:border-cyan-300 text-cyan-100'
+                  }`}
+                >
+                  <Cpu className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-cyan-300' : 'text-cyan-300'}`} />
+                  {!iconOnlyMode && <span>架构蓝图</span>}
+                </button>
               </div>
             </header>
 
@@ -1255,76 +1289,67 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
                 <div className="space-y-1.5 text-[11px]">
                   <div className={`flex items-center justify-between ${isLight ? 'text-cyan-900/80' : 'text-cyan-200/80'}`}>
-                    <span>重力倍率</span>
+                    <span>重力倍率 (0~10g)</span>
                     <span className={`font-mono-tabular font-semibold ${isLight ? 'text-cyan-950' : 'text-cyan-100'}`}>
-                      {gravityScale}g · 尺度 {fmtScaleLabel(playerScale)}
+                      {gravityScale}g · {fmtScaleLabel(playerScale)}
                     </span>
                   </div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {GRAVITY_QUICK_PRESETS.map((g) => (
-                      <button
-                        key={g.label}
-                        type="button"
-                        onClick={() => onChangeGravityScale?.(g.value)}
-                        className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
-                          Math.abs(gravityScale - g.value) < 0.02
-                            ? isLight
-                              ? 'border-cyan-700 bg-cyan-600 text-white font-semibold'
-                              : 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
-                            : isLight
-                              ? 'border-cyan-300 bg-white/90 text-cyan-900 hover:border-cyan-600'
-                              : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
-                        }`}
-                      >
-                        {g.label}
-                      </button>
-                    ))}
-                  </div>
+                  {onChangeGravityScale && (
+                    <NumericCadInput
+                      value={gravityScale}
+                      minValid={0}
+                      maxValid={10}
+                      unit="g"
+                      sliderMin={0}
+                      sliderMax={10}
+                      sliderStep={0.05}
+                      presets={GRAVITY_QUICK_PRESETS}
+                      ariaLabel="重力倍率"
+                      accentColor="#22d3ee"
+                      theme={isLight ? 'light' : 'dark'}
+                      onChangeValue={(v) => onChangeGravityScale(v)}
+                    />
+                  )}
 
                   <div className={`flex items-center justify-between pt-0.5 ${isLight ? 'text-cyan-900/80' : 'text-cyan-200/80'}`}>
-                    <span>微观/宇观尺度</span>
+                    <span>角色尺度 (10⁻⁷~10⁶)</span>
                     <span className={`font-mono-tabular ${isLight ? 'text-cyan-950' : 'text-cyan-100'}`}>R₀={planetConfigForLaunch.radius}m</span>
                   </div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {SCALE_QUICK_PRESETS.map((sc) => (
-                      <button
-                        key={sc.label}
-                        type="button"
-                        onClick={() => onChangePlayerScale?.(sc.value)}
-                        className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
-                          Math.abs(playerScale - sc.value) <= Math.max(1e-9, sc.value * 0.05)
-                            ? isLight
-                              ? 'border-cyan-700 bg-cyan-600 text-white font-semibold'
-                              : 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
-                            : isLight
-                              ? 'border-cyan-300 bg-white/90 text-cyan-900 hover:border-cyan-600'
-                              : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
-                        }`}
-                      >
-                        {sc.label}
-                      </button>
-                    ))}
-                  </div>
+                  {onChangePlayerScale && (
+                    <NumericCadInput
+                      value={playerScale}
+                      minValid={1e-7}
+                      maxValid={1e6}
+                      unit="×"
+                      sliderScale="log"
+                      sliderMin={1e-7}
+                      sliderMax={1e6}
+                      presets={SCALE_QUICK_PRESETS}
+                      ariaLabel="角色大小"
+                      accentColor="#38bdf8"
+                      theme={isLight ? 'light' : 'dark'}
+                      onChangeValue={(v) => onChangePlayerScale(v)}
+                    />
+                  )}
 
-                  <div className="grid grid-cols-4 gap-1 pt-0.5">
-                    {RADIUS_QUICK_PRESETS.map((rad) => (
-                      <button
-                        key={rad}
-                        type="button"
-                        onClick={() => updateActivePlanetConfig({ radius: rad })}
-                        className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
-                          Math.round(planetConfigForLaunch.radius) === rad
-                            ? isLight
-                              ? 'border-cyan-700 bg-cyan-600 text-white font-semibold'
-                              : 'border-cyan-300 bg-cyan-500/35 text-white font-semibold'
-                            : isLight
-                              ? 'border-cyan-300 bg-white/90 text-cyan-900 hover:border-cyan-600'
-                              : 'border-cyan-500/30 bg-[#06181f]/90 text-cyan-200/85 hover:border-cyan-400'
-                        }`}
-                      >
-                        R={rad}m
-                      </button>
-                    ))}
+                  <div>
+                    <div className={`text-[10px] mb-0.5 ${isLight ? 'text-cyan-900/80' : 'text-cyan-200/80'}`}>
+                      星球半径 R₀ (0.5~100km)
+                    </div>
+                    <NumericCadInput
+                      value={planetConfigForLaunch.radius}
+                      minValid={PLANET_SEED_PARAM_LIMITS.radius.min}
+                      maxValid={PLANET_SEED_PARAM_LIMITS.radius.max}
+                      unit="m"
+                      sliderScale="log"
+                      sliderMin={PLANET_SEED_PARAM_LIMITS.radius.min}
+                      sliderMax={PLANET_SEED_PARAM_LIMITS.radius.max}
+                      presets={RADIUS_QUICK_PRESETS.map((r) => ({ label: `${r}m`, value: r }))}
+                      ariaLabel="星球半径"
+                      accentColor="#0ea5e9"
+                      theme={isLight ? 'light' : 'dark'}
+                      onChangeValue={(v) => updateActivePlanetConfig({ radius: v })}
+                    />
                   </div>
                 </div>
               </section>
@@ -1346,58 +1371,51 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 </div>
 
                 <div className="space-y-1.5 text-[11px]">
-                  <div className={`flex items-center justify-between ${isLight ? 'text-amber-900/85' : 'text-amber-200/85'}`}>
-                    <span>水体倍率</span>
-                    <span className={`font-mono-tabular font-semibold ${isLight ? 'text-amber-950' : 'text-amber-100'}`}>
-                      {Math.round(planetConfigForLaunch.waterFill * 100)}%
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1">
-                    {WATER_QUICK_PRESETS.map((wf) => (
-                      <button
-                        key={wf}
-                        type="button"
-                        onClick={() => updateActivePlanetConfig({ waterFill: wf })}
-                        className={`h-6 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-colors ${
-                          Math.abs(planetConfigForLaunch.waterFill - wf) < 0.05
-                            ? isLight
-                              ? 'border-amber-700 bg-amber-600 text-white font-semibold'
-                              : 'border-amber-300 bg-amber-500/35 text-white font-semibold'
-                            : isLight
-                              ? 'border-amber-300 bg-white/90 text-amber-950 hover:border-amber-600'
-                              : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/85 hover:border-amber-400'
-                        }`}
-                      >
-                        {Math.round(wf * 100)}%
-                      </button>
-                    ))}
+                  <div>
+                    <div className={`flex items-center justify-between mb-0.5 ${isLight ? 'text-amber-900/85' : 'text-amber-200/85'}`}>
+                      <span>水体倍率 (0~5.0×)</span>
+                      <span className={`font-mono-tabular font-semibold ${isLight ? 'text-amber-950' : 'text-amber-100'}`}>
+                        {Math.round(planetConfigForLaunch.waterFill * 100)}%
+                      </span>
+                    </div>
+                    <NumericCadInput
+                      value={planetConfigForLaunch.waterFill}
+                      minValid={PLANET_SEED_PARAM_LIMITS.waterFill.min}
+                      maxValid={PLANET_SEED_PARAM_LIMITS.waterFill.max}
+                      unit="×"
+                      sliderMin={PLANET_SEED_PARAM_LIMITS.waterFill.min}
+                      sliderMax={PLANET_SEED_PARAM_LIMITS.waterFill.max}
+                      sliderStep={0.05}
+                      presets={WATER_QUICK_PRESETS.map((wf) => ({ label: `${Math.round(wf * 100)}%`, value: wf }))}
+                      ariaLabel="水体倍率"
+                      accentColor="#f59e0b"
+                      theme={isLight ? 'light' : 'dark'}
+                      onChangeValue={(v) => updateActivePlanetConfig({ waterFill: v })}
+                    />
                   </div>
 
-                  <div className={`flex items-center justify-between pt-0.5 ${isLight ? 'text-amber-900/85' : 'text-amber-200/85'}`}>
-                    <span>体素精度</span>
-                    <span className={`font-mono-tabular ${isLight ? 'text-amber-950' : 'text-amber-100'}`}>
-                      {fmtVoxelCount(planetConfigForLaunch.voxelRadius)}块
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {VOXEL_QUICK_PRESETS.map((vr) => (
-                      <button
-                        key={vr}
-                        type="button"
-                        onClick={() => updateActivePlanetConfig({ voxelRadius: vr })}
-                        className={`h-6 rounded-xs border font-mono-tabular text-[10px] cursor-pointer transition-colors ${
-                          Math.round(planetConfigForLaunch.voxelRadius) === vr
-                            ? isLight
-                              ? 'border-amber-700 bg-amber-600 text-white font-semibold'
-                              : 'border-amber-300 bg-amber-500/35 text-white font-semibold'
-                            : isLight
-                              ? 'border-amber-300 bg-white/90 text-amber-950 hover:border-amber-600'
-                              : 'border-amber-500/30 bg-[#181106]/90 text-amber-200/85 hover:border-amber-400'
-                        }`}
-                      >
-                        {fmtVoxelCount(vr)}
-                      </button>
-                    ))}
+                  <div>
+                    <div className={`flex items-center justify-between mb-0.5 ${isLight ? 'text-amber-900/85' : 'text-amber-200/85'}`}>
+                      <span>体素精度 (6~5亿)</span>
+                      <span className={`font-mono-tabular ${isLight ? 'text-amber-950' : 'text-amber-100'}`}>
+                        {fmtVoxelCount(planetConfigForLaunch.voxelRadius)}块
+                      </span>
+                    </div>
+                    <NumericCadInput
+                      value={planetConfigForLaunch.voxelRadius}
+                      integer
+                      minValid={PLANET_SEED_PARAM_LIMITS.voxelRadius.min}
+                      maxValid={PLANET_SEED_PARAM_LIMITS.voxelRadius.max}
+                      unit="块"
+                      sliderScale="log"
+                      sliderMin={PLANET_SEED_PARAM_LIMITS.voxelRadius.min}
+                      sliderMax={PLANET_SEED_PARAM_LIMITS.voxelRadius.max}
+                      presets={VOXEL_QUICK_PRESETS.map((vr) => ({ label: fmtVoxelCount(vr), value: vr }))}
+                      ariaLabel="体素精度"
+                      accentColor="#fbbf24"
+                      theme={isLight ? 'light' : 'dark'}
+                      onChangeValue={(v) => updateActivePlanetConfig({ voxelRadius: v })}
+                    />
                   </div>
 
                   <div className="grid grid-cols-2 gap-1 pt-0.5">
@@ -1424,9 +1442,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         updateActivePlanetConfig({
                           craterCount:
                             planetConfigForLaunch.craterCount === 0
-                              ? 8
-                              : planetConfigForLaunch.craterCount <= 10
-                                ? 24
+                              ? 12
+                              : planetConfigForLaunch.craterCount <= 20
+                                ? 48
                                 : 0,
                         })
                       }
@@ -2008,6 +2026,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 onChangeUiLayoutMode={onChangeUiLayoutMode}
                 onChangeLocomotionMode={onChangeLocomotionMode}
                 onChangeGravityScale={onChangeGravityScale}
+                onChangePlayerScale={onChangePlayerScale}
                 onChangeQualityTier={onChangeQualityTier}
                 onUpdateConfig={onUpdateConfig}
                 onToggleFullscreen={onToggleFullscreen}
@@ -2123,6 +2142,21 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 alwaysVisible
                 launchUrl={launchUrl}
               />
+
+              <button
+                type="button"
+                data-testid="submenu-architecture-btn"
+                onClick={() => setArchitectureModalOpen(true)}
+                title="打开 Metabolism 自举式引擎架构可视化台"
+                className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                  isLight
+                    ? 'border-slate-900 bg-slate-900 hover:bg-slate-800 text-white'
+                    : 'border-cyan-400/60 bg-cyan-950/55 hover:border-cyan-300 text-cyan-100'
+                }`}
+              >
+                <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                <span>架构蓝图</span>
+              </button>
 
               {/* Clean Single-Line Secondary Switcher */}
               <nav
@@ -2537,31 +2571,35 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
                       <div className="grid grid-cols-2 gap-2.5">
                         <label className="flex flex-col gap-1">
-                          <span className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>星球半径 R₀</span>
+                          <span className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>星球半径 R₀ (0.5~100km)</span>
                           <NumericCadInput
                             value={activePlanetTile.config.radius}
-                            minValid={0.05}
+                            minValid={PLANET_SEED_PARAM_LIMITS.radius.min}
+                            maxValid={PLANET_SEED_PARAM_LIMITS.radius.max}
                             unit="m"
                             ariaLabel="星球半径"
                             testId="title-radius-input"
                             sliderScale="log"
-                            sliderMin={1}
-                            sliderMax={20000}
+                            sliderMin={PLANET_SEED_PARAM_LIMITS.radius.min}
+                            sliderMax={PLANET_SEED_PARAM_LIMITS.radius.max}
+                            theme={isLight ? 'light' : 'dark'}
                             onChangeValue={(v) => updateActivePlanetConfig({ radius: v })}
                           />
                         </label>
 
                         <label className="flex flex-col gap-1">
-                          <span className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>初始水体倍率</span>
+                          <span className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>初始水体倍率 (0~5.0×)</span>
                           <NumericCadInput
                             value={activePlanetTile.config.waterFill}
-                            minValid={0}
+                            minValid={PLANET_SEED_PARAM_LIMITS.waterFill.min}
+                            maxValid={PLANET_SEED_PARAM_LIMITS.waterFill.max}
                             unit="x"
                             ariaLabel="初始水体倍率"
                             testId="title-water-input"
-                            sliderMin={0}
-                            sliderMax={3}
+                            sliderMin={PLANET_SEED_PARAM_LIMITS.waterFill.min}
+                            sliderMax={PLANET_SEED_PARAM_LIMITS.waterFill.max}
                             sliderStep={0.05}
+                            theme={isLight ? 'light' : 'dark'}
                             onChangeValue={(v) => updateActivePlanetConfig({ waterFill: v })}
                           />
                         </label>
@@ -2569,7 +2607,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
                       <div className={`space-y-1.5 pt-2 border-t ${isLight ? 'border-slate-200' : 'border-slate-800/80'}`}>
                         <div className="flex items-center justify-between text-xs">
-                          <span className={`font-medium ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>体素分辨率</span>
+                          <span className={`font-medium ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>体素分辨率 (6~5亿块)</span>
                           <span className={`font-mono-tabular ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
                             单块{' '}
                             {(
@@ -2581,14 +2619,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         </div>
                         <NumericCadInput
                           value={activePlanetTile.config.voxelRadius}
-                          minValid={4}
+                          minValid={PLANET_SEED_PARAM_LIMITS.voxelRadius.min}
+                          maxValid={PLANET_SEED_PARAM_LIMITS.voxelRadius.max}
                           integer
                           unit="块"
                           ariaLabel="体素方块半径"
                           testId="title-voxel-res-input"
                           sliderScale="log"
-                          sliderMin={6}
-                          sliderMax={500000000}
+                          sliderMin={PLANET_SEED_PARAM_LIMITS.voxelRadius.min}
+                          sliderMax={PLANET_SEED_PARAM_LIMITS.voxelRadius.max}
+                          theme={isLight ? 'light' : 'dark'}
                           onChangeValue={(v) => updateActivePlanetConfig({ voxelRadius: v })}
                         />
                         <div className="grid grid-cols-6 gap-1">
@@ -2634,55 +2674,133 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                           <div className={`px-3 pb-3 pt-2 border-t space-y-2.5 ${isLight ? 'border-slate-200' : 'border-slate-800/80'}`}>
                             <div className="grid grid-cols-2 gap-2 text-xs">
                               <label className="flex flex-col gap-1">
-                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>大陆起伏</span>
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>大陆起伏 (0~24)</span>
                                 <NumericCadInput
                                   value={activePlanetTile.config.continentAmp}
-                                  sliderMin={0}
-                                  sliderMax={8}
+                                  minValid={PLANET_SEED_PARAM_LIMITS.continentAmp.min}
+                                  maxValid={PLANET_SEED_PARAM_LIMITS.continentAmp.max}
+                                  sliderMin={PLANET_SEED_PARAM_LIMITS.continentAmp.min}
+                                  sliderMax={PLANET_SEED_PARAM_LIMITS.continentAmp.max}
                                   sliderStep={0.1}
+                                  theme={isLight ? 'light' : 'dark'}
                                   onChangeValue={(v) =>
                                     updateActivePlanetConfig({ continentAmp: v })
                                   }
                                 />
                               </label>
                               <label className="flex flex-col gap-1">
-                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>山脊崎岖</span>
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>山脊崎岖 (0~24)</span>
                                 <NumericCadInput
                                   value={activePlanetTile.config.ridgeAmp}
-                                  sliderMin={0}
-                                  sliderMax={8}
+                                  minValid={PLANET_SEED_PARAM_LIMITS.ridgeAmp.min}
+                                  maxValid={PLANET_SEED_PARAM_LIMITS.ridgeAmp.max}
+                                  sliderMin={PLANET_SEED_PARAM_LIMITS.ridgeAmp.min}
+                                  sliderMax={PLANET_SEED_PARAM_LIMITS.ridgeAmp.max}
                                   sliderStep={0.1}
+                                  theme={isLight ? 'light' : 'dark'}
                                   onChangeValue={(v) =>
                                     updateActivePlanetConfig({ ridgeAmp: v })
                                   }
                                 />
                               </label>
                               <label className="flex flex-col gap-1">
-                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>陨石坑数</span>
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>山脊褶皱频率 (0.2~16)</span>
+                                <NumericCadInput
+                                  value={activePlanetTile.config.ridgeFreq}
+                                  minValid={PLANET_SEED_PARAM_LIMITS.ridgeFreq.min}
+                                  maxValid={PLANET_SEED_PARAM_LIMITS.ridgeFreq.max}
+                                  sliderMin={PLANET_SEED_PARAM_LIMITS.ridgeFreq.min}
+                                  sliderMax={PLANET_SEED_PARAM_LIMITS.ridgeFreq.max}
+                                  sliderStep={0.1}
+                                  theme={isLight ? 'light' : 'dark'}
+                                  onChangeValue={(v) =>
+                                    updateActivePlanetConfig({ ridgeFreq: v })
+                                  }
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>陨石坑数 (0~120)</span>
                                 <NumericCadInput
                                   value={activePlanetTile.config.craterCount}
-                                  minValid={0}
+                                  minValid={PLANET_SEED_PARAM_LIMITS.craterCount.min}
+                                  maxValid={PLANET_SEED_PARAM_LIMITS.craterCount.max}
                                   integer
-                                  sliderMin={0}
-                                  sliderMax={48}
+                                  sliderMin={PLANET_SEED_PARAM_LIMITS.craterCount.min}
+                                  sliderMax={PLANET_SEED_PARAM_LIMITS.craterCount.max}
                                   sliderStep={1}
+                                  theme={isLight ? 'light' : 'dark'}
                                   onChangeValue={(v) =>
                                     updateActivePlanetConfig({ craterCount: v })
                                   }
                                 />
                               </label>
                               <label className="flex flex-col gap-1">
-                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>晶矿丰度</span>
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>陨坑深度 (0~25m)</span>
+                                <NumericCadInput
+                                  value={activePlanetTile.config.craterDepth}
+                                  minValid={PLANET_SEED_PARAM_LIMITS.craterDepth.min}
+                                  maxValid={PLANET_SEED_PARAM_LIMITS.craterDepth.max}
+                                  unit="m"
+                                  sliderMin={PLANET_SEED_PARAM_LIMITS.craterDepth.min}
+                                  sliderMax={PLANET_SEED_PARAM_LIMITS.craterDepth.max}
+                                  sliderStep={0.2}
+                                  theme={isLight ? 'light' : 'dark'}
+                                  onChangeValue={(v) =>
+                                    updateActivePlanetConfig({ craterDepth: v })
+                                  }
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>溶洞密度 (0~6.0×)</span>
+                                <NumericCadInput
+                                  value={activePlanetTile.config.caveDensity}
+                                  minValid={PLANET_SEED_PARAM_LIMITS.caveDensity.min}
+                                  maxValid={PLANET_SEED_PARAM_LIMITS.caveDensity.max}
+                                  unit="×"
+                                  sliderMin={PLANET_SEED_PARAM_LIMITS.caveDensity.min}
+                                  sliderMax={PLANET_SEED_PARAM_LIMITS.caveDensity.max}
+                                  sliderStep={0.1}
+                                  theme={isLight ? 'light' : 'dark'}
+                                  onChangeValue={(v) =>
+                                    updateActivePlanetConfig({ caveDensity: v })
+                                  }
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>晶矿丰度 (0~5.0)</span>
                                 <NumericCadInput
                                   value={activePlanetTile.config.crystalRichness}
-                                  sliderMin={0}
-                                  sliderMax={3}
+                                  minValid={PLANET_SEED_PARAM_LIMITS.crystalRichness.min}
+                                  maxValid={PLANET_SEED_PARAM_LIMITS.crystalRichness.max}
+                                  sliderMin={PLANET_SEED_PARAM_LIMITS.crystalRichness.min}
+                                  sliderMax={PLANET_SEED_PARAM_LIMITS.crystalRichness.max}
                                   sliderStep={0.05}
+                                  theme={isLight ? 'light' : 'dark'}
                                   onChangeValue={(v) =>
                                     updateActivePlanetConfig({ crystalRichness: v })
                                   }
                                 />
                               </label>
+                              <div className="flex flex-col gap-1 justify-end">
+                                <span className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>奇观地貌</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateActivePlanetConfig({ hasArch: !activePlanetTile.config.hasArch })
+                                  }
+                                  className={`h-7 px-2.5 rounded-xs border text-xs cursor-pointer ${
+                                    activePlanetTile.config.hasArch
+                                      ? isLight
+                                        ? 'border-amber-600 bg-amber-500 text-white font-semibold'
+                                        : 'border-amber-300 bg-amber-500/30 text-amber-100 font-semibold'
+                                      : isLight
+                                        ? 'border-slate-300 bg-white text-slate-700'
+                                        : 'border-slate-700 bg-[#0b111e] text-slate-400'
+                                  }`}
+                                >
+                                  天然岩拱：{activePlanetTile.config.hasArch ? '开启' : '关闭'}
+                                </button>
+                              </div>
                             </div>
 
                             <div>
@@ -2808,6 +2926,25 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             {activeSubmenu === 'help' && <TitleHelpView appearanceMode={appearanceMode} />}
           </div>
         </div>
+      )}
+
+      {architectureModalOpen && titleArchitectureSnapshot && (
+        <ArchitectureObservatoryModal
+          open={architectureModalOpen}
+          snapshot={titleArchitectureSnapshot}
+          appearanceMode={appearanceMode}
+          onToggleSubsystem={
+            onUpdateConfig
+              ? (id: SimulationSubsystemId) => {
+                  const resolved = resolveSimSubsystems(config?.simSubsystems);
+                  onUpdateConfig({
+                    simSubsystems: { ...resolved, [id]: !resolved[id] },
+                  });
+                }
+              : undefined
+          }
+          onClose={() => setArchitectureModalOpen(false)}
+        />
       )}
     </div>
   );

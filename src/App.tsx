@@ -83,7 +83,12 @@ import {
 } from './engine/renderStyle';
 import { DEFAULT_ATMOS_CONFIG } from './engine/atmosphere';
 import { DEFAULT_THERMAL_CONFIG } from './engine/thermal';
-import { resolveSimSubsystems } from './engine/perfMonitor';
+import {
+  resolveSimSubsystems,
+  SimulationSubsystemId,
+} from './engine/perfMonitor';
+import { buildSelfArchitectureSnapshot } from './engine/selfArchitectureModel';
+import { ArchitectureObservatoryModal } from './components/ArchitectureObservatoryModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import {
   BottomParameterBench,
@@ -453,6 +458,7 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [seedModalOpen, setSeedModalOpen] = useState(false);
+  const [architectureOpen, setArchitectureOpen] = useState(false);
   const [leftDockOpen, setLeftDockOpen] = useState<boolean>(
     () => loadStoredPrefs().leftDockOpen ?? true,
   );
@@ -994,6 +1000,7 @@ export default function App() {
     Boolean(browserAdapt.nativeMenuPanel) ||
     shareModalOpen ||
     seedModalOpen ||
+    architectureOpen ||
     mapsOpen ||
     Boolean(mobileSheet);
 
@@ -1806,6 +1813,10 @@ export default function App() {
           handleStopDirectorPreview();
           return;
         }
+        if (architectureOpen) {
+          setArchitectureOpen(false);
+          return;
+        }
         if (mapsOpen) {
           setMapsOpen(false);
           return;
@@ -1856,6 +1867,9 @@ export default function App() {
       } else if (e.code === 'F3' || e.code === 'Backquote') {
         e.preventDefault();
         handleToggleDebug();
+      } else if (e.code === 'F8') {
+        e.preventDefault();
+        setArchitectureOpen((prev) => !prev);
       } else if (e.code === 'KeyB') {
         e.preventDefault();
         setSeedModalOpen((prev) => !prev);
@@ -2007,6 +2021,7 @@ export default function App() {
     handleToggleIconOnlyMode,
     handleUndo,
     handleUpdateConfig,
+    architectureOpen,
     mapsOpen,
     rightTab,
     seedModalOpen,
@@ -2086,6 +2101,18 @@ export default function App() {
       DEFAULT_SEED_CONFIG;
     return buildNewTabLaunchUrl(cfg, tabHandoffIdRef.current);
   }, [launchParams.seedConfig, seedVersion]);
+
+  const inGameArchSnapshot = useMemo(() => {
+    if (phase !== 'playing' || !architectureOpen) return null;
+    return buildSelfArchitectureSnapshot({
+      runtimePhase: 'playing',
+      seedConfig: currentSeedConfig,
+      sandboxConfig: config,
+      telemetry,
+      perfSnapshot: telemetry.perf,
+      backendInfo: telemetry.backendInfo,
+    });
+  }, [architectureOpen, config, currentSeedConfig, phase, telemetry]);
 
   const renderSystemSettingsContent = (onCloseCallback: () => void): React.ReactNode => (
     <SystemSettingsPanel
@@ -2579,6 +2606,8 @@ export default function App() {
           onToggleMetabolism={() => selectRightTab('metabolism')}
           onToggleCompanion={() => selectRightTab('companion')}
           onToggleDebug={handleToggleDebug}
+          architectureOpen={architectureOpen}
+          onToggleArchitecture={() => setArchitectureOpen((v) => !v)}
           onToggleTouch={handleToggleTouch}
           onUndo={handleUndo}
           onRedo={handleRedo}
@@ -3428,6 +3457,24 @@ export default function App() {
           onLoadSlot={handleLoadSlot}
           onDeleteSlot={handleDeleteSlot}
           onClose={() => setSeedModalOpen(false)}
+        />
+      )}
+
+      {phase === 'playing' && architectureOpen && inGameArchSnapshot && (
+        <ArchitectureObservatoryModal
+          open={architectureOpen}
+          snapshot={inGameArchSnapshot}
+          appearanceMode="dark"
+          onToggleSubsystem={(id: SimulationSubsystemId) => {
+            const resolved = resolveSimSubsystems(configRef.current.simSubsystems);
+            handleUpdateConfig({
+              simSubsystems: { ...resolved, [id]: !resolved[id] },
+            });
+          }}
+          onToggleSimPause={() =>
+            handleUpdateConfig({ simPaused: !configRef.current.simPaused })
+          }
+          onClose={() => setArchitectureOpen(false)}
         />
       )}
 

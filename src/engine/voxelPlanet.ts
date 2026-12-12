@@ -6288,3 +6288,78 @@ export function computeTilePlanetPreview(config: PlanetSeedConfig): PlanetPrevie
 
   return { atmoColor: atmo, oceanColor: ocean, landColor: land, ridgeColor: ridge };
 }
+
+export type PlanetPreviewAlgorithmId =
+  | 'tectonic_pbr'
+  | 'cyclone_aurora'
+  | 'magma_caldera'
+  | 'voxel_contour'
+  | 'cryo_crystal'
+  | 'ringed_cavern';
+
+export interface PlanetPreviewAlgorithmMeta {
+  id: PlanetPreviewAlgorithmId;
+  label: string;
+  shortLabel: string;
+  desc: string;
+  accentHex: string;
+}
+
+export const PLANET_PREVIEW_ALGORITHMS: readonly PlanetPreviewAlgorithmMeta[] = [
+  {
+    id: 'tectonic_pbr',
+    label: '多阶板块光影',
+    shortLabel: '板块PBR',
+    desc: '域扭曲多阶分形山脊、深浅海盆镜面高光与极地冰盖',
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'cyclone_aurora',
+    label: '气旋云带极光',
+    shortLabel: '气旋极光',
+    desc: '科里奥利螺旋气旋云层投影、两极霓虹极光与暗面生物荧光',
+    accentHex: '#34d399',
+  },
+  {
+    id: 'magma_caldera',
+    label: '熔岩裂谷热场',
+    shortLabel: '熔岩热场',
+    desc: '高温玄武岩裂谷岩浆河、陨坑熔池与昼夜暗面自发光热辐射',
+    accentHex: '#f97316',
+  },
+  {
+    id: 'voxel_contour',
+    label: '阶梯体素CAD',
+    shortLabel: '体素CAD',
+    desc: '按体素分辨率量化地形阶梯、等高线与球面经纬测量网',
+    accentHex: '#fbbf24',
+  },
+  {
+    id: 'cryo_crystal',
+    label: '极寒晶簇尖塔',
+    shortLabel: '冰晶尖塔',
+    desc: '裂隙冰壳折射层、沿山脊拔地而起的径向晶簇与冷青虹彩边缘',
+    accentHex: '#a78bfa',
+  },
+  {
+    id: 'ringed_cavern',
+    label: '溶洞星环天体',
+    shortLabel: '溶洞星环',
+    desc: '喀斯特地下溶洞深坑透视、冰尘倾角行星环与伴飞微卫星',
+    accentHex: '#22d3ee',
+  },
+];
+
+export const PLANET_SEED_PARAM_LIMITS = {
+  radius: { min: 0.5, max: 100000 },
+  voxelRadius: { min: 6, max: 500000000 },
+  continentAmp: { min: 0, max: 24 },
+  ridgeAmp: { min: 0, max: 24 },
+  ridgeFreq: { min: 0.2, max: 16 },
+  waterFill: { min: 0, max: 5.0 },
+  craterCount: { min: 0, max: 120 },
+  craterDepth: { min: 0, max: 25 },
+  caveDensity: { min: 0, max: 6.0 },
+  crystalRichness: { min: 0, max: 5.0 },
+} as const;
+

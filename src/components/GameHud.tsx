@@ -11,6 +11,7 @@ import {
   Clapperboard,
   Cloud,
   Compass,
+  Cpu,
   Crosshair,
   Droplets,
   ExternalLink,
@@ -192,6 +193,8 @@ export interface TopCommandBarProps {
   onToggleMetabolism: () => void;
   onToggleCompanion: () => void;
   onToggleDebug: () => void;
+  architectureOpen?: boolean;
+  onToggleArchitecture?: () => void;
   onToggleTouch: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -232,6 +235,8 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onToggleMetabolism,
   onToggleCompanion,
   onToggleDebug,
+  architectureOpen = false,
+  onToggleArchitecture,
   onToggleTouch,
   onUndo,
   onRedo,
@@ -1182,6 +1187,31 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <Terminal className="w-3.5 h-3.5 shrink-0" />
           {!iconOnlyMode && <span>性能/体素 [F3]</span>}
         </button>
+
+        {onToggleArchitecture && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-architecture-btn"
+            aria-pressed={architectureOpen}
+            aria-label="系统架构蓝图"
+            title="打开自举式引擎架构观测台：计算机底层 / 精密机械 / 实时瓶颈热力图 (F8)"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleArchitecture();
+            }}
+            className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            } ${
+              architectureOpen
+                ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
+                : 'border-cyan-500/45 bg-[#0d1526] text-cyan-200 hover:border-cyan-300'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            {!iconOnlyMode && <span>系统架构</span>}
+          </button>
+        )}
 
         <button
           type="button"

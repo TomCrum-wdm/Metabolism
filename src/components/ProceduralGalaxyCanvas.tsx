@@ -21,6 +21,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { NumericCadInput } from './NumericCadInput';
 import {
   clamp3DOrientation,
   clampArmParameters,
@@ -1465,134 +1466,159 @@ export const ProceduralGalaxyCanvas: React.FC<ProceduralGalaxyCanvasProps> = ({
                 </div>
               </div>
 
-              {/* 3D Attitude Sliders */}
+              {/* 3D Attitude Sliders (Unified Advanced Touch-Strips) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-medium">
                     <span>3D 俯仰角度 (Pitch Tilt)</span>
                     <span className="font-mono-tabular font-bold text-amber-400">{pitchDeg}°</span>
                   </div>
-                  <input
-                    type="range"
-                    min="-90"
-                    max="90"
-                    step="1"
+                  <NumericCadInput
                     value={pitchDeg}
-                    onChange={(e) => setPitchDeg(parseInt(e.target.value, 10))}
-                    className="w-full accent-amber-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+                    minValid={-90}
+                    maxValid={90}
+                    integer
+                    unit="°"
+                    ariaLabel="3D俯仰角度"
+                    sliderMin={-90}
+                    sliderMax={90}
+                    sliderStep={1}
+                    accentColor="#f59e0b"
+                    theme={isLight ? 'light' : 'dark'}
+                    presets={[
+                      { label: '-90°', value: -90 },
+                      { label: '-22°', value: -22 },
+                      { label: '0°', value: 0 },
+                      { label: '45°', value: 45 },
+                    ]}
+                    onChangeValue={(v) => setPitchDeg(v)}
                   />
-                  <div className="flex justify-between text-[9px] opacity-60 font-mono-tabular">
-                    <span>-90° 侧切刃面</span>
-                    <span>-22° 经典仰角</span>
-                    <span>0° 俯视</span>
-                    <span>+90° 仰视</span>
-                  </div>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-medium">
                     <span>3D 偏航航向 (Yaw Azimuth)</span>
                     <span className="font-mono-tabular font-bold text-cyan-400">{yawDeg}°</span>
                   </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="360"
-                    step="1"
+                  <NumericCadInput
                     value={yawDeg}
-                    onChange={(e) => setYawDeg(parseInt(e.target.value, 10))}
-                    className="w-full accent-cyan-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+                    minValid={0}
+                    maxValid={360}
+                    integer
+                    unit="°"
+                    ariaLabel="3D偏航航向"
+                    sliderMin={0}
+                    sliderMax={360}
+                    sliderStep={1}
+                    accentColor="#22d3ee"
+                    theme={isLight ? 'light' : 'dark'}
+                    presets={[
+                      { label: '0°', value: 0 },
+                      { label: '90°', value: 90 },
+                      { label: '180°', value: 180 },
+                      { label: '270°', value: 270 },
+                    ]}
+                    onChangeValue={(v) => setYawDeg(v)}
                   />
-                  <div className="flex justify-between text-[9px] opacity-60 font-mono-tabular">
-                    <span>0° 正面</span>
-                    <span>90° 右侧</span>
-                    <span>180° 背面</span>
-                    <span>270° 左侧</span>
-                  </div>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-medium">
                     <span>3D 滚转倾斜 (Roll Bank)</span>
                     <span className="font-mono-tabular font-bold text-fuchsia-400">{rollDeg}°</span>
                   </div>
-                  <input
-                    type="range"
-                    min="-180"
-                    max="180"
-                    step="2"
+                  <NumericCadInput
                     value={rollDeg}
-                    onChange={(e) => setRollDeg(parseInt(e.target.value, 10))}
-                    className="w-full accent-fuchsia-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+                    minValid={-180}
+                    maxValid={180}
+                    integer
+                    unit="°"
+                    ariaLabel="3D滚转倾斜"
+                    sliderMin={-180}
+                    sliderMax={180}
+                    sliderStep={2}
+                    accentColor="#e879f9"
+                    theme={isLight ? 'light' : 'dark'}
+                    presets={[
+                      { label: '-90°', value: -90 },
+                      { label: '0°', value: 0 },
+                      { label: '90°', value: 90 },
+                    ]}
+                    onChangeValue={(v) => setRollDeg(v)}
                   />
-                  <div className="flex justify-between text-[9px] opacity-60 font-mono-tabular">
-                    <span>-180° 反转</span>
-                    <span>0° 水平</span>
-                    <span>+180° 翻转</span>
-                  </div>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-medium">
                     <span>星盘立体厚度 (Scale Height)</span>
                     <span className="font-mono-tabular font-bold text-emerald-400">{(diskThickness * 100).toFixed(0)}%</span>
                   </div>
-                  <input
-                    type="range"
-                    min="0.01"
-                    max="0.40"
-                    step="0.01"
+                  <NumericCadInput
                     value={diskThickness}
-                    onChange={(e) => setDiskThickness(parseFloat(e.target.value))}
-                    className="w-full accent-emerald-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+                    minValid={0.01}
+                    maxValid={0.4}
+                    ariaLabel="星盘立体厚度"
+                    sliderMin={0.01}
+                    sliderMax={0.4}
+                    sliderStep={0.01}
+                    accentColor="#34d399"
+                    theme={isLight ? 'light' : 'dark'}
+                    presets={[
+                      { label: '0.02', value: 0.02 },
+                      { label: '0.10', value: 0.1 },
+                      { label: '0.25', value: 0.25 },
+                    ]}
+                    onChangeValue={(v) => setDiskThickness(v)}
                   />
-                  <div className="flex justify-between text-[9px] opacity-60 font-mono-tabular">
-                    <span>1% 极薄</span>
-                    <span>10% 真实星盘</span>
-                    <span>40% 饱满</span>
-                  </div>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-medium">
                     <span>银心核球立体突起高度</span>
                     <span className="font-mono-tabular font-bold text-yellow-400">{(coreHeight * 100).toFixed(0)}%</span>
                   </div>
-                  <input
-                    type="range"
-                    min="0.10"
-                    max="0.60"
-                    step="0.02"
+                  <NumericCadInput
                     value={coreHeight}
-                    onChange={(e) => setCoreHeight(parseFloat(e.target.value))}
-                    className="w-full accent-yellow-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+                    minValid={0.1}
+                    maxValid={0.6}
+                    ariaLabel="银心核球高度"
+                    sliderMin={0.1}
+                    sliderMax={0.6}
+                    sliderStep={0.02}
+                    accentColor="#eab308"
+                    theme={isLight ? 'light' : 'dark'}
+                    presets={[
+                      { label: '0.15', value: 0.15 },
+                      { label: '0.32', value: 0.32 },
+                      { label: '0.55', value: 0.55 },
+                    ]}
+                    onChangeValue={(v) => setCoreHeight(v)}
                   />
-                  <div className="flex justify-between text-[9px] opacity-60 font-mono-tabular">
-                    <span>10% 平坦</span>
-                    <span>32% 丰满核球</span>
-                    <span>60% 巨型球体</span>
-                  </div>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-medium">
                     <span>广角透视系数 (Perspective FOV)</span>
                     <span className="font-mono-tabular font-bold text-sky-400">{fovFactor.toFixed(2)}x</span>
                   </div>
-                  <input
-                    type="range"
-                    min="0.30"
-                    max="1.80"
-                    step="0.05"
+                  <NumericCadInput
                     value={fovFactor}
-                    onChange={(e) => setFovFactor(parseFloat(e.target.value))}
-                    className="w-full accent-sky-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+                    minValid={0.3}
+                    maxValid={1.8}
+                    unit="x"
+                    ariaLabel="广角透视系数"
+                    sliderMin={0.3}
+                    sliderMax={1.8}
+                    sliderStep={0.05}
+                    accentColor="#38bdf8"
+                    theme={isLight ? 'light' : 'dark'}
+                    presets={[
+                      { label: '0.35', value: 0.35 },
+                      { label: '0.85', value: 0.85 },
+                      { label: '1.5', value: 1.5 },
+                    ]}
+                    onChangeValue={(v) => setFovFactor(v)}
                   />
-                  <div className="flex justify-between text-[9px] opacity-60 font-mono-tabular">
-                    <span>0.3 正交</span>
-                    <span>0.85 真实广角</span>
-                    <span>1.8 超透视</span>
-                  </div>
                 </div>
               </div>
             </div>
@@ -1659,67 +1685,77 @@ export const ProceduralGalaxyCanvas: React.FC<ProceduralGalaxyCanvasProps> = ({
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-medium">
                     <span>旋臂对数紧度 (Twist)</span>
                     <span className="font-mono-tabular font-bold text-amber-400">{armTwist.toFixed(1)} rad</span>
                   </div>
-                  <input
-                    type="range"
-                    min="1.0"
-                    max="5.5"
-                    step="0.1"
+                  <NumericCadInput
                     value={armTwist}
-                    onChange={(e) => setArmTwist(parseFloat(e.target.value))}
-                    className="w-full accent-amber-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+                    minValid={1.0}
+                    maxValid={5.5}
+                    unit="rad"
+                    ariaLabel="旋臂对数紧度"
+                    sliderMin={1.0}
+                    sliderMax={5.5}
+                    sliderStep={0.1}
+                    accentColor="#f59e0b"
+                    theme={isLight ? 'light' : 'dark'}
+                    presets={[
+                      { label: '1.2', value: 1.2 },
+                      { label: '3.2', value: 3.2 },
+                      { label: '5.0', value: 5.0 },
+                    ]}
+                    onChangeValue={(v) => setArmTwist(v)}
                   />
-                  <div className="flex justify-between text-[9px] opacity-60 font-mono-tabular">
-                    <span>1.0 开敞</span>
-                    <span>3.2 双棒</span>
-                    <span>5.5 紧卷</span>
-                  </div>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-medium">
                     <span>旋臂星尘宽度 (Spread)</span>
                     <span className="font-mono-tabular font-bold text-emerald-400">{(armSpread * 100).toFixed(0)}%</span>
                   </div>
-                  <input
-                    type="range"
-                    min="0.04"
-                    max="0.22"
-                    step="0.01"
+                  <NumericCadInput
                     value={armSpread}
-                    onChange={(e) => setArmSpread(parseFloat(e.target.value))}
-                    className="w-full accent-emerald-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+                    minValid={0.04}
+                    maxValid={0.22}
+                    ariaLabel="旋臂星尘宽度"
+                    sliderMin={0.04}
+                    sliderMax={0.22}
+                    sliderStep={0.01}
+                    accentColor="#10b981"
+                    theme={isLight ? 'light' : 'dark'}
+                    presets={[
+                      { label: '0.05', value: 0.05 },
+                      { label: '0.11', value: 0.11 },
+                      { label: '0.20', value: 0.2 },
+                    ]}
+                    onChangeValue={(v) => setArmSpread(v)}
                   />
-                  <div className="flex justify-between text-[9px] opacity-60 font-mono-tabular">
-                    <span>4% 细束</span>
-                    <span>11% 均衡</span>
-                    <span>22% 弥散</span>
-                  </div>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-medium">
                     <span>银心核球半径 (Core Radius)</span>
                     <span className="font-mono-tabular font-bold text-fuchsia-400">{(coreRadius * 100).toFixed(0)}%</span>
                   </div>
-                  <input
-                    type="range"
-                    min="0.18"
-                    max="0.50"
-                    step="0.02"
+                  <NumericCadInput
                     value={coreRadius}
-                    onChange={(e) => setCoreRadius(parseFloat(e.target.value))}
-                    className="w-full accent-fuchsia-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+                    minValid={0.18}
+                    maxValid={0.5}
+                    ariaLabel="银心核球半径"
+                    sliderMin={0.18}
+                    sliderMax={0.5}
+                    sliderStep={0.02}
+                    accentColor="#e879f9"
+                    theme={isLight ? 'light' : 'dark'}
+                    presets={[
+                      { label: '0.20', value: 0.2 },
+                      { label: '0.35', value: 0.35 },
+                      { label: '0.48', value: 0.48 },
+                    ]}
+                    onChangeValue={(v) => setCoreRadius(v)}
                   />
-                  <div className="flex justify-between text-[9px] opacity-60 font-mono-tabular">
-                    <span>18% 致密</span>
-                    <span>35% 经典棒核</span>
-                    <span>50% 巨核</span>
-                  </div>
                 </div>
               </div>
             </div>

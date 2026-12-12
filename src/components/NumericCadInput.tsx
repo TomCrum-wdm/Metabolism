@@ -34,6 +34,8 @@ interface NumericCadInputProps {
   defaultSnapMode?: SliderSnapMode;
   defaultSpeed?: SliderSpeedPreset;
   requireInputUnlock?: boolean;
+  accentColor?: string;
+  theme?: 'dark' | 'light';
 }
 
 export function formatCadNumber(v: number): string {
@@ -69,6 +71,8 @@ export const NumericCadInput: React.FC<NumericCadInputProps> = ({
   defaultSnapMode,
   defaultSpeed,
   requireInputUnlock,
+  accentColor = '#38bdf8',
+  theme = 'dark',
 }) => {
   const [text, setText] = useState<string>(() => formatCadNumber(value));
   const [focused, setFocused] = useState(false);
@@ -150,7 +154,9 @@ export const NumericCadInput: React.FC<NumericCadInputProps> = ({
         className={`inline-flex items-center border rounded-xs transition-colors ${
           inputUnlocked
             ? 'border-emerald-400/90 bg-[#050a14]'
-            : 'border-slate-700/90 bg-[#050810] focus-within:border-sky-400'
+            : theme === 'light'
+              ? 'border-slate-300 bg-white focus-within:border-sky-600'
+              : 'border-slate-700/90 bg-[#050810] focus-within:border-sky-400'
         }`}
       >
         {requiresUnlock && (
@@ -287,11 +293,21 @@ export const NumericCadInput: React.FC<NumericCadInputProps> = ({
             }
           }}
           className={`cad-num w-full min-w-0 bg-transparent px-1.5 py-0.5 text-[11px] font-mono-tabular focus:outline-none text-right ${
-            isKeyboardLocked ? 'text-slate-200 select-none cursor-default' : 'text-slate-100'
+            isKeyboardLocked
+              ? theme === 'light'
+                ? 'text-slate-800 select-none cursor-default'
+                : 'text-slate-200 select-none cursor-default'
+              : theme === 'light'
+                ? 'text-slate-950'
+                : 'text-slate-100'
           }`}
         />
         {unit && (
-          <span className="pr-1 text-[10px] font-mono-tabular text-slate-400 select-none shrink-0">
+          <span
+            className={`pr-1 text-[10px] font-mono-tabular select-none shrink-0 ${
+              theme === 'light' ? 'text-slate-600' : 'text-slate-400'
+            }`}
+          >
             {unit}
           </span>
         )}
@@ -338,6 +354,7 @@ export const NumericCadInput: React.FC<NumericCadInputProps> = ({
           presets={presets}
           defaultSnapMode={defaultSnapMode}
           defaultSpeed={defaultSpeed}
+          accentColor={accentColor}
           requestedPanelMode={requestedMode}
           externalWorkbenchOpen={workbenchOpen}
           onExternalWorkbenchOpenChange={(open) => {

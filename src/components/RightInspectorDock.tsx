@@ -1,10 +1,12 @@
 import React from 'react';
 import { PagedScrollContainer } from './PagedScrollbar';
 import {
+  Activity,
   BookOpen,
   Cloud,
   Compass,
   FlaskConical,
+  Orbit,
   SlidersHorizontal,
   Terminal,
   Wrench,
@@ -12,6 +14,8 @@ import {
 import { SandboxConfig } from '../engine/webgpuScene';
 
 export type RightInspectorTab =
+  | 'observatory'
+  | 'gravity'
   | 'system'
   | 'debug'
   | 'metabolism'
@@ -38,6 +42,20 @@ const RAIL_ITEMS: ReadonlyArray<{
   activeAccent: string;
   icon: React.ReactNode;
 }> = [
+  {
+    id: 'observatory',
+    label: '观测',
+    hint: '星球系统演化观测台：板块碰撞热图、因果通量网络、深时曲线',
+    activeAccent: 'border-cyan-400 bg-cyan-950/75 text-cyan-200',
+    icon: <Activity className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'gravity',
+    label: '引力',
+    hint: '行星引力沙盘：等势线、拉格朗日点/洛希圈、潮汐解体、吸积成星与 E↔L 物理分界',
+    activeAccent: 'border-cyan-400 bg-cyan-950/75 text-cyan-200',
+    icon: <Orbit className="w-4 h-4 shrink-0" />,
+  },
   {
     id: 'system',
     label: '系统',

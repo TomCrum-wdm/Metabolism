@@ -47,6 +47,12 @@ import {
 } from '../engine/galaxyMorphology';
 import { PlanetSaveSummary } from '../engine/persistence';
 import { PlanetTileItem, TitleAppearanceMode } from '../engine/seedTiles';
+import {
+  deriveAstrophysicsFromGalaxySlot,
+  deriveSeedConfigFromGalaxyBody,
+  evaluateStellarAstrophysics,
+  HZ_STATUS_META,
+} from '../engine/stellarAstrophysics';
 import { hashSeedString, PlanetSeedConfig } from '../engine/voxelPlanet';
 import { PlanetPreviewDisc } from './DesktopLiveTileCard';
 
@@ -964,6 +970,48 @@ export const ProceduralGalaxyCanvas: React.FC<ProceduralGalaxyCanvasProps> = ({
 
   const activeSlot =
     projectedSystems.find((s) => s.id === activePlanetTile?.id) ?? projectedSystems[0];
+
+  const [galaxyPreviewAgeGa, setGalaxyPreviewAgeGa] = useState<number | null>(null);
+  useEffect(() => {
+    setGalaxyPreviewAgeGa(null);
+  }, [activeSlot?.id]);
+
+  const activeAstroContext = useMemo(() => {
+    const slot = activeSlot;
+    if (!slot) {
+      return {
+        spectralClass: 'G2V 黄矮星 (类日星)',
+        armLabel: '猎户旋臂',
+        radialNorm: 0.55,
+        seed: planetConfigForLaunch.seed,
+      };
+    }
+    return {
+      spectralClass: slot.spectralClass,
+      armLabel: slot.armLabel,
+      radialNorm: Math.min(1, Math.hypot(slot.normX, slot.normY)),
+      seed: slot.planetTile.config.seed,
+    };
+  }, [activeSlot, planetConfigForLaunch.seed]);
+
+  const activeAstroDerived = useMemo(
+    () => deriveAstrophysicsFromGalaxySlot(activeAstroContext),
+    [activeAstroContext],
+  );
+
+  const effectivePreviewAgeGa = galaxyPreviewAgeGa ?? activeAstroDerived.recommendedAgeGa;
+
+  const activeAstroSnap = useMemo(
+    () => evaluateStellarAstrophysics(activeAstroDerived, effectivePreviewAgeGa, 1.0, 1.0),
+    [activeAstroDerived, effectivePreviewAgeGa],
+  );
+
+  const mappedLaunchConfig = useMemo(
+    () => deriveSeedConfigFromGalaxyBody(planetConfigForLaunch, activeAstroContext),
+    [planetConfigForLaunch, activeAstroContext],
+  );
+
+  const activeHzBadge = HZ_STATUS_META[activeAstroSnap.hzStatus];
 
   // Zoom helpers
   const handleZoomIn = () => {
@@ -2138,35 +2186,88 @@ export const ProceduralGalaxyCanvas: React.FC<ProceduralGalaxyCanvasProps> = ({
 
         {/* Selected Star System Telemetry Card (Lower Left Overlay) */}
         <div
-          className={`absolute left-3 bottom-3 flex items-center gap-3 rounded-xl border px-3.5 py-2 backdrop-blur-md shadow-lg pointer-events-auto z-10 ${
+          data-testid="galaxy-selected-astro-card"
+          className={`absolute left-3 bottom-3 flex items-center gap-3 rounded-sm border px-3 py-2 backdrop-blur-md shadow-lg pointer-events-auto z-10 ${
             isLight
               ? 'border-indigo-300 bg-white/95 text-slate-900'
-              : 'border-white/20 bg-[#09061d]/90 text-slate-100'
+              : 'border-white/20 bg-[#09061d]/92 text-slate-100'
           }`}
         >
-          <PlanetPreviewDisc config={planetConfigForLaunch} size={44} />
-          <div className="text-[11px] leading-snug">
-            <div className="font-bold flex items-center gap-1.5">
+          <PlanetPreviewDisc config={mappedLaunchConfig} size={44} />
+          <div className="text-[11px] leading-snug space-y-0.5">
+            <div className="font-bold flex items-center gap-1.5 flex-wrap">
               <span className="text-sm">{activePlanetTile?.title ?? '选定天体'}</span>
-              <span className={`font-mono-tabular text-[11px] ${isLight ? 'text-indigo-700 font-semibold' : 'text-yellow-300'}`}>
-                #{planetConfigForLaunch.seed}
+              <span className={`font-mono-tabular text-[10.5px] ${isLight ? 'text-indigo-700 font-semibold' : 'text-yellow-300'}`}>
+                #{mappedLaunchConfig.seed}
+              </span>
+              <span
+                className={`px-1 py-0.5 rounded-xs border text-[9px] font-mono-tabular ${activeHzBadge.toneClass}`}
+                title={`宜居带 ${activeAstroSnap.conservativeInnerAu.toFixed(2)}–${activeAstroSnap.conservativeOuterAu.toFixed(2)} AU`}
+              >
+                {activeHzBadge.glyph} {activeHzBadge.label}
               </span>
             </div>
-            <div className={`font-mono-tabular mt-0.5 ${isLight ? 'text-sky-700' : 'text-cyan-300'}`}>
-              R₀={planetConfigForLaunch.radius}m · 水圈 {Math.round(planetConfigForLaunch.waterFill * 100)}% · 精度{' '}
-              {planetConfigForLaunch.voxelRadius >= 1e6
-                ? `${(planetConfigForLaunch.voxelRadius / 1e6).toFixed(1)}M`
-                : `${(planetConfigForLaunch.voxelRadius / 1000).toFixed(0)}k`}块
+            <div className={`font-mono-tabular text-[10px] ${isLight ? 'text-sky-700' : 'text-cyan-300'}`}>
+              M★={activeAstroSnap.starMassSolar.toFixed(2)}M☉ · 轨道 {activeAstroSnap.orbitAu.toFixed(2)}AU · HZ {activeAstroSnap.conservativeInnerAu.toFixed(2)}–{activeAstroSnap.conservativeOuterAu.toFixed(2)}AU
+              {activeAstroSnap.binaryEnabled ? ' · 双星摄动' : ''}
             </div>
-            <div className={`text-[10px] truncate max-w-[240px] mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-              {activePlanetTile?.notes || '程序化恒星系与体素行星'}
+            <div className={`font-mono-tabular text-[9.5px] flex items-center gap-2 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+              <span>
+                L={activeAstroSnap.stellarLuminositySolar.toFixed(2)}L☉ · 潮汐热 {activeAstroSnap.tidalHeatTw.toFixed(0)}TW · 锁定 {(activeAstroSnap.tidalLockFraction * 100).toFixed(0)}%
+              </span>
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setGalaxyPreviewAgeGa(Math.max(0.1, Number((effectivePreviewAgeGa - 0.8).toFixed(2))))}
+                  className="px-1 rounded-xs border border-slate-600/70 hover:border-cyan-400 cursor-pointer"
+                  title="向早年演化拨回星龄 (-0.8 Ga)"
+                >
+                  -Ga
+                </button>
+                <span>{effectivePreviewAgeGa.toFixed(1)}Ga</span>
+                <button
+                  type="button"
+                  onClick={() => setGalaxyPreviewAgeGa(Math.min(11.5, Number((effectivePreviewAgeGa + 0.8).toFixed(2))))}
+                  className="px-1 rounded-xs border border-slate-600/70 hover:border-cyan-400 cursor-pointer"
+                  title="向深时推进星龄观察宜居带漂移 (+0.8 Ga)"
+                >
+                  +Ga
+                </button>
+              </span>
             </div>
+            {/* Inline Kopparapu Habitable Zone Drift Bar */}
+            {(() => {
+              const mapAu = (au: number) => {
+                const lo = Math.log10(0.05);
+                const hi = Math.log10(6.5);
+                return Math.max(0, Math.min(100, ((Math.log10(Math.max(0.05, au)) - lo) / (hi - lo)) * 100));
+              };
+              const hzStartPct = mapAu(activeAstroSnap.conservativeInnerAu);
+              const hzEndPct = Math.max(hzStartPct + 3, mapAu(activeAstroSnap.conservativeOuterAu));
+              const orbPct = mapAu(activeAstroSnap.orbitAu);
+              return (
+                <div
+                  data-testid="galaxy-hz-mini-bar"
+                  className="relative h-2 w-full rounded-xs border border-slate-700/70 bg-[#050810] overflow-hidden mt-0.5"
+                  title={`行星 ${activeAstroSnap.orbitAu.toFixed(2)} AU · HZ ${activeAstroSnap.conservativeInnerAu.toFixed(2)}–${activeAstroSnap.conservativeOuterAu.toFixed(2)} AU`}
+                >
+                  <div
+                    className="absolute inset-y-0 bg-emerald-500/45 border-x border-emerald-400/75"
+                    style={{ left: `${hzStartPct}%`, width: `${hzEndPct - hzStartPct}%` }}
+                  />
+                  <div
+                    className="absolute top-0 bottom-0 w-1 bg-amber-300"
+                    style={{ left: `calc(${orbPct}% - 2px)` }}
+                  />
+                </div>
+              );
+            })()}
           </div>
         </div>
 
         {/* Procedural Badge (Lower Right Overlay) */}
         <div
-          className={`absolute right-3 bottom-3 text-[10px] font-mono-tabular px-2.5 py-1 rounded-md border backdrop-blur-md pointer-events-none z-10 ${
+          className={`absolute right-3 bottom-3 text-[10px] font-mono-tabular px-2.5 py-1 rounded-xs border backdrop-blur-md pointer-events-none z-10 ${
             isLight
               ? 'border-indigo-200 bg-white/80 text-indigo-900'
               : 'border-indigo-400/25 bg-[#030210]/80 text-indigo-200'
@@ -2184,7 +2285,7 @@ export const ProceduralGalaxyCanvas: React.FC<ProceduralGalaxyCanvasProps> = ({
             aria-label="银河主种子"
             value={typeof seed === 'string' ? seed : String(seed)}
             onChange={(e) => onChangeSeedText(e.target.value)}
-            className={`flex-1 min-w-0 h-8 rounded-xl border px-3 text-xs font-mono-tabular focus:outline-none ${
+            className={`flex-1 min-w-0 h-8 rounded-xs border px-3 text-xs font-mono-tabular focus:outline-none ${
               isLight
                 ? 'border-indigo-300 bg-white text-slate-950 focus:border-indigo-600'
                 : 'border-indigo-400/35 bg-[#040314] text-indigo-100 focus:border-fuchsia-400'
@@ -2194,7 +2295,7 @@ export const ProceduralGalaxyCanvas: React.FC<ProceduralGalaxyCanvasProps> = ({
           <button
             type="button"
             onClick={onRandomSeed}
-            className={`h-8 px-3 rounded-xl border text-xs flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
+            className={`h-8 px-3 rounded-xs border text-xs flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
               isLight
                 ? 'border-fuchsia-400 bg-fuchsia-100 hover:bg-fuchsia-200 text-fuchsia-950 font-semibold'
                 : 'border-fuchsia-400/45 bg-fuchsia-950/60 hover:bg-fuchsia-900/70 text-fuchsia-100'
@@ -2208,12 +2309,13 @@ export const ProceduralGalaxyCanvas: React.FC<ProceduralGalaxyCanvasProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            data-testid="galaxy-launch-mapped-planet-btn"
             disabled={isGenerating}
-            onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
-            className="h-9 px-4 rounded-xl bg-gradient-to-r from-amber-300 via-fuchsia-400 to-cyan-300 hover:brightness-105 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer shadow-md transition-transform active:scale-95"
+            onClick={() => onGenerateAndEnter(mappedLaunchConfig)}
+            className="h-9 px-4 rounded-xs bg-gradient-to-r from-amber-300 via-fuchsia-400 to-cyan-300 hover:brightness-105 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer shadow-md transition-transform active:scale-95"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            <span>立即降落至星球 #{planetConfigForLaunch.seed}</span>
+            <span>立即降落至星球 #{mappedLaunchConfig.seed}</span>
           </button>
           {latestSave && (
             <button

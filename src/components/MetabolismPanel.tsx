@@ -73,7 +73,9 @@ interface MetabolismPanelProps {
   interiorCutawayEnabled?: boolean;
   onToggleInteriorCutaway?: () => void;
   onSetGeologicalConfig?: (partial: Partial<GeologicalEvolutionConfig>) => void;
-  onTriggerGeoEvent?: (kind: 'volcano' | 'quake' | 'uplift' | 'erosion') => void;
+  onTriggerGeoEvent?: (
+    kind: 'volcano' | 'quake' | 'uplift' | 'erosion' | 'hydrothermal',
+  ) => void;
   onRunDeepTimeEpoch?: (deltaMyr?: number) => void;
   onClose: () => void;
 }
@@ -676,6 +678,24 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
                     +{geologicalStats.upliftedVoxels} / -{geologicalStats.erodedVoxels}
                   </div>
                 </div>
+                <div className="rounded-xs border border-slate-800 bg-[#090d18] px-2 py-1">
+                  <div className="text-[9px] text-slate-400">地下岩浆房体素</div>
+                  <div className="text-xs font-semibold text-amber-300">
+                    {geologicalStats.magmaChamberVoxels ?? 0} 处
+                  </div>
+                </div>
+                <div className="rounded-xs border border-slate-800 bg-[#090d18] px-2 py-1">
+                  <div className="text-[9px] text-slate-400">深层含水溶洞</div>
+                  <div className="text-xs font-semibold text-sky-300">
+                    {geologicalStats.aquiferCavernVoxels ?? 0} 处
+                  </div>
+                </div>
+                <div className="rounded-xs border border-slate-800 bg-[#090d18] px-2 py-1">
+                  <div className="text-[9px] text-slate-400">热液矿脉 · 通量</div>
+                  <div className="text-xs font-semibold text-teal-300">
+                    {geologicalStats.hydrothermalVeinVoxels ?? 0} · {(geologicalStats.hydrothermalFluxRate ?? 0).toFixed(2)}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -808,11 +828,20 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
                   <Waves className="w-3 h-3 shrink-0" />
                   <span>大河雨季冲刷</span>
                 </button>
+                <button
+                  type="button"
+                  data-testid="geology-trigger-hydrothermal"
+                  onClick={() => onTriggerGeoEvent?.('hydrothermal')}
+                  className="col-span-2 h-6 px-2 rounded-xs border border-teal-500/60 bg-teal-950/35 hover:bg-teal-900/50 text-teal-200 text-[10px] flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3 shrink-0" />
+                  <span>触发深层热液重塑（岩浆房 · 溶洞 · 晶矿脉）</span>
+                </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5 pt-0.5 text-[10px] text-slate-300">
-                <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#090d18] px-2 py-1 cursor-pointer">
-                  <span className="truncate">FVM 构造/地貌</span>
+              <div className="grid grid-cols-3 gap-1 pt-0.5 text-[10px] text-slate-300">
+                <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#090d18] px-1.5 py-1 cursor-pointer">
+                  <span className="truncate">构造地貌</span>
                   <input
                     type="checkbox"
                     checked={geologicalConfig.tectonicEvolutionEnabled}
@@ -822,8 +851,8 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
                     className="accent-orange-400 shrink-0"
                   />
                 </label>
-                <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#090d18] px-2 py-1 cursor-pointer">
-                  <span className="truncate">降水 · 海洋耦合</span>
+                <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#090d18] px-1.5 py-1 cursor-pointer">
+                  <span className="truncate">降水海洋</span>
                   <input
                     type="checkbox"
                     checked={geologicalConfig.hydrologyCouplingEnabled}
@@ -831,6 +860,17 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
                       onSetGeologicalConfig?.({ hydrologyCouplingEnabled: e.target.checked })
                     }
                     className="accent-sky-400 shrink-0"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1 rounded-xs border border-slate-800/80 bg-[#090d18] px-1.5 py-1 cursor-pointer">
+                  <span className="truncate">热液流变</span>
+                  <input
+                    type="checkbox"
+                    checked={geologicalConfig.hydrothermalRheologyEnabled ?? true}
+                    onChange={(e) =>
+                      onSetGeologicalConfig?.({ hydrothermalRheologyEnabled: e.target.checked })
+                    }
+                    className="accent-teal-400 shrink-0"
                   />
                 </label>
               </div>

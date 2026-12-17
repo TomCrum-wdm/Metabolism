@@ -11,6 +11,7 @@ import {
   SmoothMeshAlgorithm,
 } from './renderStyle';
 import { encodeSeedCode, PlanetSeedConfig, VoxelPlanetSnapshot } from './voxelPlanet';
+import { PlanetaryLifecycleState } from './planetaryLifecycle';
 
 const DB_NAME = 'TerraSphereDB';
 const DB_VERSION = 2;
@@ -31,6 +32,7 @@ export interface PlanetSavePayload {
   gravityScale: number;
   sunElevationDeg: number;
   sunAzimuthDeg: number;
+  lifecycle?: PlanetaryLifecycleState;
 }
 
 export interface PlanetSaveSummary {

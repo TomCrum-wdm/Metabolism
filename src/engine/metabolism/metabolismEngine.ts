@@ -56,6 +56,7 @@ import {
   ActiveVolcanoSite,
   buildManualGeologicalEventOps,
   DEFAULT_GEOLOGICAL_EVOLUTION_CONFIG,
+  evaluateSubsurfaceHydrothermalAndRheology,
   evaluateTectonicAndFluvialCandidatesFromCpuGrid,
   evaluateTectonicCandidatesFromGpuBins,
   fractureFaultPorosityInFvmGrid,
@@ -246,6 +247,10 @@ export class MetabolismSimRunner {
   private erodedVoxels = 0;
   private volcanicConeVoxels = 0;
   private faultFractureVoxels = 0;
+  private magmaChamberVoxels = 0;
+  private aquiferCavernVoxels = 0;
+  private hydrothermalVeinVoxels = 0;
+  private hydrothermalFluxRate = 0;
   private seaLevelOffsetM = 0;
   private manualGeoEventSeq = 0;
   private lastGpuReadbackMs = -1000;
@@ -458,6 +463,10 @@ export class MetabolismSimRunner {
     this.erodedVoxels = 0;
     this.volcanicConeVoxels = 0;
     this.faultFractureVoxels = 0;
+    this.magmaChamberVoxels = 0;
+    this.aquiferCavernVoxels = 0;
+    this.hydrothermalVeinVoxels = 0;
+    this.hydrothermalFluxRate = 0;
     this.seaLevelOffsetM = 0;
     this.manualGeoEventSeq = 0;
   }
@@ -1212,6 +1221,10 @@ export class MetabolismSimRunner {
       this.seaLevelOffsetM = clamp(this.seaLevelOffsetM + geoRes.seaLevelDeltaM, -3.5, 3.5);
     }
 
+    if (typeof geoRes.hydrothermalFluxRate === 'number') {
+      this.hydrothermalFluxRate = geoRes.hydrothermalFluxRate;
+    }
+
     let appliedOps = 0;
     for (const op of geoRes.terrainOps) {
       onApplyTerrainOp(op);
@@ -1240,6 +1253,16 @@ export class MetabolismSimRunner {
         if (op.mode === 'carve') {
           this.pushGeoEvent('erosion', '水力下切侵蚀 · 大河峡谷与三角洲沉积', [op.wx, op.wy, op.wz]);
         }
+      } else if (op.reason === 'magma_chamber') {
+        this.magmaChamberVoxels++;
+        this.pushGeoEvent('magma_chamber', '地下岩浆房热熔扩张 · 底侵空腔重塑', [op.wx, op.wy, op.wz]);
+      } else if (op.reason === 'aquifer_karst') {
+        this.aquiferCavernVoxels++;
+        this.pushGeoEvent('aquifer', '深部含水层溶蚀 · 裂隙地下储水洞穴拓展', [op.wx, op.wy, op.wz]);
+      } else if (op.reason === 'hydrothermal_vein') {
+        this.hydrothermalVeinVoxels++;
+        this.totalMineralizedVoxels++;
+        this.pushGeoEvent('hydrothermal', '热液循环混合成矿 · 晶体矿脉沉淀', [op.wx, op.wy, op.wz]);
       } else if (op.reason === 'acid_etch') {
         this.totalCorrodedVoxels++;
       } else {
@@ -1266,10 +1289,10 @@ export class MetabolismSimRunner {
   }
 
   /**
-   * Triggers an immediate FVM-coupled geological morphogenesis event (volcano, quake, plateau uplift, or fluvial erosion).
+   * Triggers an immediate FVM-coupled geological morphogenesis event (volcano, quake, plateau uplift, fluvial erosion, or subsurface hydrothermal remodeling).
    */
   public triggerGeologicalEvent(
-    kind: 'volcano' | 'quake' | 'uplift' | 'erosion',
+    kind: 'volcano' | 'quake' | 'uplift' | 'erosion' | 'hydrothermal',
     planet: VoxelPlanet,
     worldPos?: readonly [number, number, number],
     onApplyTerrainOp?: (op: GeologicalTerrainOp) => void,
@@ -1327,10 +1350,11 @@ export class MetabolismSimRunner {
       this.stepOnce(this.fixedDtSec);
     }
 
-    const cycle: ReadonlyArray<'uplift' | 'volcano' | 'quake' | 'erosion'> = [
+    const cycle: ReadonlyArray<'uplift' | 'volcano' | 'quake' | 'erosion' | 'hydrothermal'> = [
       'uplift',
       'erosion',
       'volcano',
+      'hydrothermal',
       'quake',
     ];
     let opsApplied = 0;
@@ -1456,10 +1480,25 @@ export class MetabolismSimRunner {
           this.getCurrentStepIndex(),
         );
 
-    const combinedHotspots = [...evalRes.hotspots, ...geoRes.hotspots].slice(0, 6);
+    const subHydroRes = evaluateSubsurfaceHydrothermalAndRheology(
+      this.grid,
+      planet,
+      this.geologicalConfig,
+      this.tectonicAccumulator ?? undefined,
+      elapsed,
+    );
+
+    const combinedHotspots = [
+      ...evalRes.hotspots,
+      ...geoRes.hotspots,
+      ...subHydroRes.hotspots,
+    ].slice(0, 6);
     this.activeThermalHotspotsCount = combinedHotspots.length;
     let peak = evalRes.peakDeltaC;
     for (const h of geoRes.hotspots) {
+      if (h.deltaC > peak) peak = h.deltaC;
+    }
+    for (const h of subHydroRes.hotspots) {
       if (h.deltaC > peak) peak = h.deltaC;
     }
     this.peakExothermicDeltaC = peak;
@@ -1481,6 +1520,14 @@ export class MetabolismSimRunner {
 
     appliedOps += this.commitGeoOutput(
       geoRes,
+      planet,
+      onApplyHotspots,
+      onApplyMineralOp,
+      onApplyFluidOp,
+      true,
+    );
+    appliedOps += this.commitGeoOutput(
+      subHydroRes,
       planet,
       onApplyHotspots,
       onApplyMineralOp,
@@ -1704,6 +1751,10 @@ export class MetabolismSimRunner {
       erodedVoxels: this.erodedVoxels,
       volcanicConeVoxels: this.volcanicConeVoxels,
       faultFractureVoxels: this.faultFractureVoxels,
+      magmaChamberVoxels: this.magmaChamberVoxels,
+      aquiferCavernVoxels: this.aquiferCavernVoxels,
+      hydrothermalVeinVoxels: this.hydrothermalVeinVoxels,
+      hydrothermalFluxRate: this.hydrothermalFluxRate,
       seaLevelOffsetM: Number(this.seaLevelOffsetM.toFixed(2)),
       recentGeoEvents: this.recentGeoEvents,
     };
@@ -1745,6 +1796,9 @@ export class MetabolismSimRunner {
       this.geologicalConfig.volcanismSensitivity,
       this.geologicalConfig.seismicitySensitivity,
       this.geologicalConfig.erosionSensitivity,
+      this.magmaChamberVoxels,
+      this.aquiferCavernVoxels,
+      this.hydrothermalVeinVoxels,
     ].join('|');
 
     if (this.cachedSummaryValue && this.cachedSummaryKey === summaryKey) {
@@ -1800,6 +1854,10 @@ export class MetabolismSimRunner {
         erodedVoxels: this.erodedVoxels,
         volcanicConeVoxels: this.volcanicConeVoxels,
         faultFractureVoxels: this.faultFractureVoxels,
+        magmaChamberVoxels: this.magmaChamberVoxels,
+        aquiferCavernVoxels: this.aquiferCavernVoxels,
+        hydrothermalVeinVoxels: this.hydrothermalVeinVoxels,
+        hydrothermalFluxRate: this.hydrothermalFluxRate,
         seaLevelOffsetM: Number(this.seaLevelOffsetM.toFixed(2)),
         recentGeoEvents: this.recentGeoEvents.slice(),
       },

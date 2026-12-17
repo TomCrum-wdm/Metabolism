@@ -1,5 +1,6 @@
 import { AtmosphereConfig, sampleAtmosphereAtPoint } from './atmosphere';
 import { FluidSim } from './fluidSim';
+import type { GeodynamicPlanetaryField } from './geodynamicPlanetogenesis';
 import { sampleThermalField, temperatureToRgb, ThermalConfig } from './thermal';
 import { MATERIAL_PALETTE, MaterialId, VoxelPlanet } from './voxelPlanet';
 
@@ -7,6 +8,8 @@ export type MapMode =
   | 'globe3d'
   | 'topographic'
   | 'geology'
+  | 'geodynamics'
+  | 'isostasy'
   | 'slope'
   | 'contour'
   | 'thermal'
@@ -544,6 +547,7 @@ export interface PlanarMapRenderParams {
   mode: Exclude<MapMode, 'crossSection'>;
   projection: MapProjection;
   atlas: PlanetarySurfaceAtlas;
+  geodynamicField?: GeodynamicPlanetaryField | null;
   sunDir: readonly [number, number, number];
   atmosCfg: AtmosphereConfig;
   thermalCfg: ThermalConfig;
@@ -661,6 +665,88 @@ export function renderPlanarMapImageData(
         r *= 0.72 + 0.28 * shade;
         g *= 0.72 + 0.28 * shade;
         b *= 0.72 + 0.28 * shade;
+      } else if (mode === 'geodynamics') {
+        if (params.geodynamicField) {
+          const gf = params.geodynamicField.sampleSphericalFields(dx, dy, dz);
+          // Crustal base shading: continental craton slate-gold vs oceanic deep slate
+          const isCont = gf.continental >= 0.46;
+          r = isCont ? 0.24 : 0.08;
+          g = isCont ? 0.27 : 0.14;
+          b = isCont ? 0.30 : 0.24;
+
+          // Convergent subduction orogeny (crimson-amber) vs divergent rift (cyan-blue)
+          if (gf.convergence > 0.06) {
+            const c = clamp(gf.convergence * 1.15, 0, 1);
+            r = r * (1 - c) + 0.94 * c;
+            g = g * (1 - c) + 0.28 * c;
+            b = b * (1 - c) + 0.16 * c;
+          } else if (gf.convergence < -0.06) {
+            const d = clamp(-gf.convergence * 1.25, 0, 1);
+            r = r * (1 - d) + 0.12 * d;
+            g = g * (1 - d) + 0.72 * d;
+            b = b * (1 - d) + 0.96 * d;
+          }
+
+          // Transform shear faults (gold-amber)
+          if (gf.faultShear > 0.18) {
+            const f = clamp((gf.faultShear - 0.18) * 1.1, 0, 0.7);
+            r = r * (1 - f) + 0.96 * f;
+            g = g * (1 - f) + 0.78 * f;
+            b = b * (1 - f) + 0.20 * f;
+          }
+
+          // Mantle plume diapir heat (magenta-orange glow)
+          if (gf.plumeHeat > 0.28) {
+            const p = clamp((gf.plumeHeat - 0.28) * 1.3, 0, 0.85);
+            r = r * (1 - p) + 0.98 * p;
+            g = g * (1 - p) + 0.38 * p;
+            b = b * (1 - p) + 0.68 * p;
+          }
+
+          // Fluvial drainage network channels (bright turquoise-teal)
+          if (gf.drainage > 4) {
+            const w = clamp(Math.log1p(gf.drainage - 4) / 3.4, 0, 0.85);
+            r = r * (1 - w) + 0.18 * w;
+            g = g * (1 - w) + 0.92 * w;
+            b = b * (1 - w) + 0.86 * w;
+          }
+
+          const relShade = 0.72 + 0.28 * shade;
+          r *= relShade;
+          g *= relShade;
+          b *= relShade;
+        } else {
+          // Fallback slope+hypsometric tectonic approximation in classic noise mode
+          const rim = clamp((1 - sample.slope) * 2.4, 0, 1);
+          r = 0.12 + rim * 0.75;
+          g = 0.22 + (1 - rim) * 0.25;
+          b = hasWater ? 0.62 : 0.32;
+        }
+      } else if (mode === 'isostasy') {
+        if (params.geodynamicField) {
+          const gf = params.geodynamicField.sampleSphericalFields(dx, dy, dz);
+          const isoNorm = clamp(gf.isostasyM / Math.max(0.15, params.geodynamicField.rScale * 0.35), -1, 1);
+          if (isoNorm >= 0) {
+            // Rebound uplift: emerald -> warm amber
+            r = 0.08 + isoNorm * 0.86;
+            g = 0.14 + Math.min(1, isoNorm * 1.35) * 0.72;
+            b = 0.18 + (1 - isoNorm) * 0.06;
+          } else {
+            // Basin flexural subsidence: slate -> deep cobalt cyan
+            const sub = -isoNorm;
+            r = 0.06 + (1 - sub) * 0.05;
+            g = 0.14 + sub * 0.34;
+            b = 0.24 + sub * 0.72;
+          }
+          const relShade = 0.74 + 0.26 * shade;
+          r *= relShade;
+          g *= relShade;
+          b *= relShade;
+        } else {
+          r = 0.12;
+          g = 0.16;
+          b = 0.24;
+        }
       } else if (mode === 'thermal') {
         const th = sampleThermalField(
           wx,

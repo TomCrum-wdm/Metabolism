@@ -64,6 +64,8 @@ import {
   UiLayoutMode,
 } from '../engine/locomotion';
 import { PlanetToolDef, ToolGroup } from '../engine/toolRegistry';
+import { getEpochDescriptor, PLANETARY_FATE_META } from '../engine/planetaryLifecycle';
+import { HZ_STATUS_META } from '../engine/stellarAstrophysics';
 import { TerrainOverlayMode } from '../engine/voxelPlanet';
 import { countEnabledSubsystems } from '../engine/perfMonitor';
 import {
@@ -794,6 +796,14 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     >
                       <FlaskConical className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       <span>代谢 [J]</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectRightTab('observatory')}
+                      className="h-9 px-2 rounded-sm border border-cyan-500/60 bg-cyan-950/50 text-cyan-100 flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Globe2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <span>演化台</span>
                     </button>
                     <button
                       type="button"
@@ -1735,6 +1745,16 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                         type="button"
                         onClick={() => {
                           setMobilePodDrawer(null);
+                          onSelectRightTab('observatory');
+                        }}
+                        className="min-h-10 rounded-md border border-cyan-500/60 bg-cyan-950/55 text-cyan-100 cursor-pointer"
+                      >
+                        演化台
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobilePodDrawer(null);
                           onSelectRightTab('system');
                         }}
                         className="min-h-10 rounded-md border border-slate-700 bg-[#0d1424] cursor-pointer"
@@ -2073,6 +2093,30 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   {activeLocoMeta.shortLabel} [{activeLocoMeta.keyHint}]
                 </span>
               </div>
+              {telemetry.lifecycle && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="spore-lifecycle-badge"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSelectRightTab('observatory');
+                  }}
+                  title="打开星球系统演化观测台（全生命周期/板块热柱/恒星宜居带）"
+                  className={`w-full px-1.5 py-0.5 rounded-xs border text-[9.5px] font-mono-tabular flex items-center justify-between gap-1 cursor-pointer transition-colors ${
+                    rightTab === 'observatory'
+                      ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100'
+                      : 'border-slate-700/90 bg-[#0a101d] text-slate-200 hover:border-cyan-400/70'
+                  }`}
+                >
+                  <span className="truncate">
+                    {telemetry.lifecycle.ageGa.toFixed(2)}Ga · {getEpochDescriptor(telemetry.lifecycle.epoch).shortLabel} · {PLANETARY_FATE_META[telemetry.lifecycle.fate].glyph}
+                  </span>
+                  <span className="text-amber-300 shrink-0">
+                    {HZ_STATUS_META[telemetry.lifecycle.hzStatus].glyph} {telemetry.lifecycle.surfaceMeanTempC.toFixed(0)}°C · 潮汐{telemetry.lifecycle.tidalHeatTw.toFixed(0)}TW
+                  </span>
+                </button>
+              )}
               {!iconOnlyMode && (
                 <p className="text-[9.5px] text-slate-400 leading-snug">
                   {activeLocoMeta.controlsHint}
@@ -3109,6 +3153,28 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 >
                   <FlaskConical className="w-3 h-3 shrink-0" />
                   {!iconOnlyMode && <span>代谢</span>}
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="spore-open-observatory-btn"
+                  aria-label="星球演化观测台"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSelectRightTab('observatory');
+                  }}
+                  title="打开星球系统演化观测台（板块/流变/恒星宜居带）"
+                  className={`h-7 rounded-xs border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                    iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
+                  } ${
+                    rightTab === 'observatory'
+                      ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
+                      : 'border-slate-700 bg-[#0d1424] text-cyan-200 hover:border-cyan-400'
+                  }`}
+                >
+                  <Globe2 className="w-3 h-3 shrink-0" />
+                  {!iconOnlyMode && <span>演化台</span>}
                 </button>
 
                 <button

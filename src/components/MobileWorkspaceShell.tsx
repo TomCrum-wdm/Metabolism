@@ -31,6 +31,7 @@ import {
   Maximize2,
   Menu,
   Minimize2,
+  Orbit,
   Pause,
   Play,
   Plus,
@@ -221,6 +222,14 @@ const INSPECTOR_TABS: ReadonlyArray<{
     desc: '欧拉通量场与反应超图',
     accent: 'border-emerald-400 bg-emerald-950/75 text-emerald-200',
     icon: <FlaskConical className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'gravity',
+    label: '行星引力沙盘',
+    shortLabel: '引力',
+    desc: '等势线、洛希圈、N体与 E↔L 耦合',
+    accent: 'border-cyan-400 bg-cyan-950/75 text-cyan-200',
+    icon: <Orbit className="w-4 h-4 shrink-0" />,
   },
   {
     id: 'atmos',

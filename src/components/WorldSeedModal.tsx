@@ -7,11 +7,22 @@ import {
   PLANET_PRESETS,
   PlanetSeedConfig,
 } from '../engine/voxelPlanet';
+import {
+  GeodynamicPlanetSummary,
+  PlanetaryEpochId,
+  PlanetGeneratorMode,
+} from '../engine/geodynamicPlanetogenesis';
+import { getEpochDescriptor, PLANETARY_EPOCHS } from '../engine/planetaryLifecycle';
+import {
+  evaluateStellarAstrophysics,
+  HZ_STATUS_META,
+} from '../engine/stellarAstrophysics';
 import { PlanetSaveSummary } from '../engine/persistence';
 import { NumericCadInput } from './NumericCadInput';
 
 interface WorldSeedModalProps {
   currentSeedConfig: PlanetSeedConfig;
+  geodynamicSummary?: GeodynamicPlanetSummary | null;
   saves: PlanetSaveSummary[];
   autoSaveEnabled: boolean;
   onToggleAutoSave: (enabled: boolean) => void;
@@ -24,6 +35,7 @@ interface WorldSeedModalProps {
 
 export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
   currentSeedConfig,
+  geodynamicSummary,
   saves,
   autoSaveEnabled,
   onToggleAutoSave,
@@ -60,7 +72,7 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
   const handleApplyCode = () => {
     const decoded = decodeSeedCode(codeInput);
     if (!decoded) {
-      setStatusMsg('种子编码格式无效 (支持 TS3|..., TS2|... 或 TS1-...)');
+      setStatusMsg('种子编码格式无效 (支持 TS4|..., TS3|..., TS2|... 或 TS1-...)');
       return;
     }
     setDraft(decoded);
@@ -80,6 +92,12 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
     setStatusMsg(`已持久化保存「${trimmed}」至 IndexedDB`);
   };
 
+  const activeGenMode: PlanetGeneratorMode = draft.generatorMode ?? 'geodynamic';
+  const activeEpoch: PlanetaryEpochId = draft.initialEpoch ?? 'epoch3_tectonic_metabolism';
+  const activeEpochDesc = getEpochDescriptor(activeEpoch);
+  const seedAstroSnap = evaluateStellarAstrophysics(draft, activeEpochDesc.ageRangeGa[0], 1.0, 1.0);
+  const seedHzMeta = HZ_STATUS_META[seedAstroSnap.hzStatus];
+
   return (
     <div
       data-testid="world-seed-modal"
@@ -97,10 +115,10 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
               id="world-seed-title"
               className="font-display text-sm font-bold text-white"
             >
-              星球参数工程面板 & 持久化存档
+              行星构造生成引擎 · 全生命周期参数与持久化存档
             </h2>
             <p className="text-[11px] text-slate-400">
-              所有参数支持自由输入任意数字（自动等比例缩放世界边界、SPH 流体与牛顿引力 R₀）
+              默认采用球面斐波那契板块 + 欧拉极造山 + 均衡曲率 + 汇水侵蚀物理生成器（同时可选保留经典 FBM 噪点模式）
             </p>
           </div>
           <button
@@ -117,7 +135,7 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
         <div className="overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Left: Unrestricted Seed Parameters */}
           <div className="lg:col-span-7 space-y-3">
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5">
               {PLANET_PRESETS.map((p) => (
                 <button
                   key={p.id}
@@ -128,12 +146,196 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
                     setSeedText(String(p.config.seed));
                     setStatusMsg(`已载入预设「${p.label}」`);
                   }}
-                  className="px-2.5 py-1.5 rounded-xs border border-slate-800 hover:border-sky-400/70 bg-[#0d1322] text-left cursor-pointer transition-colors"
+                  className="px-2 py-1.5 rounded-xs border border-slate-800 hover:border-sky-400/70 bg-[#0d1322] text-left cursor-pointer transition-colors"
                 >
-                  <div className="text-[11px] font-semibold text-white">{p.label}</div>
-                  <div className="text-[10px] text-slate-400 truncate">{p.desc}</div>
+                  <div className="text-[10.5px] font-semibold text-white truncate">{p.label}</div>
+                  <div className="text-[9.5px] text-slate-400 truncate">{p.desc}</div>
                 </button>
               ))}
+            </div>
+
+            {/* Generator Kernel & Starting Lifecycle Epoch */}
+            <div className="rounded-sm border border-slate-800 bg-[#0d1322] p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-200">
+                  行星底层生成核心
+                </span>
+                {geodynamicSummary && (
+                  <span className="text-[10px] font-mono-tabular text-emerald-300">
+                    当前世界：{geodynamicSummary.plateCount} 板块 · 陆地 {(geodynamicSummary.continentalFraction * 100).toFixed(0)}% · 断层带 {geodynamicSummary.faultCorridorCount}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="gen-mode-geodynamic"
+                  onClick={() => setDraft((p) => ({ ...p, generatorMode: 'geodynamic' }))}
+                  className={`px-2.5 py-1.5 rounded-xs border text-left cursor-pointer transition-colors ${
+                    activeGenMode === 'geodynamic'
+                      ? 'border-emerald-400 bg-emerald-950/45 text-white'
+                      : 'border-slate-800 bg-[#070b15] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold">
+                    地球物理构造生成（零柏林噪声）
+                  </div>
+                  <div className="text-[9.5px] text-slate-400">
+                    球面板块欧拉运动 · 艾里地壳均衡 · 地幔热柱 · 汇水河网侵蚀
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="gen-mode-classic"
+                  onClick={() => setDraft((p) => ({ ...p, generatorMode: 'classic_noise' }))}
+                  className={`px-2.5 py-1.5 rounded-xs border text-left cursor-pointer transition-colors ${
+                    activeGenMode === 'classic_noise'
+                      ? 'border-sky-400 bg-sky-950/45 text-white'
+                      : 'border-slate-800 bg-[#070b15] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold">
+                    经典连续噪点生成（可选项保留）
+                  </div>
+                  <div className="text-[9.5px] text-slate-400">
+                    原版 3D FBM / Ridged 分形噪声 · 样条河流与环形陨坑场
+                  </div>
+                </button>
+              </div>
+
+              {/* Starting Lifecycle Epoch Selector */}
+              <div className="pt-1 border-t border-slate-800/80 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-slate-300 font-medium">
+                    起始行星演化纪元 (Epoch 0–5)
+                  </span>
+                  <span className="text-[10px] font-mono-tabular text-cyan-300">
+                    {activeEpochDesc.ageRangeGa[0].toFixed(2)}–{activeEpochDesc.ageRangeGa[1].toFixed(2)} Ga
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1">
+                  {PLANETARY_EPOCHS.map((ep, idx) => {
+                    const selected = activeEpoch === ep.id;
+                    return (
+                      <button
+                        key={ep.id}
+                        type="button"
+                        tabIndex={-1}
+                        data-testid={`seed-epoch-${ep.id}`}
+                        onClick={() => setDraft((p) => ({ ...p, initialEpoch: ep.id }))}
+                        className={`px-1.5 py-1 rounded-xs border text-left cursor-pointer transition-colors ${
+                          selected
+                            ? 'border-cyan-400 bg-cyan-950/50 text-white'
+                            : 'border-slate-800 bg-[#070b15] text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <div className="text-[9.5px] font-mono-tabular text-slate-400">E{idx}</div>
+                        <div className="text-[10.5px] font-medium truncate">{ep.shortLabel}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {activeEpochDesc.label}：{activeEpochDesc.summary}
+                </div>
+              </div>
+
+              {/* Host Star, Orbital & Tidal Astrophysics */}
+              <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-[10.5px] text-amber-300 font-medium">
+                    母恒星与轨道天体物理 ({seedAstroSnap.spectralLabel})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      data-testid="seed-hz-badge"
+                      className={`px-1.5 py-0.5 rounded-xs border text-[9.5px] font-mono-tabular ${seedHzMeta.toneClass}`}
+                    >
+                      {seedHzMeta.glyph} {seedHzMeta.label} · 潮汐+{seedAstroSnap.tidalHeatTw.toFixed(0)}TW
+                    </span>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="seed-binary-toggle"
+                      onClick={() => setDraft((p) => ({ ...p, binaryEnabled: !p.binaryEnabled }))}
+                      className={`h-5 px-1.5 rounded-xs border text-[9.5px] font-mono-tabular cursor-pointer ${
+                        draft.binaryEnabled
+                          ? 'border-fuchsia-400 bg-fuchsia-950/60 text-fuchsia-100'
+                          : 'border-slate-700 bg-[#070b15] text-slate-400'
+                      }`}
+                    >
+                      双星摄动:{draft.binaryEnabled ? '开' : '关'}
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10.5px]">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-slate-400">恒星质量</span>
+                    <NumericCadInput
+                      value={draft.starMassSolar ?? 1.0}
+                      minValid={0.2}
+                      maxValid={2.2}
+                      unit="M☉"
+                      ariaLabel="恒星质量"
+                      testId="seed-star-mass-input"
+                      sliderMin={0.25}
+                      sliderMax={2.0}
+                      sliderStep={0.05}
+                      className="w-full"
+                      onChangeValue={(v) => setDraft((p) => ({ ...p, starMassSolar: v }))}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-slate-400">轨道半长轴</span>
+                    <NumericCadInput
+                      value={draft.orbitAu ?? 1.0}
+                      minValid={0.06}
+                      maxValid={6.0}
+                      unit="AU"
+                      ariaLabel="轨道半长轴"
+                      testId="seed-orbit-au-input"
+                      sliderMin={0.1}
+                      sliderMax={3.6}
+                      sliderStep={0.05}
+                      className="w-full"
+                      onChangeValue={(v) => setDraft((p) => ({ ...p, orbitAu: v }))}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-slate-400">偏心率 e</span>
+                    <NumericCadInput
+                      value={draft.eccentricity ?? 0.017}
+                      minValid={0}
+                      maxValid={0.65}
+                      ariaLabel="轨道偏心率"
+                      testId="seed-eccentricity-input"
+                      sliderMin={0}
+                      sliderMax={0.45}
+                      sliderStep={0.01}
+                      className="w-full"
+                      onChangeValue={(v) => setDraft((p) => ({ ...p, eccentricity: v }))}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-slate-400">巨行星共振</span>
+                    <NumericCadInput
+                      value={draft.giantResonanceStrength ?? 1.0}
+                      minValid={0}
+                      maxValid={2.0}
+                      unit="×"
+                      ariaLabel="巨行星弹弓共振"
+                      testId="seed-giant-resonance-input"
+                      sliderMin={0}
+                      sliderMax={2.0}
+                      sliderStep={0.05}
+                      className="w-full"
+                      onChangeValue={(v) => setDraft((p) => ({ ...p, giantResonanceStrength: v }))}
+                    />
+                  </label>
+                </div>
+              </div>
             </div>
 
             {/* Seed String & Composite Code */}
@@ -265,6 +467,62 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
                 </div>
               </div>
 
+              {activeGenMode === 'geodynamic' && (
+                <>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-emerald-300">构造板块数量</span>
+                    <NumericCadInput
+                      value={draft.plateCount ?? 9}
+                      minValid={4}
+                      maxValid={24}
+                      integer
+                      unit="块"
+                      ariaLabel="构造板块数量"
+                      testId="seed-plate-count-input"
+                      sliderMin={4}
+                      sliderMax={24}
+                      sliderStep={1}
+                      className="w-full"
+                      onChangeValue={(v) => setDraft((p) => ({ ...p, plateCount: v }))}
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-emerald-300">地幔对流强度</span>
+                    <NumericCadInput
+                      value={draft.mantleConvection ?? 1.0}
+                      minValid={0}
+                      maxValid={3}
+                      unit="×"
+                      ariaLabel="地幔对流强度"
+                      testId="seed-mantle-conv-input"
+                      sliderMin={0.1}
+                      sliderMax={3.0}
+                      sliderStep={0.05}
+                      className="w-full"
+                      onChangeValue={(v) => setDraft((p) => ({ ...p, mantleConvection: v }))}
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-emerald-300">早期轰击密度</span>
+                    <NumericCadInput
+                      value={draft.bombardmentIntensity ?? 1.0}
+                      minValid={0}
+                      maxValid={3}
+                      unit="×"
+                      ariaLabel="早期轰击密度"
+                      testId="seed-bombardment-input"
+                      sliderMin={0}
+                      sliderMax={3.0}
+                      sliderStep={0.05}
+                      className="w-full"
+                      onChangeValue={(v) => setDraft((p) => ({ ...p, bombardmentIntensity: v }))}
+                    />
+                  </label>
+                </>
+              )}
+
               <label className="flex flex-col gap-1">
                 <span className="text-[11px] text-slate-400">初始水体倍率</span>
                 <NumericCadInput
@@ -296,10 +554,10 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-slate-400">山脊崎岖度</span>
+                <span className="text-[11px] text-slate-400">山脊造山幅度</span>
                 <NumericCadInput
                   value={draft.ridgeAmp}
-                  ariaLabel="山脊崎岖度"
+                  ariaLabel="山脊造山幅度"
                   testId="seed-ridge-amp-input"
                   sliderMin={0}
                   sliderMax={8}
@@ -310,10 +568,12 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-slate-400">山脉噪声频率</span>
+                <span className="text-[11px] text-slate-400">
+                  {activeGenMode === 'geodynamic' ? '汇水河谷侵蚀系数' : '山脉噪声频率'}
+                </span>
                 <NumericCadInput
                   value={draft.ridgeFreq}
-                  ariaLabel="山脉噪声频率"
+                  ariaLabel="河谷或山脉频率"
                   testId="seed-ridge-freq-input"
                   sliderMin={0.4}
                   sliderMax={10}
@@ -356,12 +616,12 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-slate-400">地下洞穴孔隙率</span>
+                <span className="text-[11px] text-slate-400">断层溶洞孔隙率</span>
                 <NumericCadInput
                   value={draft.caveDensity}
                   minValid={0}
                   unit="x"
-                  ariaLabel="地下洞穴孔隙率"
+                  ariaLabel="断层溶洞孔隙率"
                   testId="seed-cave-input"
                   sliderMin={0}
                   sliderMax={3}
@@ -419,7 +679,7 @@ export const WorldSeedModal: React.FC<WorldSeedModalProps> = ({
                   if (trimmedCode && trimmedCode !== encodeSeedCode(draft)) {
                     const decoded = decodeSeedCode(trimmedCode);
                     if (!decoded) {
-                      setStatusMsg('复合种子编码格式无效 (支持 TS3|..., TS2|... 或 TS1-...)');
+                      setStatusMsg('复合种子编码格式无效 (支持 TS4|..., TS3|..., TS2|... 或 TS1-...)');
                       return;
                     }
                     targetCfg = decoded;

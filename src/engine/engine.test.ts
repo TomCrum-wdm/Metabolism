@@ -9,6 +9,13 @@ import {
   parallelTransportTangentFrame,
 } from './gravity';
 import {
+  computeCircularSpeed,
+  computeRocheLimits,
+  GravitySandboxEngine,
+  transformLockedFrameToWorld,
+  transformWorldToLockedFrame,
+} from './gravitySandbox';
+import {
   clampLeftPaletteWidth,
   clampMobileLeftPaneWidth,
   computeCompactAutoCols,
@@ -28,6 +35,23 @@ import {
   PLANET_SEED_PARAM_LIMITS,
   VoxelPlanet,
 } from './voxelPlanet';
+import {
+  classifyTectonicRegime,
+  GeodynamicPlanetaryField,
+} from './geodynamicPlanetogenesis';
+import {
+  computeCrossEpochComparison,
+  createInitialLifecycleState,
+  evaluateExplorerEnvironment,
+  PLANETARY_EPOCHS,
+  PLANETARY_FATE_META,
+  stepPlanetaryLifecycle,
+} from './planetaryLifecycle';
+import {
+  deriveSeedConfigFromGalaxyBody,
+  evaluateStellarAstrophysics,
+  FRACTAL_BODY_ASTROPHYSICS,
+} from './stellarAstrophysics';
 import {
   CircularVoxelHistoryBuffer,
   VoxelHistoryEntry,
@@ -175,6 +199,7 @@ import {
   EulerianFvmGrid,
   evaluateArrheniusRateConstant,
   evaluateFeedbackCandidatesFromCpuGrid,
+  evaluateSubsurfaceHydrothermalAndRheology,
   evaluateSymmetricFluxReactionStepCpuReference,
   evaluateTectonicAndFluvialCandidatesFromCpuGrid,
   evaluateTpWindowGate,
@@ -302,6 +327,62 @@ import {
   buildTerrainSubVoxelPbrBundle,
   buildWaterWaveNormalNode,
 } from './tslVolumetrics';
+import {
+  buyHangarUpgrade,
+  computeScifiTelemetryMetrics,
+  createInitialSpaceGameState,
+  cullOctreeAsteroids,
+  evalMiniSpaceSdf,
+  evalMiniTerrainRaymarchHeight,
+  getDefaultScifiCareerSave,
+  getUpgradeCost,
+  HANGAR_UPGRADES,
+  runScifiTerminalCommand,
+  SCIFI_RENDER_TECHS,
+  stepSpaceGame,
+  triggerOverdriveNova,
+} from './scifiToys';
+import {
+  buildWire3dFrameVertices,
+  buyWire3dUpgrade,
+  createInitialWire3dState,
+  engageWire3dWarp,
+  getDefaultWire3dCareer,
+  liftoffWire3dFromPlanet,
+  startWire3dLanding,
+  stepWire3dSpaceGame,
+  WIREFRAME_SPACE_WGSL,
+} from './scifiWireframe3d';
+import {
+  createInitialOrbitalDefenseState,
+  interactOrbitalGridCell,
+  stepOrbitalDefense,
+} from './scifiOrbitalDefense';
+import {
+  applyCameraLookDelta6DoF,
+  computeCascadeUniformParams,
+  computeDynamicFovScale,
+  computeDynamicScaleBar,
+  computeFractalFlightTelemetry,
+  computeOrbitalWorldPos,
+  computePlanetLocalEnuBasis,
+  computeShipSpeedNorm,
+  computeWarpFieldStrength,
+  createInitialFractalFlightState,
+  expandObserverStep,
+  FRACTAL_CELESTIAL_BODIES,
+  FRACTAL_PLANET_WGSL,
+  FRACTAL_WARP_POST_WGSL,
+  projectVectorToLocalEnu,
+  renderFractalPlanetSoftware,
+  sampleSphericalFbmTerrain,
+  shrinkObserverStep,
+  slewShipTowardCelestialBody,
+  stepFractalFlight6DoF,
+  triggerFractalLaser,
+  triggerFractalWarpPulse,
+  warpShipToCelestialBody,
+} from './fractalPlanetRaymarch';
 import { uniform, vec3 } from 'three/tsl';
 import {
   compareSemver,
@@ -4302,8 +4383,8 @@ test('AppVersion comparison & remote version manifest parsing handle semver, bui
     reason: 'up-to-date',
   });
 
-  // 4. Sequential versioning starts at 0.1.0 and increments patch step by step
-  assert.equal(DEFAULT_APP_VERSION, '0.1.0');
+  // 4. Sequential versioning starts at 0.1.2 and increments patch step by step
+  assert.equal(DEFAULT_APP_VERSION, '0.1.2');
   assert.equal(getNextSequentialVersion('0.1.0'), '0.1.1');
   assert.equal(getNextSequentialVersion('v0.1.1'), '0.1.2');
   assert.ok(compareSemver(getNextSequentialVersion('0.1.0'), '0.1.0') > 0);
@@ -6577,11 +6658,12 @@ test('RenderStyle controls: terrain isosurface algorithms, fluid surface modes, 
 
   // 3. Fluid surface extraction supports hybrid_surface, eulerian_mesh, and metaball vertex coloring
   const fluid = new FluidSim();
+  const northSurfY = planet.findSurfaceRadiusAlongRay(0, 1, 0);
   for (let i = 0; i < 24; i++) {
     const a = (i / 24) * Math.PI * 2;
     const x = Math.cos(a) * 1.4;
     const z = Math.sin(a) * 1.4;
-    const y = planet.baseRadius + 0.6;
+    const y = Math.max(planet.baseRadius + 0.6, northSurfY + 0.22);
     fluid.spawnMultiphaseParticle(x, y, z, 0, 0, 0, FluidPhase.Water, 290);
     if (i % 3 === 0) {
       fluid.spawnMultiphaseParticle(x + 0.2, y + 0.1, z, 0, 0, 0, FluidPhase.Magma, 1450);
@@ -6656,14 +6738,17 @@ test('StudioPro Hybrid Office+CAD Workspace: 3-mode layout transitions, 6 multi-
   assert.equal(NEXT_UI_LAYOUT_MODE.studio_pro, 'workstation');
   assert.ok(getUiLayoutLabel('studio_pro').includes('融合工坊'));
 
-  // 2. All 6 workspace discipline presets (游戏, 建模, 渲染, 视频, 地质, 代谢) resolve cleanly
-  const expectedPresets = ['game', 'modeling', 'rendering', 'video', 'geology', 'metabolism'] as const;
+  // 2. All 7 workspace discipline presets (游戏, 建模, 渲染, 视频, 地质, 代谢, 宇宙) resolve cleanly
+  const expectedPresets = ['game', 'modeling', 'rendering', 'video', 'geology', 'metabolism', 'cosmos'] as const;
   assert.deepEqual(
     STUDIO_WORKSPACE_PRESETS.map((p) => p.id),
     [...expectedPresets],
   );
   assert.equal(resolveStudioWorkspacePreset('rendering').defaultPropertyTab, 'render_style');
   assert.equal(resolveStudioWorkspacePreset('geology').defaultPropertyTab, 'survey');
+  assert.equal(resolveStudioWorkspacePreset('cosmos').defaultPropertyTab, 'gravity');
+  assert.equal(resolveStudioWorkspacePreset('cosmos').recommendedToolId, 'manipulateBody');
+  assert.equal(resolveStudioWorkspacePreset('cosmos').recommendedCamera, 'orbit');
   assert.equal(resolveStudioWorkspacePreset('unknown').id, 'modeling');
 
   // 3. Search catalog across categories & user custom tools
@@ -7770,5 +7855,1575 @@ test('Planet preview algorithms catalog and expanded seed parameter limits are v
   assert.ok(PLANET_SEED_PARAM_LIMITS.waterFill.max >= 5.0);
   assert.ok(PLANET_SEED_PARAM_LIMITS.craterCount.max >= 120);
 });
+
+test('Sci-fi command toys cover all 5 render techniques, octree spatial culling, SDF evaluation, starship game step, and terminal commands', () => {
+  // 1. All 5 speed-selection render technologies exist with distinct IDs
+  assert.equal(SCIFI_RENDER_TECHS.length, 5);
+  const techIds = new Set(SCIFI_RENDER_TECHS.map((t) => t.id));
+  assert.deepEqual(
+    [...techIds].sort(),
+    ['heightfield_vct', 'impostor_octree', 'point_splat', 'sdf_raymarch', 'sprite_stack'],
+  );
+
+  // 2. Octree frustum culling discards out-of-frustum items accurately
+  const game = createInitialSpaceGameState('SCI-TEST', 460, 216, 'playing');
+  const tightFrustum = { minX: -25, maxX: 25, minY: -25, maxY: 25, minZ: -45, maxZ: 45 };
+  const cullRes = cullOctreeAsteroids(game.octreeItems, tightFrustum);
+  assert.ok(cullRes.culledCount > 0, 'Octree culling should discard distant out-of-frustum impostors');
+  assert.equal(cullRes.visible.length + cullRes.culledCount, game.octreeItems.length);
+  assert.ok(cullRes.testedNodes > 1);
+
+  // 3. Analytical SDF returns negative inside ship/asteroid and positive far outside
+  const insideShip = evalMiniSpaceSdf(0, 0, 0, 0, 0, 0, 0);
+  assert.equal(insideShip.material, 'ship');
+  assert.ok(insideShip.dist < 0, `Expected negative SDF inside ship fuselage, got ${insideShip.dist}`);
+  const farSpace = evalMiniSpaceSdf(10, 10, 10, 0, 0, 0, 0);
+  assert.equal(farSpace.material, 'none');
+  assert.ok(farSpace.dist > 5);
+
+  // 4. Heightfield raymarch elevation responds to ridgeAmp parameter
+  const flatH = evalMiniTerrainRaymarchHeight(1.2, 0.5, { ...DEFAULT_SEED_CONFIG, ridgeAmp: 0.2, continentAmp: 0.5 });
+  const spikyH = evalMiniTerrainRaymarchHeight(1.2, 0.5, { ...DEFAULT_SEED_CONFIG, ridgeAmp: 14.0, continentAmp: 4.0 });
+  assert.notEqual(flatH, spikyH);
+
+  // 5. Starship mini-game physics advances ship, spawns bullets, and updates telemetry
+  const startShipX = game.ship.x;
+  stepSpaceGame(
+    game,
+    { turnLeft: false, turnRight: false, thrust: true, brake: false, fire: true, boost: false },
+    0.04,
+    460,
+    216,
+  );
+  assert.equal(game.bullets.length, 1, 'Firing input must emit a plasma bolt');
+  assert.ok(game.ship.vx !== 0 || game.ship.vy !== 0 || game.ship.x !== startShipX);
+
+  const metrics = computeScifiTelemetryMetrics(DEFAULT_SEED_CONFIG, 1.0, 1.0, 1.0, 1.8, 0.2);
+  assert.ok(metrics.reactorLoadPct >= 12 && metrics.reactorLoadPct <= 99);
+  assert.equal(metrics.waveformSamples.length, 36);
+
+  // 6. Mini-computer command execution
+  const techCmd = runScifiTerminalCommand('tech 2', {
+    config: DEFAULT_SEED_CONFIG,
+    gravityScale: 1.0,
+    gpuBackendName: 'WebGPU',
+    activeTech: 'sprite_stack',
+    gameScore: 0,
+  });
+  assert.equal(techCmd.switchTech, 'sdf_raymarch');
+
+  const gravCmd = runScifiTerminalCommand('grav 0.38', {
+    config: DEFAULT_SEED_CONFIG,
+    gravityScale: 1.0,
+    gpuBackendName: 'WebGPU',
+    activeTech: 'sdf_raymarch',
+    gameScore: 120,
+  });
+  assert.equal(gravCmd.setGravity, 0.38);
+
+  // 7. Long-term hangar upgrades, multi-barrel weapon firing, overdrive nova & fused command routing
+  assert.equal(HANGAR_UPGRADES.length, 5);
+  let career = getDefaultScifiCareerSave();
+  career = { ...career, credits: 500 };
+  const weaponCost = getUpgradeCost('weapon', career.upgrades.weapon);
+  assert.ok(weaponCost > 0);
+  const bought = buyHangarUpgrade(career, 'weapon');
+  assert.equal(bought.purchased, true);
+  assert.equal(bought.next.upgrades.weapon, 2);
+  assert.equal(bought.next.credits, 500 - weaponCost);
+
+  // Level-3 weapon + wingman spawns 3-way volley + wingman bolt
+  const armed = createInitialSpaceGameState(
+    'ARMED-01',
+    480,
+    228,
+    'playing',
+    { ...bought.next.upgrades, weapon: 3, wingman: 1 },
+  );
+  assert.equal(armed.maxShield, 100);
+  stepSpaceGame(
+    armed,
+    { turnLeft: false, turnRight: false, thrust: false, brake: false, fire: true, boost: false },
+    0.04,
+    480,
+    228,
+    { upgrades: { ...bought.next.upgrades, weapon: 3, wingman: 1 } },
+  );
+  assert.ok(armed.bullets.length >= 3, `Expected 3-way spread volley, got ${armed.bullets.length}`);
+
+  // Overdrive Nova clears enemy bullets when charged to 100
+  armed.overdriveCharge = 100;
+  armed.enemyBullets.push({ x: 100, y: 100, vx: 10, vy: 10, life: 2, radius: 3 });
+  const firedNova = triggerOverdriveNova(armed);
+  assert.equal(firedNova, true);
+  assert.equal(armed.enemyBullets.length, 0);
+  assert.equal(armed.overdriveCharge, 0);
+
+  // Terminal supports fused mode & hangar/nova commands
+  const fusedCmd = runScifiTerminalCommand('tech 0', {
+    config: DEFAULT_SEED_CONFIG,
+    gravityScale: 1.0,
+    gpuBackendName: 'WebGPU',
+    activeTech: 'sprite_stack',
+    gameScore: 0,
+    careerCredits: 500,
+  });
+  assert.equal(fusedCmd.switchTech, 'fused');
+  assert.equal(
+    runScifiTerminalCommand('hangar', {
+      config: DEFAULT_SEED_CONFIG,
+      gravityScale: 1.0,
+      gpuBackendName: 'WebGPU',
+      activeTech: 'fused',
+      gameScore: 0,
+    }).openHangar,
+    true,
+  );
+  assert.equal(
+    runScifiTerminalCommand('wgsl', {
+      config: DEFAULT_SEED_CONFIG,
+      gravityScale: 1.0,
+      gpuBackendName: 'WebGPU',
+      activeTech: 'fused',
+      gameScore: 0,
+    }).switchGame,
+    'wgsl_wire3d',
+  );
+});
+
+test('WGSL 3D wireframe space exploration supports warp travel, planet landing, 3D combat, and Orbital Defense grid progression', () => {
+  // 1. WGSL shader syntax contract
+  assert.ok(WIREFRAME_SPACE_WGSL.includes('@vertex'));
+  assert.ok(WIREFRAME_SPACE_WGSL.includes('@fragment'));
+  assert.ok(WIREFRAME_SPACE_WGSL.includes('vsMain'));
+  assert.ok(WIREFRAME_SPACE_WGSL.includes('fsMain'));
+
+  // 2. 3D Wireframe Cruise, Firing & Vertex Buffer generation
+  const w3 = createInitialWire3dState(DEFAULT_SEED_CONFIG.seed);
+  assert.equal(w3.mode, 'cruise');
+  assert.ok(w3.enemies.length >= 2);
+  const idleInput = {
+    yawLeft: false,
+    yawRight: false,
+    pitchUp: false,
+    pitchDown: false,
+    thrustForward: false,
+    brake: false,
+    fire: false,
+  };
+  stepWire3dSpaceGame(w3, { ...idleInput, fire: true, thrustForward: true }, 0.04, DEFAULT_SEED_CONFIG.seed);
+  assert.ok(w3.bolts.length >= 1, 'Firing in 3D cruise spawns wireframe laser bolt');
+  const cruiseVerts = buildWire3dFrameVertices(w3, DEFAULT_SEED_CONFIG, 2.0);
+  assert.ok(cruiseVerts.vertexCount > 100, '3D scene must emit non-empty wireframe line vertices');
+
+  // 3. Planetary Surface Descent & Safe Landing Survey Reward
+  assert.equal(startWire3dLanding(w3), true);
+  assert.equal(w3.mode, 'landing');
+  const landVerts = buildWire3dFrameVertices(w3, DEFAULT_SEED_CONFIG, 2.0);
+  assert.ok(landVerts.vertexCount > 80, 'Landing mode must build procedural wireframe terrain grid');
+  // Position right above pad with gentle descent speed and step onto touchdown
+  w3.lander.x = 0;
+  w3.lander.z = 0;
+  w3.lander.altitude = 0.1;
+  w3.lander.vy = -3.0;
+  stepWire3dSpaceGame(w3, { ...idleInput, thrustForward: true }, 0.05, DEFAULT_SEED_CONFIG.seed);
+  assert.equal(w3.mode, 'landed');
+  assert.ok(w3.unbankedCredits >= 55, 'Safe surface touchdown must award planetary survey bounty');
+  assert.equal(liftoffWire3dFromPlanet(w3), true);
+  assert.equal(w3.mode, 'cruise');
+
+  // 4. Interstellar Warp Travel advances to new Star System
+  const prevIdx = w3.systemIndex;
+  assert.equal(engageWire3dWarp(w3), true);
+  assert.equal(w3.mode, 'warp');
+  for (let i = 0; i < 40; i++) {
+    stepWire3dSpaceGame(w3, idleInput, 0.05, DEFAULT_SEED_CONFIG.seed);
+    if (w3.mode === 'cruise') break;
+  }
+  assert.equal(w3.mode, 'cruise');
+  assert.ok(w3.systemIndex > prevIdx, 'Completing hyperjump arrives at destination star system');
+
+  // 5. Wire3d upgrades
+  const c3 = { ...getDefaultWire3dCareer(), credits: 200 };
+  const up3 = buyWire3dUpgrade(c3, 'laser');
+  assert.equal(up3.purchased, true);
+  assert.equal(up3.next.upgrades.laser, 2);
+
+  // 6. Orbital Defense Matrix placement, upgrade, and combat resolution
+  const grid = createInitialOrbitalDefenseState(DEFAULT_SEED_CONFIG.seed);
+  grid.selectedTool = 'laser';
+  const startUnits = grid.units.length;
+  assert.equal(interactOrbitalGridCell(grid, 2, 2), true);
+  assert.equal(grid.units.length, startUnits + 1);
+  // Clicking same cell upgrades unit to Lv 2
+  assert.equal(interactOrbitalGridCell(grid, 2, 2), true);
+  assert.equal(grid.units.find((u) => u.col === 2 && u.row === 2)?.level, 2);
+  // Spawn hostile in row 2 and step until shot fires
+  grid.hostiles.push({ id: 999, row: 2, x: 5.5, speed: 0.3, hp: 3, maxHp: 3, kind: 'raider', hitFlash: 0 });
+  for (let i = 0; i < 20; i++) {
+    stepOrbitalDefense(grid, 0.05);
+  }
+  assert.ok(grid.shots.length > 0 || grid.killsRun > 0, 'Laser turret in row 2 must engage incoming hostile');
+});
+
+test('WebGPU infinite fractal planet raymarcher handles multi-scale units (万公里->厘米), 6DoF dive, biota sampling, and WGSL/SW shaders', () => {
+  // 1. WGSL shader syntax & procedural SDF contract
+  assert.ok(FRACTAL_PLANET_WGSL.includes('@vertex'));
+  assert.ok(FRACTAL_PLANET_WGSL.includes('@fragment'));
+  assert.ok(FRACTAL_PLANET_WGSL.includes('fbmSphere'));
+  assert.ok(FRACTAL_PLANET_WGSL.includes('sampleMicroBiotaSdf'));
+
+  // 2. Dynamic Scale Bar transitions cleanly across 万公里 -> 公里 -> 米 -> 厘米 + all 5 LOD tiers
+  const sSpace = computeDynamicScaleBar(35_000_000);
+  assert.equal(sSpace.unitLabel, '万公里');
+  assert.equal(sSpace.tierId, 'deep_space_halo');
+  assert.equal(sSpace.octaves, 3);
+
+  const sOrbit = computeDynamicScaleBar(450_000);
+  assert.equal(sOrbit.unitLabel, '公里');
+  assert.equal(sOrbit.tierId, 'orbital_continents');
+  assert.equal(sOrbit.octaves, 7);
+
+  const sCanyon = computeDynamicScaleBar(2_500);
+  assert.equal(sCanyon.unitLabel, '公里');
+  assert.equal(sCanyon.tierId, 'low_canyons');
+  assert.equal(sCanyon.octaves, 11);
+
+  const sRock = computeDynamicScaleBar(48);
+  assert.equal(sRock.unitLabel, '米');
+  assert.equal(sRock.tierId, 'surface_rocks_fissures');
+  assert.equal(sRock.octaves, 14);
+
+  const sMicro = computeDynamicScaleBar(0.18);
+  assert.equal(sMicro.unitLabel, '厘米');
+  assert.equal(sMicro.tierId, 'micro_biota');
+  assert.equal(sMicro.octaves, 18);
+  assert.ok(sMicro.scaleBarWidthPct >= 28 && sMicro.scaleBarWidthPct <= 80);
+
+  // 3. 6DoF camera dive, infinite shrink/expand, look rotation & optical laser
+  const st = createInitialFractalFlightState();
+  const startAlt = st.altitudeMeters;
+  shrinkObserverStep(st, 0.01);
+  assert.ok(st.altitudeMeters < startAlt * 0.02);
+  shrinkObserverStep(st, 0.0001);
+  assert.ok(st.altitudeMeters < 10 && st.altitudeMeters >= 0.006, 'Observer shrink should reach centimeter micro scale smoothly');
+
+  expandObserverStep(st, 1_000_000);
+  assert.ok(st.altitudeMeters > 100_000, 'Expand step pulls observer cleanly back to space');
+
+  triggerFractalLaser(st);
+  assert.ok(st.laserTimer > 0.3);
+
+  const fwdBefore = [...st.forward];
+  applyCameraLookDelta6DoF(st, 0.15, -0.08);
+  assert.notDeepEqual(st.forward, fwdBefore);
+
+  stepFractalFlight6DoF(
+    st,
+    {
+      yawLeft: true,
+      yawRight: false,
+      pitchUp: false,
+      pitchDown: false,
+      rollLeft: false,
+      rollRight: false,
+      throttleForward: true,
+      throttleReverse: false,
+      boost: false,
+      fireLaser: false,
+    },
+    0.04,
+    false,
+  );
+  assert.ok(st.timeSec > 0);
+
+  // 4. Procedural terrain & micro biota sampler activates fissures/flora at high octave depth
+  const farSample = sampleSphericalFbmTerrain(0.3, 0.7, 0.6, 2, 123);
+  assert.equal(farSample.fissure, 0);
+  assert.equal(farSample.floraDensity, 0);
+  const closeSample = sampleSphericalFbmTerrain(0.3, 0.7, 0.6, 14, 123);
+  assert.ok(Number.isFinite(closeSample.elevation) && Number.isFinite(closeSample.ridge));
+
+  // 5. Software raymarch fallback renders varied fractal relief across orbital, canyon, and centimeter views
+  const swBuf = { width: 48, height: 27, data: new Uint8ClampedArray(48 * 27 * 4) } as unknown as ImageData;
+  st.altitudeMeters = 4_200_000;
+  renderFractalPlanetSoftware(swBuf, st, DEFAULT_SEED_CONFIG);
+  assert.equal(swBuf.data[3], 255);
+
+  const countColorVariance = (arr: Uint8ClampedArray) => {
+    let minLuma = 999;
+    let maxLuma = -1;
+    for (let i = 0; i < arr.length; i += 4) {
+      const l = arr[i] * 0.3 + arr[i + 1] * 0.59 + arr[i + 2] * 0.11;
+      if (l < minLuma) minLuma = l;
+      if (l > maxLuma) maxLuma = l;
+    }
+    return maxLuma - minLuma;
+  };
+
+  // Zoom to canyon scale (500 m) and centimeter scale (0.12 m) looking downward -> rich terrain relief contrast!
+  const downDir: [number, number, number] = [0, -1, 0];
+  st.dir = [0, 1, 0];
+  st.forward = downDir;
+  st.right = [1, 0, 0];
+  st.up = [0, 0, -1];
+  st.altitudeMeters = 500;
+  renderFractalPlanetSoftware(swBuf, st, DEFAULT_SEED_CONFIG);
+  assert.ok(countColorVariance(swBuf.data) > 25, 'Low-altitude canyon zoom must render multi-octave fractal contrast');
+
+  st.altitudeMeters = 0.12;
+  renderFractalPlanetSoftware(swBuf, st, DEFAULT_SEED_CONFIG);
+  assert.ok(countColorVariance(swBuf.data) > 20, 'Centimeter zoom must render crisp cascade fractal micro-relief contrast');
+
+  // Verify ENU local projection keeps downward gaze negative-Y even at south hemisphere dir = [0, -1, 0]
+  const southEnu = computePlanetLocalEnuBasis([0, -1, 0]);
+  const southLookLocal = projectVectorToLocalEnu([0, 1, 0], southEnu);
+  assert.ok(southLookLocal[1] < -0.99, 'Inward gaze at south pole must map to downward -Y in ENU tangent space');
+
+  // Verify cascade uniform parameters keep finite sub-mm phase values across extreme zoom
+  const cascadeMeta = computeCascadeUniformParams(st);
+  assert.ok(Number.isFinite(cascadeMeta.relXHi) && Number.isFinite(cascadeMeta.baseToLocal));
+
+  // 6. Terminal command routing to cartridge 04
+  const termCmd = runScifiTerminalCommand('fractal', {
+    config: DEFAULT_SEED_CONFIG,
+    gravityScale: 1.0,
+    gpuBackendName: 'WebGPU',
+    activeTech: 'fused',
+    gameScore: 0,
+  });
+  assert.equal(termCmd.switchGame, 'fractal_planet');
+});
+
+test('Fractal starship cockpit telemetry spawns stationary, renders stars/galaxies/multi-planets, warps/slews cleanly, and fires 3D perspective wing lasers', () => {
+  assert.ok(FRACTAL_PLANET_WGSL.includes('evalSpiralGalaxy'));
+  assert.ok(FRACTAL_PLANET_WGSL.includes('evalFractalStar'));
+  assert.ok(FRACTAL_PLANET_WGSL.includes('traceFractalPlanetBody'));
+  assert.ok(FRACTAL_PLANET_WGSL.includes('evalPerspectiveDualLasers'));
+  assert.ok(FRACTAL_PLANET_WGSL.includes('evalOrbitalWorldCosmos'));
+
+  assert.equal(FRACTAL_CELESTIAL_BODIES.length, 6);
+
+  const st = createInitialFractalFlightState();
+  const idleInput = {
+    yawLeft: false,
+    yawRight: false,
+    pitchUp: false,
+    pitchDown: false,
+    rollLeft: false,
+    rollRight: false,
+    throttleForward: false,
+    throttleReverse: false,
+    boost: false,
+    fireLaser: false,
+  };
+
+  // Stationary spawn: speed must be 0 on boot
+  const initTel = computeFractalFlightTelemetry(st, idleInput, 'kronos');
+  assert.equal(initTel.speedMps, 0);
+  assert.equal(initTel.formattedSpeed, '0.0 m/s');
+  assert.equal(initTel.radarBlips.length, 6);
+  assert.ok(Number.isFinite(initTel.pitchDeg) && Number.isFinite(initTel.rollDeg));
+
+  // Slew toward ringed giant Kronos-IX -> angular offset must collapse near 0 deg
+  slewShipTowardCelestialBody(st, 'kronos', 1.0);
+  const slewedTel = computeFractalFlightTelemetry(st, idleInput, 'kronos');
+  const kronosBlip = slewedTel.radarBlips.find((b) => b.id === 'kronos');
+  assert.ok(kronosBlip && kronosBlip.angularOffDeg < 2.0, 'Slew must center target body in boresight');
+
+  // Warp to ringed giant Kronos-IX and verify world orbital pos + rendered contrast
+  warpShipToCelestialBody(st, 'kronos');
+  assert.equal(st.focusedBodyId, 'kronos');
+  const kronosWorldPos = computeOrbitalWorldPos(st);
+  assert.ok(Math.hypot(kronosWorldPos[0], kronosWorldPos[1], kronosWorldPos[2]) > 5);
+
+  const swBuf = { width: 64, height: 36, data: new Uint8ClampedArray(64 * 36 * 4) } as unknown as ImageData;
+  renderFractalPlanetSoftware(swBuf, st, DEFAULT_SEED_CONFIG);
+  let maxPix = 0;
+  for (let i = 0; i < swBuf.data.length; i += 4) {
+    maxPix = Math.max(maxPix, swBuf.data[i], swBuf.data[i + 1], swBuf.data[i + 2]);
+  }
+  assert.ok(maxPix > 120, 'Warping to Kronos-IX must render bright ringed gas giant & cosmos');
+
+  // Verify deep-space view looking at spiral galaxy Andromeda-F renders non-black fractal structure
+  warpShipToCelestialBody(st, 'andromeda');
+  renderFractalPlanetSoftware(swBuf, st, DEFAULT_SEED_CONFIG);
+  let galLumaSum = 0;
+  for (let i = 0; i < swBuf.data.length; i += 4) {
+    galLumaSum += swBuf.data[i] + swBuf.data[i + 1] + swBuf.data[i + 2];
+  }
+  assert.ok(galLumaSum > 8000, 'Andromeda-F fractal spiral galaxy must render luminous arms & bulge');
+
+  // Verify 3D perspective dual wing lasers add bright left/right beams converging at center
+  const baseBuf = { width: 64, height: 36, data: new Uint8ClampedArray(64 * 36 * 4) } as unknown as ImageData;
+  const laserBuf = { width: 64, height: 36, data: new Uint8ClampedArray(64 * 36 * 4) } as unknown as ImageData;
+  st.laserTimer = 0;
+  renderFractalPlanetSoftware(baseBuf, st, DEFAULT_SEED_CONFIG);
+  triggerFractalLaser(st);
+  renderFractalPlanetSoftware(laserBuf, st, DEFAULT_SEED_CONFIG);
+
+  // Bottom-left and bottom-right quadrants near laser convergence must gain intensity when firing
+  let bottomLeftDelta = 0;
+  let bottomRightDelta = 0;
+  for (let py = 22; py < 36; py++) {
+    for (let px = 0; px < 64; px++) {
+      const idx = (py * 64 + px) * 4;
+      const d = (laserBuf.data[idx + 2] - baseBuf.data[idx + 2]) + (laserBuf.data[idx + 1] - baseBuf.data[idx + 1]);
+      if (px < 30) bottomLeftDelta += d;
+      if (px > 34) bottomRightDelta += d;
+    }
+  }
+  assert.ok(bottomLeftDelta > 400 && bottomRightDelta > 400, 'Perspective lasers must emit from both left and right cockpit wings');
+
+  // P0 #1-#3 WGSL spec & shader feature invariants: zero raw normalize(), valid smoothstep, shadow/prominence helpers
+  assert.ok(!/\bnormalize\s*\(/.test(FRACTAL_PLANET_WGSL), 'WGSL must route all vectors through safeNorm');
+  assert.ok(FRACTAL_PLANET_WGSL.includes('tracePlanetSoftShadow'));
+  assert.ok(FRACTAL_PLANET_WGSL.includes('traceCascadeSoftShadow'));
+
+  // P0 #3: Speed normalization + dynamic FOV widening & telemetry propagation
+  assert.equal(computeShipSpeedNorm(0), 0);
+  const subNorm = computeShipSpeedNorm(25_000);
+  const relNorm = computeShipSpeedNorm(25_000_000);
+  assert.ok(subNorm > 0.3 && relNorm > subNorm && relNorm <= 1.0);
+
+  const fovSt = createInitialFractalFlightState();
+  const baseFov = computeDynamicFovScale(fovSt);
+  assert.ok(Math.abs(baseFov - 0.72) < 1e-6);
+  fovSt.shipSpeedMps = 40_000_000;
+  const speedFov = computeDynamicFovScale(fovSt);
+  assert.ok(speedFov > baseFov + 0.05, 'High velocity must widen dynamic FOV');
+  triggerFractalLaser(fovSt);
+  const recoilFov = computeDynamicFovScale(fovSt);
+  assert.ok(recoilFov > speedFov, 'Laser firing pulse must briefly widen recoil FOV');
+  const warpTel = computeFractalFlightTelemetry(fovSt, idleInput, 'kronos');
+  assert.ok(warpTel.speedNorm > 0.8 && warpTel.fovDeg > 75);
+
+  // P0 #1-#3 software fallback renders atmospheric glow, star prominences, and relativistic streaks cleanly
+  const streakBase = { width: 64, height: 36, data: new Uint8ClampedArray(64 * 36 * 4) } as unknown as ImageData;
+  const streakFast = { width: 64, height: 36, data: new Uint8ClampedArray(64 * 36 * 4) } as unknown as ImageData;
+  const deepSt = createInitialFractalFlightState();
+  warpShipToCelestialBody(deepSt, 'andromeda');
+  deepSt.warpTimer = 0;
+  deepSt.shipSpeedMps = 0;
+  renderFractalPlanetSoftware(streakBase, deepSt, DEFAULT_SEED_CONFIG);
+  deepSt.shipSpeedMps = 60_000_000;
+  renderFractalPlanetSoftware(streakFast, deepSt, DEFAULT_SEED_CONFIG);
+  let streakDiff = 0;
+  for (let i = 0; i < streakFast.data.length; i += 4) {
+    streakDiff += Math.abs(streakFast.data[i + 2] - streakBase.data[i + 2]);
+  }
+  assert.ok(streakDiff > 500, 'High velocity warp must produce peripheral starlight speed streaks');
+
+  const starBuf = { width: 64, height: 36, data: new Uint8ClampedArray(64 * 36 * 4) } as unknown as ImageData;
+  warpShipToCelestialBody(deepSt, 'helios');
+  deepSt.warpTimer = 0;
+  deepSt.shipSpeedMps = 0;
+  renderFractalPlanetSoftware(starBuf, deepSt, DEFAULT_SEED_CONFIG);
+  let starWarm = 0;
+  for (let i = 0; i < starBuf.data.length; i += 4) {
+    if (starBuf.data[i] > 200 && starBuf.data[i + 1] > 110) starWarm += 1;
+  }
+  assert.ok(starWarm > 15, 'Helios-Prime must render solar plasma & coronal prominence glow');
+
+  // Gravitational-lensing FTL warp streaks halo & FOV distortion post-processing pipeline
+  assert.ok(FRACTAL_WARP_POST_WGSL.includes('fsPostMain'));
+  assert.ok(FRACTAL_WARP_POST_WGSL.includes('textureSampleLevel'));
+  assert.ok(!/\bnormalize\s*\(/.test(FRACTAL_WARP_POST_WGSL), 'Post WGSL must stay normalize-free');
+
+  const warpSt = createInitialFractalFlightState();
+  assert.equal(computeWarpFieldStrength(warpSt), 0);
+  triggerFractalWarpPulse(warpSt);
+  const peakWarp = computeWarpFieldStrength(warpSt);
+  assert.ok(peakWarp > 0.7, `Triggered warp pulse should engage lensing post-process (got ${peakWarp})`);
+  const warpTelemetry = computeFractalFlightTelemetry(warpSt, idleInput, 'kronos');
+  assert.equal(warpTelemetry.isWarping, true);
+  assert.ok(warpTelemetry.fovDeg >= 82, `Warp lensing must dynamically widen FOV (got ${warpTelemetry.fovDeg})`);
+
+  const calmFrame = { width: 64, height: 36, data: new Uint8ClampedArray(64 * 36 * 4) } as unknown as ImageData;
+  const lensFrame = { width: 64, height: 36, data: new Uint8ClampedArray(64 * 36 * 4) } as unknown as ImageData;
+  warpShipToCelestialBody(warpSt, 'kronos');
+  warpSt.warpTimer = 0;
+  renderFractalPlanetSoftware(calmFrame, warpSt, DEFAULT_SEED_CONFIG);
+  warpSt.warpTimer = 1.05;
+  renderFractalPlanetSoftware(lensFrame, warpSt, DEFAULT_SEED_CONFIG);
+  let ringEnergyDelta = 0;
+  for (let i = 0; i < lensFrame.data.length; i += 4) {
+    ringEnergyDelta +=
+      Math.abs(lensFrame.data[i] - calmFrame.data[i]) +
+      Math.abs(lensFrame.data[i + 2] - calmFrame.data[i + 2]);
+  }
+  assert.ok(ringEnergyDelta > 4000, 'Gravitational lensing post-process must distort FOV and add Einstein halo & FTL streaks');
+
+  for (let step = 0; step < 35; step++) {
+    stepFractalFlight6DoF(warpSt, idleInput, 0.05, false);
+  }
+  assert.equal(computeWarpFieldStrength(warpSt), 0, 'Warp lensing pulse must decay cleanly back to 0');
+});
+
+test('Geodynamic planetogenesis synthesizes non-Perlin spherical plates, drainage basins, and preserves optional classic_noise mode', () => {
+  const geoPlanet = new VoxelPlanet({
+    ...DEFAULT_SEED_CONFIG,
+    voxelRadius: 18,
+    radius: 13,
+    generatorMode: 'geodynamic',
+    plateCount: 10,
+    mantleConvection: 1.25,
+    bombardmentIntensity: 1.1,
+  });
+
+  const summary = geoPlanet.getGeodynamicSummary();
+  assert.ok(summary !== null, 'Geodynamic planet must expose geodynamic summary');
+  assert.equal(summary.plateCount, 10);
+  assert.ok(summary.nodeCount >= 2000, `Expected high-density spherical lattice, got ${summary.nodeCount}`);
+  assert.ok(summary.continentalFraction > 0.15 && summary.continentalFraction < 0.85, 'Expected balanced continental/oceanic plates');
+  assert.ok(summary.peakElevationM > 0.2, 'Subduction/isostasy must form positive mountain relief');
+  assert.ok(summary.trenchDepthM > 0.1, 'Divergent/subduction trenches must carve negative basins');
+  assert.ok(summary.maxDrainageArea > 20, 'Steepest-descent hydrology must accumulate multi-node river basins');
+  assert.ok(summary.faultCorridorCount > 0, 'Shear boundaries must spawn hydrothermal fault dissolution corridors');
+
+  const field = new GeodynamicPlanetaryField({
+    seed: 202611,
+    radius: 13,
+    voxelRadius: 18,
+    continentAmp: 2.15,
+    ridgeAmp: 2.25,
+    ridgeFreq: 2.6,
+    craterCount: 4,
+    craterDepth: 3.9,
+    caveDensity: 1.0,
+    crystalRichness: 0.35,
+    waterFill: 1.0,
+    hasArch: true,
+    plateCount: 10,
+    mantleConvection: 1.25,
+    bombardmentIntensity: 1.1,
+    initialEpoch: 'epoch3_tectonic_metabolism',
+  });
+  const sA = field.evalAt(0, 13.4, 0, 20, 13 / 18, true);
+  const sB = field.evalAt(0, 13.4, 0, 20, 13 / 18, true);
+  assert.equal(sA.density, sB.density, 'Geodynamic field lookup must be deterministic');
+  assert.equal(sA.material, sB.material, 'Geodynamic material classification must be deterministic');
+  const sphNorth = field.sampleSphericalFields(0, 1, 0);
+  assert.ok(Number.isFinite(sphNorth.elevM), 'Geodynamic spherical LUT elevation must be finite');
+
+  // Optional classic_noise generator stays functional and preserves legacy seed pipeline
+  const classicPlanet = new VoxelPlanet({
+    ...DEFAULT_SEED_CONFIG,
+    voxelRadius: 18,
+    radius: 13,
+    generatorMode: 'classic_noise',
+  });
+  assert.equal(classicPlanet.getGeodynamicSummary(), null, 'Classic FBM mode should not report geodynamic field');
+  const rSample = classicPlanet.findSurfaceRadiusAlongRay(0, 1, 0);
+  assert.ok(rSample > 7 && rSample < 22, 'Classic noise planet surface radius must stay valid');
+
+  // TS4 seed code round-trips extended generatorMode, epoch, plateCount, convection & bombardment
+  const customCfg = {
+    ...DEFAULT_SEED_CONFIG,
+    generatorMode: 'classic_noise' as const,
+    initialEpoch: 'epoch1_magma_ocean' as const,
+    plateCount: 14,
+    mantleConvection: 1.85,
+    bombardmentIntensity: 2.2,
+  };
+  const encoded4 = encodeSeedCode(customCfg);
+  assert.ok(encoded4.startsWith('TS4|'), `Expected TS4| for customized lifecycle/generator seed, got ${encoded4}`);
+  const decoded4 = decodeSeedCode(encoded4);
+  assert.ok(decoded4 !== null);
+  assert.equal(decoded4.generatorMode, 'classic_noise');
+  assert.equal(decoded4.initialEpoch, 'epoch1_magma_ocean');
+  assert.equal(decoded4.plateCount, 14);
+  assert.ok(Math.abs((decoded4.mantleConvection ?? 0) - 1.85) < 0.02);
+  assert.ok(Math.abs((decoded4.bombardmentIntensity ?? 0) - 2.2) < 0.02);
+});
+
+test('Full planetary lifecycle advances Epoch 0..5, couples FVM/Atmosphere/Thermal state, and classifies explorer env hazards', () => {
+  assert.equal(PLANETARY_EPOCHS.length, 6);
+
+  // 1. Stepping from Accretion (Epoch 0) across billions of years cools the core and progresses epochs
+  let lc = createInitialLifecycleState('epoch0_accretion', 1.0, 1.0);
+  lc.timeScaleGaPerSec = 1.0;
+  const initialCoreTw = lc.coreHeatTw;
+  const seenEpochs = new Set([lc.epoch]);
+
+  let lastTick = stepPlanetaryLifecycle(
+    lc,
+    0.05,
+    null,
+    { waterCount: 0, magmaCount: 180, steamCount: 240, activeVolcanoCount: 4 },
+    DEFAULT_ATMOS_CONFIG,
+    DEFAULT_THERMAL_CONFIG,
+  );
+  lc = lastTick.state;
+  assert.ok(lc.ageGa > 0.06);
+  assert.ok(lc.surfaceMeanTempC > 140, 'Accretion/Magma epoch should sustain extreme geothermal heat');
+
+  const runner = new MetabolismSimRunner('planetary_carbon_water');
+  const baseSnap = runner.getSummarySnapshot();
+
+  for (let i = 0; i < 65; i++) {
+    const fvmMock = {
+      ...baseSnap,
+      telemetry: {
+        ...baseSnap.telemetry,
+        meanTempK: 292,
+        meanPressureAtm: 1.1,
+        totalEntropyProdRate: lc.ageGa > 2.0 ? 0.85 : 0.2,
+        meanConcentrations: new Float64Array(
+          lc.ageGa > 1.8 ? [0.22, 0.18, 1.2, 0.7, 0.9, 0.05] : [1.8, 0.9, 0.3, 0.02, 0.05, 0.2],
+        ),
+      },
+    };
+    lastTick = stepPlanetaryLifecycle(
+      lc,
+      0.12,
+      fvmMock,
+      {
+        waterCount: lc.ageGa > 1.2 ? 950 : 120,
+        magmaCount: lc.ageGa < 0.8 ? 140 : 10,
+        steamCount: lc.ageGa < 1.2 ? 220 : 20,
+        activeVolcanoCount: lc.ageGa < 2.0 ? 3 : 0,
+      },
+      DEFAULT_ATMOS_CONFIG,
+      DEFAULT_THERMAL_CONFIG,
+    );
+    lc = lastTick.state;
+    seenEpochs.add(lc.epoch);
+  }
+
+  assert.ok(lc.coreHeatTw < initialCoreTw * 0.45, 'Core radiogenic heat must decay over deep geological time');
+  assert.ok(seenEpochs.has('epoch2_condensation') || seenEpochs.has('epoch3_tectonic_metabolism') || seenEpochs.has('epoch5_senescence'));
+  assert.equal(lc.epoch, 'epoch5_senescence', `Expected senescence after >7 Ga evolution, got ${lc.epoch}`);
+  assert.ok(lc.chronicle.length >= 2, 'Lifecycle chronicle must record geological epoch transitions');
+
+  // 2. Coupling modulates effective atmosphere & thermal configs when active
+  const magmaState = createInitialLifecycleState('epoch1_magma_ocean', 1.6, 1.0);
+  const magmaTick = stepPlanetaryLifecycle(
+    magmaState,
+    0.05,
+    null,
+    { waterCount: 0, magmaCount: 260, steamCount: 300, activeVolcanoCount: 5 },
+    DEFAULT_ATMOS_CONFIG,
+    DEFAULT_THERMAL_CONFIG,
+  );
+  assert.ok(magmaTick.effectiveAtmosphere.surfacePressureAtm > DEFAULT_ATMOS_CONFIG.surfacePressureAtm);
+  assert.ok(magmaTick.effectiveThermal.coreTempC > DEFAULT_THERMAL_CONFIG.coreTempC);
+  assert.ok(magmaTick.volcanismMult > 1.1);
+
+  // 3. Pure physical Explorer Environment evaluation (no quest/RPG logic)
+  assert.equal(evaluateExplorerEnvironment(18, 1.0, 21, null).status, 'optimal');
+  assert.equal(evaluateExplorerEnvironment(185, 1.4, 10, null).status, 'thermal_hazard');
+  assert.equal(evaluateExplorerEnvironment(15, 0.08, 21, null).status, 'hypoxia_low_p');
+  assert.equal(evaluateExplorerEnvironment(-48, 1.0, 20, null).status, 'cold_stress');
+  const baseProfile = runner.getVoxChemicalProfile(0, 13, 0);
+  assert.equal(
+    evaluateExplorerEnvironment(34, 1.1, 18, {
+      ...baseProfile,
+      entropyProdRate: 1.35,
+    }).status,
+    'acidic_vent',
+  );
+});
+
+test('Observability Telemetry Bridge: Geodynamic LUT snapshot, tectonic regime classifier, fate descriptors & geodynamics cartography layer', () => {
+  const planet = new VoxelPlanet({
+    ...DEFAULT_SEED_CONFIG,
+    seed: 202607,
+    generatorMode: 'geodynamic',
+    plateCount: 8,
+    mantleConvection: 1.25,
+    bombardmentIntensity: 1.0,
+    initialEpoch: 'epoch3_tectonic_metabolism',
+  });
+  const field = planet.getGeodynamicField();
+  assert.ok(field !== null, 'Geodynamic field must be present in geodynamic mode');
+
+  const lut = field!.getLutSnapshot();
+  assert.equal(lut.width, 128);
+  assert.equal(lut.height, 64);
+  assert.equal(lut.elevM.length, 128 * 64);
+  assert.equal(lut.convergence.length, 128 * 64);
+  assert.equal(lut.plumeHeat.length, 128 * 64);
+  assert.equal(lut.drainage.length, 128 * 64);
+  assert.ok(lut.plates.length === 8);
+
+  // Regime classification across physical extremes
+  assert.equal(
+    classifyTectonicRegime({
+      continental: 0.72,
+      convergence: 0.45,
+      plumeHeat: 0.1,
+      drainage: 2,
+      faultShear: 0.05,
+    }).regimeLabel,
+    '俯冲造山挤压带',
+  );
+  assert.equal(
+    classifyTectonicRegime({
+      continental: 0.22,
+      convergence: -0.4,
+      plumeHeat: 0.1,
+      drainage: 1,
+      faultShear: 0.05,
+    }).regimeLabel,
+    '洋脊/裂谷拉张带',
+  );
+  assert.equal(
+    classifyTectonicRegime({
+      continental: 0.6,
+      convergence: 0.05,
+      plumeHeat: 0.75,
+      drainage: 3,
+      faultShear: 0.1,
+    }).regimeLabel,
+    '地幔柱热斑羽流',
+  );
+
+  // Fate descriptors exist for all outcomes
+  assert.ok(PLANETARY_FATE_META.biosphere_equilibrium.label.length > 0);
+  assert.ok(PLANETARY_FATE_META.runaway_greenhouse.glyph.length > 0);
+
+  // Geodynamics cartography mode produces non-uniform RGBA projection
+  const fluid = new FluidSim();
+  const atlas = buildPlanetarySurfaceAtlas(planet, fluid, 64, 32);
+  const rgba = renderPlanarMapImageData(120, 60, {
+    mode: 'geodynamics',
+    projection: 'robinson',
+    atlas,
+    geodynamicField: field,
+    sunDir: [0.6, 0.5, 0.6],
+    atmosCfg: DEFAULT_ATMOS_CONFIG,
+    thermalCfg: DEFAULT_THERMAL_CONFIG,
+    simTimeSec: 1.0,
+    centerLonDeg: 0,
+    centerLatDeg: 0,
+  });
+  assert.equal(rgba.length, 120 * 60 * 4);
+  let colorSum = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    colorSum += rgba[i] + rgba[i + 1] + rgba[i + 2];
+  }
+  assert.ok(colorSum > 100000, 'Geodynamics map raster must contain rendered tectonic/plume pixels');
+
+  // Lifecycle degasRate returned in coupling tick
+  const lc = createInitialLifecycleState('epoch3_tectonic_metabolism', 1.1, 1.0);
+  const tick = stepPlanetaryLifecycle(
+    lc,
+    0.1,
+    null,
+    { waterCount: 500, magmaCount: 40, steamCount: 20, activeVolcanoCount: 2 },
+    DEFAULT_ATMOS_CONFIG,
+    DEFAULT_THERMAL_CONFIG,
+  );
+  assert.ok(Number.isFinite(tick.degasRate) && tick.degasRate > 0);
+});
+
+test('Stage P1 Geodynamics & Rheology: post-glacial isostatic rebound, localized unloading, isostasy map mode & subsurface hydrothermal veining', () => {
+  // 1. Isostatic rebound & basin subsidence viscoelastic relaxation
+  const planet = new VoxelPlanet({
+    ...DEFAULT_SEED_CONFIG,
+    seed: 90125,
+    generatorMode: 'geodynamic',
+    plateCount: 8,
+    mantleConvection: 1.3,
+    initialEpoch: 'epoch3_tectonic_metabolism',
+  });
+  const field = planet.getGeodynamicField();
+  assert.ok(field !== null);
+
+  // First cool the planet so polar ice loads build up, then warm rapidly to trigger post-glacial uplift
+  for (let i = 0; i < 6; i++) {
+    field!.stepIsostaticRebound({
+      dGa: 0.05,
+      surfaceMeanTempC: -32,
+      oceanLiquidFraction: 0.25,
+      tectonicVigor: 1.1,
+      erosionMult: 0.6,
+    });
+  }
+  const warmIso = field!.stepIsostaticRebound({
+    dGa: 0.08,
+    surfaceMeanTempC: 24,
+    oceanLiquidFraction: 0.92,
+    tectonicVigor: 1.2,
+    erosionMult: 1.5,
+  });
+  assert.ok(warmIso.peakUpliftM > 0.05, 'Warming & unroofing must generate measurable crustal uplift');
+  assert.ok(warmIso.peakSubsidenceM > 0.04, 'Ocean/sediment basin loading must generate flexural subsidence');
+  assert.ok(warmIso.glacierReboundRateCmYr > 0, 'De-glaciation must produce positive rebound rate (cm/yr)');
+  assert.ok(warmIso.basinSubsidenceRateCmYr > 0, 'Loaded basins must report positive subsidence rate (cm/yr)');
+
+  // Localized mass removal rebounds uplift in LUT
+  const beforePole = field!.sampleSphericalFields(0, 1, 0).isostasyM;
+  field!.applyLocalizedIsostaticUnloading(0, planet.baseRadius, 0, 2.8, -0.5);
+  const afterPole = field!.sampleSphericalFields(0, 1, 0).isostasyM;
+  assert.ok(afterPole > beforePole, 'Localized unloading must produce positive Airy rebound uplift');
+
+  // Isostasy regime classifications
+  assert.equal(
+    classifyTectonicRegime({
+      continental: 0.72,
+      convergence: 0.05,
+      plumeHeat: 0.1,
+      drainage: 2,
+      faultShear: 0.05,
+      isostasyM: 0.22,
+    }).regimeLabel,
+    '冰后/剥蚀均衡回弹带',
+  );
+  assert.equal(
+    classifyTectonicRegime({
+      continental: 0.3,
+      convergence: 0.02,
+      plumeHeat: 0.1,
+      drainage: 2,
+      faultShear: 0.05,
+      isostasyM: -0.22,
+    }).regimeLabel,
+    '沉积载荷挠曲沉降盆地',
+  );
+
+  // Isostasy cartography mode renders RGBA pixels cleanly
+  const fluid = new FluidSim();
+  const atlas = buildPlanetarySurfaceAtlas(planet, fluid, 64, 32);
+  const isoRgba = renderPlanarMapImageData(100, 50, {
+    mode: 'isostasy',
+    projection: 'robinson',
+    atlas,
+    geodynamicField: field,
+    sunDir: [0.6, 0.5, 0.6],
+    atmosCfg: DEFAULT_ATMOS_CONFIG,
+    thermalCfg: DEFAULT_THERMAL_CONFIG,
+    simTimeSec: 1.0,
+    centerLonDeg: 0,
+    centerLatDeg: 0,
+  });
+  assert.equal(isoRgba.length, 100 * 50 * 4);
+  let nonZeroRgb = 0;
+  for (let i = 0; i < isoRgba.length; i += 4) {
+    nonZeroRgb += isoRgba[i] + isoRgba[i + 1] + isoRgba[i + 2];
+  }
+  assert.ok(nonZeroRgb > 50000);
+
+  // 2. Subsurface magma chamber + aquifer karst + hydrothermal vein remodeling
+  const runner = new MetabolismSimRunner('planetary_carbon_water', 24, planet.baseRadius, 1.0);
+  const hydroApplied: string[] = [];
+  const hydroEv = runner.triggerGeologicalEvent(
+    'hydrothermal',
+    planet,
+    [planet.baseRadius, 0, 0],
+    (op) => {
+      hydroApplied.push(op.reason);
+      planet.applyBrush(op.wx, op.wy, op.wz, op.mode, op.radius, op.strength, op.material, {
+        ex: op.ex,
+        ey: op.ey,
+        ez: op.ez,
+        shape: op.shape,
+      });
+    },
+  );
+  assert.ok(hydroEv.terrainOps.length >= 3);
+  assert.ok(hydroApplied.includes('magma_chamber'));
+  assert.ok(hydroApplied.includes('aquifer_karst'));
+  assert.ok(hydroApplied.includes('hydrothermal_vein'));
+
+  const geoStats = runner.getGeologicalStatsFast();
+  assert.ok(geoStats.magmaChamberVoxels > 0);
+  assert.ok(geoStats.aquiferCavernVoxels > 0);
+  assert.ok(geoStats.hydrothermalVeinVoxels > 0);
+
+  // Autonomous subsurface scan evaluates pressurized deep FVM zones without throwing
+  const deepCell = runner.grid.worldToCell(planet.baseRadius * 0.8, 0, 0);
+  const deepIdx = runner.grid.cellIndex(deepCell[0], deepCell[1], deepCell[2]);
+  runner.grid.temperatureK[deepIdx] = 640;
+  runner.grid.pressureAtm[deepIdx] = 4.2;
+  runner.grid.speciesConc[deepIdx * runner.grid.hypergraph.numSpecies + 2] = 1.6;
+  const subOps = evaluateSubsurfaceHydrothermalAndRheology(
+    runner.grid,
+    planet,
+    DEFAULT_GEOLOGICAL_EVOLUTION_CONFIG,
+    undefined,
+    42,
+  );
+  assert.ok(subOps.terrainOps.length > 0 && (subOps.hydrothermalFluxRate ?? 0) > 0);
+
+  // 3. Biogeochemical feedback: Chapman ozone, coupled Bond albedo & biotic weathering
+  const bioState = createInitialLifecycleState('epoch4_biosphere_homeostasis', 1.0, 1.0);
+  const coldState = createInitialLifecycleState('epoch5_senescence', 0.6, 1.0);
+  const bioTick = stepPlanetaryLifecycle(
+    bioState,
+    0.12,
+    runner.getSummarySnapshot(),
+    {
+      waterCount: 950,
+      magmaCount: 10,
+      steamCount: 25,
+      activeVolcanoCount: 1,
+      isostasyStats: warmIso,
+      hydrothermalFluxRate: subOps.hydrothermalFluxRate,
+    },
+    DEFAULT_ATMOS_CONFIG,
+    DEFAULT_THERMAL_CONFIG,
+  );
+  const coldTick = stepPlanetaryLifecycle(
+    coldState,
+    0.12,
+    null,
+    { waterCount: 10, magmaCount: 0, steamCount: 0, activeVolcanoCount: 0 },
+    DEFAULT_ATMOS_CONFIG,
+    DEFAULT_THERMAL_CONFIG,
+  );
+  assert.ok(bioTick.state.ozoneColumnDu > 200, 'Oxygenated biosphere must maintain >200 DU ozone column');
+  assert.ok(bioTick.state.ozoneColumnDu > coldTick.state.ozoneColumnDu);
+  assert.ok(bioTick.state.bioticWeatheringMult > 1.35, 'Biotic activity must amplify silicate weathering');
+  assert.ok(coldTick.state.planetaryAlbedo > bioTick.state.planetaryAlbedo + 0.12, 'Icehouse albedo must exceed temperate biosphere albedo');
+  assert.ok(bioTick.effectiveAtmosphere.rayleighStrength > DEFAULT_ATMOS_CONFIG.rayleighStrength);
+});
+
+test('Stage P2 Stellar Astrophysics, Galaxy Lineage, Binary/Giant Resonance Slingshot & Cross-Epoch Profiles', () => {
+  // 1. Main-sequence brightening & red-giant expansion shift Kopparapu habitable zone outward
+  const sunYoung = evaluateStellarAstrophysics({ starMassSolar: 1.0, orbitAu: 1.0, eccentricity: 0.017 }, 0.2);
+  const sunMature = evaluateStellarAstrophysics({ starMassSolar: 1.0, orbitAu: 1.0, eccentricity: 0.017 }, 7.5);
+  const sunRgb = evaluateStellarAstrophysics({ starMassSolar: 1.0, orbitAu: 1.0, eccentricity: 0.017 }, 12.2);
+
+  assert.equal(sunYoung.stage, 'main_sequence');
+  assert.ok(sunMature.stellarLuminositySolar > sunYoung.stellarLuminositySolar);
+  assert.ok(sunMature.conservativeInnerAu > sunYoung.conservativeInnerAu);
+  assert.equal(sunRgb.stage, 'red_giant_branch');
+  assert.ok(sunRgb.conservativeInnerAu > 1.0);
+  assert.ok(
+    sunRgb.hzStatus === 'too_hot_inner' || sunRgb.hzStatus === 'red_giant_engulfed',
+    `Expected Earth at 1 AU to overheat in red giant phase, got ${sunRgb.hzStatus}`,
+  );
+
+  // 2. M-dwarf synchronous tidal locking, tidal dissipation heating & binary perturbation
+  const closeSingle = evaluateStellarAstrophysics(
+    {
+      starMassSolar: 0.4,
+      orbitAu: 0.16,
+      eccentricity: 0.14,
+      binaryEnabled: false,
+      giantResonanceStrength: 1.0,
+    },
+    2.5,
+    0.8,
+  );
+  assert.ok(closeSingle.tidalLockTimescaleGa < 0.25);
+  assert.ok(closeSingle.tidalLockFraction > 0.9, `Expected >0.9 tidal lock, got ${closeSingle.tidalLockFraction}`);
+  assert.ok(closeSingle.tidalHeatTw > 15, `Expected strong tidal heating, got ${closeSingle.tidalHeatTw}`);
+  assert.ok(closeSingle.substellarTempDeltaC > 0 && closeSingle.antistellarTempDeltaC < 0);
+
+  const closeBinary = evaluateStellarAstrophysics(
+    {
+      starMassSolar: 0.4,
+      orbitAu: 0.16,
+      eccentricity: 0.14,
+      binaryEnabled: true,
+      binaryMassRatio: 0.65,
+      binarySepAu: 2.2,
+      giantResonanceStrength: 1.0,
+    },
+    2.5,
+    0.8,
+  );
+  assert.ok(closeBinary.effectiveEccentricity > closeSingle.effectiveEccentricity);
+  assert.ok(closeBinary.binaryFluxBoostRel > 0);
+  assert.ok(closeBinary.tidalHeatTw > closeSingle.tidalHeatTw);
+
+  // 3. Galaxy spectral slot & fractal celestial body mapping + TS3/TS4 seed round-trip
+  const mStarCfg = deriveSeedConfigFromGalaxyBody(DEFAULT_SEED_CONFIG, {
+    spectralClass: 'M2V 红矮星',
+    armLabel: 'Perseus',
+    radialNorm: 0.42,
+    seed: 424242,
+  });
+  assert.equal(mStarCfg.generatorMode, 'geodynamic');
+  assert.ok((mStarCfg.starMassSolar ?? 1.0) < 0.6);
+  assert.ok((mStarCfg.orbitAu ?? 1.0) > 0.08 && (mStarCfg.orbitAu ?? 1.0) < 1.2);
+
+  for (const key of Object.keys(FRACTAL_BODY_ASTROPHYSICS) as Array<keyof typeof FRACTAL_BODY_ASTROPHYSICS>) {
+    const body = FRACTAL_BODY_ASTROPHYSICS[key];
+    const snap = evaluateStellarAstrophysics(body, 2.5);
+    assert.ok(Number.isFinite(snap.stellarLuminositySolar) && snap.conservativeOuterAu > snap.conservativeInnerAu);
+  }
+
+  // Backward-compatible legacy TS3 seed decode
+  const legacyTs3 = decodeSeedCode('TS3|12345|13.00|1.40|1.60|1.20|6|2.20|1.00|18|0|1');
+  assert.ok(legacyTs3 !== null && legacyTs3.seed === 12345);
+
+  // Full 25-field TS4 astrophysical round-trip
+  const astroCfg = {
+    ...DEFAULT_SEED_CONFIG,
+    seed: 778899,
+    generatorMode: 'geodynamic' as const,
+    starMassSolar: 0.45,
+    orbitAu: 0.19,
+    eccentricity: 0.125,
+    binaryEnabled: true,
+    binaryMassRatio: 0.55,
+    binarySepAu: 4.8,
+    giantResonanceStrength: 1.6,
+  };
+  const encodedAstro = encodeSeedCode(astroCfg);
+  assert.ok(encodedAstro.startsWith('TS4|'));
+  const decodedAstro = decodeSeedCode(encodedAstro);
+  assert.ok(decodedAstro !== null);
+  assert.ok(Math.abs((decodedAstro!.starMassSolar ?? 0) - 0.45) < 0.02);
+  assert.ok(Math.abs((decodedAstro!.orbitAu ?? 0) - 0.19) < 0.02);
+  assert.equal(decodedAstro!.binaryEnabled, true);
+  assert.ok(Math.abs((decodedAstro!.giantResonanceStrength ?? 0) - 1.6) < 0.05);
+
+  // 4. Lifecycle integration: tidal heat sustains coreHeatTw & giant slingshot bombardment triggers cleanly
+  const nonTidalInit = createInitialLifecycleState('epoch4_biosphere_homeostasis', 0.9, 1.0, {
+    starMassSolar: 1.0,
+    orbitAu: 1.0,
+    eccentricity: 0.017,
+    giantResonanceStrength: 0.0,
+  });
+  const tidalInit = createInitialLifecycleState('epoch4_biosphere_homeostasis', 0.9, 1.0, {
+    starMassSolar: 0.42,
+    orbitAu: 0.15,
+    eccentricity: 0.18,
+    giantResonanceStrength: 1.9,
+  });
+
+  const baseTick = stepPlanetaryLifecycle(
+    nonTidalInit,
+    0.05,
+    null,
+    { waterCount: 600, magmaCount: 10, steamCount: 20, activeVolcanoCount: 1 },
+    DEFAULT_ATMOS_CONFIG,
+    DEFAULT_THERMAL_CONFIG,
+  );
+
+  let slingshotState: typeof tidalInit = { ...tidalInit, timeScaleGaPerSec: 0.5 };
+  let triggeredCount = 0;
+  for (let i = 0; i < 20; i++) {
+    const res = stepPlanetaryLifecycle(
+      slingshotState,
+      0.2,
+      null,
+      { waterCount: 600, magmaCount: 25, steamCount: 30, activeVolcanoCount: 2 },
+      DEFAULT_ATMOS_CONFIG,
+      DEFAULT_THERMAL_CONFIG,
+    );
+    slingshotState = res.state;
+    if (res.slingshotTriggered) triggeredCount++;
+  }
+  assert.ok(
+    slingshotState.tidalHeatTw > 15 && slingshotState.coreHeatTw > baseTick.state.coreHeatTw,
+    `Expected tidal heating (${slingshotState.tidalHeatTw} TW) to raise coreHeatTw (${slingshotState.coreHeatTw} > ${baseTick.state.coreHeatTw})`,
+  );
+  assert.ok(triggeredCount >= 1 && slingshotState.slingshotPulseCount >= 1, 'Expected giant-resonance slingshot bombardment trigger');
+  assert.ok(slingshotState.chronicle.some((c) => c.event.includes('引力弹弓轰击')));
+
+  // 5. Cross-Epoch Comparison profiles across E0..E5 using real GeodynamicPlanetaryField hypsometry
+  const planet = new VoxelPlanet({
+    ...DEFAULT_SEED_CONFIG,
+    seed: 551199,
+    generatorMode: 'geodynamic',
+    plateCount: 8,
+    mantleConvection: 1.15,
+    initialEpoch: 'epoch3_tectonic_metabolism',
+  });
+  const profiles = computeCrossEpochComparison(
+    planet.getGeodynamicField(),
+    planet.seedConfig,
+    { starMassSolar: 1.0, orbitAu: 1.0, eccentricity: 0.017 },
+    DEFAULT_ATMOS_CONFIG,
+    DEFAULT_THERMAL_CONFIG,
+  );
+  assert.equal(profiles.length, 6);
+  assert.equal(profiles[0].epoch, 'epoch0_accretion');
+  assert.equal(profiles[5].epoch, 'epoch5_senescence');
+  assert.ok(
+    profiles[0].surfaceMeanTempC > profiles[4].surfaceMeanTempC,
+    `Expected accretion epoch (${profiles[0].surfaceMeanTempC}°C) hotter than biosphere (${profiles[4].surfaceMeanTempC}°C)`,
+  );
+  for (const p of profiles) {
+    const pctSum =
+      p.hypsometry.deepOceanPct + p.hypsometry.shelfPct + p.hypsometry.plainPct + p.hypsometry.mountainPct;
+    assert.ok(Math.abs(pctSum - 100) < 0.8, `Expected hypsometry sum ~100%, got ${pctSum}`);
+  }
+
+  // 6. Tidally locked M-dwarf eyeball asymmetry propagates from lifecycle to 3D sampleThermalField
+  const lockedTick = stepPlanetaryLifecycle(
+    slingshotState,
+    0.02,
+    null,
+    { waterCount: 600, magmaCount: 10, steamCount: 20, activeVolcanoCount: 1 },
+    DEFAULT_ATMOS_CONFIG,
+    DEFAULT_THERMAL_CONFIG,
+  );
+  assert.ok((lockedTick.effectiveThermal.substellarWarmC ?? 0) > 10);
+  assert.ok((lockedTick.effectiveThermal.antistellarCoolC ?? 0) < -10);
+  const subDay = sampleThermalField(
+    13,
+    0,
+    0,
+    13,
+    [1, 0, 0],
+    lockedTick.effectiveAtmosphere,
+    lockedTick.effectiveThermal,
+  );
+  const subNight = sampleThermalField(
+    -13,
+    0,
+    0,
+    13,
+    [1, 0, 0],
+    lockedTick.effectiveAtmosphere,
+    lockedTick.effectiveThermal,
+  );
+  assert.ok(
+    subDay.tempC - subNight.tempC > 45,
+    `Expected strong tidally-locked substellar/antistellar 3D thermal gradient, got day=${subDay.tempC}°C vs night=${subNight.tempC}°C`,
+  );
+});
+
+test('GravitySandbox Eulerian-Lagrangian Coupling: mass anomaly, L1-L5, Roche breakup, accretion birth, and L->E conservation', () => {
+  const R = 13.0;
+  const gParams = { referenceRadius: R, surfaceGravity: EARTH_SURFACE_GRAVITY };
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: R, voxelRadius: 18 });
+  const eng = new GravitySandboxEngine(gParams);
+  eng.rebuildVoxelMassGrid(planet);
+
+  // 1. Excavating an asymmetric tunnel shifts the Eulerian voxel CoM & gravity vector
+  const baseLedger = eng.getLedger();
+  const baseFieldPosX = eng.evaluateEulerianField(R * 1.4, 0, 0);
+  const excavatedPlanet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: R, voxelRadius: 18 });
+  excavatedPlanet.applyBrush(R * 0.65, 0, 0, 'tunnel', R * 0.45, 4.5, MaterialId.Air);
+  eng.rebuildVoxelMassGrid(excavatedPlanet);
+  const modLedger = eng.getLedger();
+  const modFieldPosX = eng.evaluateEulerianField(R * 1.4, 0, 0);
+  assert.ok(
+    modLedger.eulerianComShiftM[0] < baseLedger.eulerianComShiftM[0] - 0.15,
+    `Expected +X excavation to shift CoM negative along X (${modLedger.eulerianComShiftM[0]} < ${baseLedger.eulerianComShiftM[0]})`,
+  );
+  assert.ok(
+    modFieldPosX.gMag < baseFieldPosX.gMag,
+    `Expected +X mass deficit to reduce gravity above +X (${modFieldPosX.gMag} < ${baseFieldPosX.gMag})`,
+  );
+
+  // 2. Symplectic N-body energy conservation & Lagrange points L1..L5
+  const freshEng = new GravitySandboxEngine(gParams);
+  freshEng.loadScenario('l4_trojan');
+  const syn = freshEng.getSynodicAnalysis();
+  assert.equal(syn.valid, true);
+  assert.equal(syn.lagrangePoints.length, 5);
+  assert.ok(syn.contourSegments.length > 20, 'Expected Marching Squares equipotential contour segments');
+  assert.ok(syn.lagrangePoints.some((lp) => lp.id === 'L1' && !lp.stable));
+  assert.ok(syn.lagrangePoints.some((lp) => lp.id === 'L4' && lp.stable));
+
+  const e0 = freshEng.getLedger().totalOrbitalEnergy;
+  for (let i = 0; i < 60; i++) {
+    freshEng.step(0.05, planet, 0, R * 0.16); // vacuum orbital energy test
+  }
+  const e1 = freshEng.getLedger().totalOrbitalEnergy;
+  const energyDrift = Math.abs(e1 - e0) / Math.max(1, Math.abs(e0));
+  assert.ok(energyDrift < 0.01, `Symplectic Velocity-Verlet energy drift (${energyDrift}) should stay < 1%`);
+
+  // 3. Fluid & Rigid Roche tidal disruption inside Roche limit creates mass-conserving fragments
+  const rocheEng = new GravitySandboxEngine(gParams);
+  const rocheIcy = computeRocheLimits(R, 5515, 940);
+  assert.ok(rocheIcy.fluidRocheR > rocheIcy.rigidRocheR);
+  const testR = rocheIcy.rigidRocheR * 0.86;
+  const vCirc = computeCircularSpeed(rocheEng.getPlanetMu(), testR);
+  rocheEng.launchBody({
+    kind: 'comet',
+    composition: 'icy',
+    x: testR,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: -vCirc,
+    radius: R * 0.15,
+  });
+  for (let i = 0; i < 40; i++) {
+    rocheEng.step(0.05, planet, 0.2, R * 0.16);
+  }
+  const rocheLedger = rocheEng.getLedger();
+  assert.ok(
+    rocheLedger.cumulativeTidalDisruptions >= 1 || rocheEng.fragments.length >= 6,
+    `Expected Roche disruption to shed ring fragments (disruptions=${rocheLedger.cumulativeTidalDisruptions}, frags=${rocheEng.fragments.length})`,
+  );
+  assert.ok(
+    rocheLedger.massConservationErrorRel < 0.02,
+    `Expected conservative mass accounting across Roche disruption, got relErr=${rocheLedger.massConservationErrorRel}`,
+  );
+
+  // 4. Fragment self-gravity accretion nucleates a newly born planetesimal/moon
+  const accEng = new GravitySandboxEngine(gParams);
+  const orbitR = R * 3.4;
+  accEng.spawnAccretionSwarm(orbitR, 0, 0, 36, R * 0.16, 'silicate', 1.0);
+  assert.equal(accEng.bodies.length, 0);
+  assert.equal(accEng.fragments.length, 36);
+  for (let i = 0; i < 80; i++) {
+    accEng.step(0.06, planet, 0, R * 0.16);
+    if (accEng.bodies.length > 0) break;
+  }
+  assert.ok(
+    accEng.bodies.length >= 1 && accEng.getLedger().cumulativeAccretionBirths >= 1,
+    `Expected dense swarm to nucleate a new body (bodies=${accEng.bodies.length}, births=${accEng.getLedger().cumulativeAccretionBirths})`,
+  );
+
+  // 5. Direct radial plunging comet crosses atmosphere -> ablationOps + impactOps return mass to Eulerian ledger
+  const impEng = new GravitySandboxEngine(gParams);
+  impEng.launchBody({
+    kind: 'comet',
+    composition: 'icy',
+    x: R * 1.45,
+    y: 0,
+    z: 0,
+    vx: -14,
+    vy: 0,
+    vz: 0,
+    radius: R * 0.12,
+  });
+  let totalImpacts = 0;
+  let totalAblations = 0;
+  for (let i = 0; i < 60; i++) {
+    const res = impEng.step(0.04, planet, 1.5, R * 0.2);
+    totalImpacts += res.impactOps.length;
+    totalAblations += res.ablationOps.length;
+  }
+  assert.ok(totalAblations > 0, 'Expected aerothermal ablation ops during atmospheric entry');
+  assert.ok(totalImpacts > 0, 'Expected impact ops returning mass to Eulerian VoxelPlanet');
+  assert.ok(
+    impEng.getLedger().massConservationErrorRel < 0.02,
+    `Expected conservative E<->L ledger after atmospheric ablation + voxel impact, got ${impEng.getLedger().massConservationErrorRel}`,
+  );
+
+  // 6. Tool registry exposes gravity sandbox tools
+  for (const id of ['launchMoon', 'launchComet', 'launchPlanet', 'launchStar', 'accretionSwarm', 'repulsorWell']) {
+    assert.ok(
+      BUILTIN_TOOLS.some((t) => t.id === id),
+      `Expected gravity sandbox tool '${id}' in BUILTIN_TOOLS`,
+    );
+  }
+});
+
+test('GravitySandbox Celestial Star System, Indirect Orbits, Giant Collisions, and Stellar Evolution', () => {
+  const R = 13.0;
+  const gParams = { referenceRadius: R, surfaceGravity: EARTH_SURFACE_GRAVITY };
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: R, voxelRadius: 18 });
+
+  // 1. Full solar_system scenario maintains heliocentric planet orbits & Hill-sphere moon
+  const solEng = new GravitySandboxEngine(gParams);
+  solEng.loadScenario('solar_system');
+  const star = solEng.getDominantStar();
+  assert.ok(star && star.kind === 'star', 'Expected primary G-star in solar_system');
+  const ringedGiant = solEng.bodies.find((b) => b.kind === 'planet' && b.hasRing);
+  assert.ok(ringedGiant, 'Expected at least one ringed gas/ice giant in solar_system');
+  const moon = solEng.bodies.find((b) => b.kind === 'moon');
+  assert.ok(moon && moon.orbitalParentId === null, 'Expected moon bound to TerraSphere Hill sphere');
+
+  const orbitBuf = new Float32Array(48 * 56 * 6);
+  const segCount = solEng.computeProjectedOrbitSegments(orbitBuf, 56);
+  assert.ok(segCount > 100, `Expected Kepler projected orbit segments > 100, got ${segCount}`);
+
+  const initialHelioDist = Math.hypot(
+    ringedGiant.x - star.x,
+    ringedGiant.y - star.y,
+    ringedGiant.z - star.z,
+  );
+  for (let i = 0; i < 120; i++) {
+    solEng.step(0.05, planet, 0, R * 0.16);
+  }
+  const starAfter = solEng.getDominantStar();
+  const giantAfter = solEng.bodies.find((b) => b.id === ringedGiant.id);
+  const moonAfter = solEng.bodies.find((b) => b.id === moon.id);
+  assert.ok(starAfter && giantAfter && moonAfter, 'Expected star, giant planet, and moon to remain intact');
+  const postHelioDist = Math.hypot(
+    giantAfter.x - starAfter.x,
+    giantAfter.y - starAfter.y,
+    giantAfter.z - starAfter.z,
+  );
+  const helioDriftRatio = Math.abs(postHelioDist - initialHelioDist) / initialHelioDist;
+  assert.ok(
+    helioDriftRatio < 0.35,
+    `Expected indirect-frame heliocentric planet orbit to stay bound (drift=${helioDriftRatio})`,
+  );
+  assert.ok(
+    Math.hypot(moonAfter.x, moonAfter.y, moonAfter.z) < R * 10,
+    'Expected TerraSphere moon to remain inside TerraSphere Hill sphere',
+  );
+
+  // 2. Hypervelocity planetary collision sheds molten ejecta fragments & heats planet to magma_ocean
+  const colEng = new GravitySandboxEngine(gParams);
+  colEng.loadScenario('planetary_collision');
+  for (let i = 0; i < 100; i++) {
+    colEng.step(0.04, planet, 0, R * 0.16);
+    if (colEng.recentEvents.some((e) => e.kind === 'giant_collision')) break;
+  }
+  assert.ok(
+    colEng.recentEvents.some((e) => e.kind === 'giant_collision') || colEng.fragments.length >= 12,
+    `Expected planetary_collision scenario to trigger giant_collision ejecta (frags=${colEng.fragments.length})`,
+  );
+
+  // 3. Stellar lifecycle evolution: O-type main_sequence -> red_giant -> compact remnant + nebula ejecta
+  const evoEng = new GravitySandboxEngine(gParams);
+  const starO = evoEng.launchBody({
+    name: 'HyperGiant-O',
+    kind: 'star',
+    spectralClass: 'O',
+    x: R * 38,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: -computeCircularSpeed(evoEng.getPlanetMu() + 64 * evoEng.getPlanetMu(), R * 38),
+  });
+  assert.equal(starO.evolutionStage, 'main_sequence');
+  assert.equal(evoEng.evolveBodyById(starO.id), true);
+  assert.equal(starO.evolutionStage, 'red_giant');
+  assert.ok(starO.radius > R * 0.8, 'Red giant phase should inflate stellar radius');
+  assert.equal(evoEng.evolveBodyById(starO.id), true);
+  assert.ok(
+    starO.evolutionStage === 'neutron_star' ||
+      starO.evolutionStage === 'black_hole' ||
+      starO.evolutionStage === 'white_dwarf',
+    `Expected compact remnant after red giant collapse, got ${starO.evolutionStage}`,
+  );
+  assert.ok(
+    evoEng.recentEvents.some((e) => e.kind === 'stellar_evolution'),
+    'Expected stellar_evolution logged in recentEvents',
+  );
+  assert.ok(evoEng.fragments.length >= 10, 'Expected planetary nebula / supernova ejecta shell');
+});
+
+test('GravitySandbox Direct Kinematics/Momentum Control, Voxel Versioning, Raycast, and One-Click Galaxy Generator', () => {
+  const R = 13.0;
+  const gParams = { referenceRadius: R, surfaceGravity: EARTH_SURFACE_GRAVITY };
+  const eng = new GravitySandboxEngine(gParams);
+
+  // 1. Direct manipulation of position, momentum, velocity, mass & voxelVersion invalidation
+  const p = eng.launchBody({
+    name: 'TestPlanet',
+    kind: 'planet',
+    planetType: 'rocky',
+    x: R * 14,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: -10,
+  });
+  const initVer = p.voxelVersion;
+  const targetPx = p.massKg * 12.5;
+  const targetPy = -p.massKg * 3.0;
+  const targetPz = p.massKg * 4.5;
+  assert.equal(
+    eng.updateBodyState(p.id, {
+      x: R * 18,
+      y: R * 1.5,
+      momentumKgMs: [targetPx, targetPy, targetPz],
+      hasRing: true,
+      massMultRelative: 2.0,
+    }),
+    true,
+  );
+  assert.equal(p.x, R * 18);
+  assert.equal(p.y, R * 1.5);
+  assert.equal(p.hasRing, true);
+  assert.ok(p.voxelVersion > initVer, 'Changing ring/mass should bump voxelVersion for mesh rebuild');
+  // Since mass changed right before momentum was applied in updateBodyState (mass applied before momentum), p/m matches velocity
+  const curPx = p.vx * p.massKg;
+  const curPy = p.vy * p.massKg;
+  const curPz = p.vz * p.massKg;
+  assert.ok(
+    Math.abs(curPx - targetPx) / Math.abs(targetPx) < 1e-6 &&
+      Math.abs(curPy - targetPy) / Math.abs(targetPy) < 1e-6 &&
+      Math.abs(curPz - targetPz) / Math.abs(targetPz) < 1e-6,
+    `Expected exact momentum p=m*v match`,
+  );
+
+  // Impulse delta-p & zeroVelocity & reverseOrbit
+  eng.updateBodyState(p.id, { zeroVelocity: true });
+  assert.equal(p.vx, 0);
+  assert.equal(p.vy, 0);
+  assert.equal(p.vz, 0);
+  eng.updateBodyState(p.id, { impulseDeltaMomentumKgMs: [p.massKg * 4, 0, -p.massKg * 2] });
+  assert.ok(Math.abs(p.vx - 4) < 1e-6 && Math.abs(p.vz + 2) < 1e-6);
+  eng.updateBodyState(p.id, { reverseOrbit: true });
+  assert.ok(Math.abs(p.vx + 4) < 1e-6 && Math.abs(p.vz - 2) < 1e-6);
+
+  // 2. RaycastBodies hits moved body accurately
+  const hit = eng.raycastBodies(p.x, p.y + 40, p.z, 0, -1, 0);
+  assert.ok(hit && hit.id === p.id, 'Expected 3D raycast to pick manipulated planet');
+
+  // 3. One-click procedural Galaxy Generator across multiple architectures
+  for (const style of [
+    'single_star_system',
+    'binary_resonant',
+    'ringed_giants',
+    'mini_galaxy_cluster',
+  ] as const) {
+    const res = eng.generateGalaxySystem({ style, seed: 42, includeBelt: true });
+    const snap = eng.getSnapshot();
+    const stars = snap.bodies.filter((b) => b.kind === 'star');
+    const planets = snap.bodies.filter((b) => b.kind === 'planet');
+    assert.ok(res.systemName.length > 0, `Expected non-empty galaxy system name for ${style}`);
+    assert.ok(stars.length >= 1, `Expected >= 1 star in ${style}`);
+    assert.ok(planets.length >= 2, `Expected >= 2 planets in ${style}`);
+    assert.ok(snap.fragmentCount >= 20, `Expected asteroid belt fragments in ${style}`);
+    if (style === 'binary_resonant') {
+      assert.equal(stars.length, 2, 'Expected binary star pair in binary_resonant');
+    }
+    if (style === 'ringed_giants') {
+      assert.ok(planets.some((pl) => pl.hasRing), 'Expected ringed giants in ringed_giants');
+    }
+  }
+
+  // 4. BUILTIN_TOOLS contains manipulateBody preset
+  assert.ok(
+    BUILTIN_TOOLS.some((t) => t.id === 'manipulateBody' && t.attributes.behavior === 'manipulateBody'),
+    'Expected manipulateBody tool preset in BUILTIN_TOOLS',
+  );
+});
+
+test('GravitySandbox Manual Coordinate Frame Locking, Translational/Co-rotating Basis, Transform Round-trip, and Synodic Recentering', () => {
+  const R = 13.0;
+  const gParams = { referenceRadius: R, surfaceGravity: EARTH_SURFACE_GRAVITY };
+  const eng = new GravitySandboxEngine(gParams);
+
+  // 1. Initial basis defaults to TerraSphere origin
+  const defaultBasis = eng.getLockedFrameBasis();
+  assert.equal(defaultBasis.bodyId, null);
+  assert.equal(defaultBasis.bodyName, 'TerraSphere 原点坐标系');
+  assert.equal(defaultBasis.corotating, false);
+  assert.deepEqual(defaultBasis.origin, [0, 0, 0]);
+  assert.deepEqual(defaultBasis.velocity, [0, 0, 0]);
+  assert.equal(defaultBasis.omegaRadS, 0);
+
+  // 2. Launch a star and a planet
+  const star = eng.launchBody({
+    name: 'Helios',
+    kind: 'star',
+    spectralClass: 'G',
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+  });
+
+  const planet = eng.launchBody({
+    name: 'Aegis',
+    kind: 'planet',
+    planetType: 'rocky',
+    x: R * 15,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 8.5,
+    orbitalParentId: star.id,
+  });
+
+  // 3. Lock frame to planet in translational mode
+  const transBasis = eng.setCoordinateFrameLock(planet.id, false);
+  assert.equal(transBasis.bodyId, planet.id);
+  assert.equal(transBasis.bodyName, 'Aegis');
+  assert.equal(transBasis.corotating, false);
+  assert.deepEqual(transBasis.origin, [planet.x, planet.y, planet.z]);
+  assert.deepEqual(transBasis.velocity, [planet.vx, planet.vy, planet.vz]);
+  assert.equal(transBasis.omegaRadS, 0);
+
+  // World <-> LockedFrame round-trip test (translational)
+  const testWorldPos: [number, number, number] = [R * 22, -R * 3, R * 7];
+  const testWorldVel: [number, number, number] = [1.2, -4.5, 3.8];
+  const localTrans = transformWorldToLockedFrame(
+    testWorldPos[0],
+    testWorldPos[1],
+    testWorldPos[2],
+    testWorldVel[0],
+    testWorldVel[1],
+    testWorldVel[2],
+    transBasis,
+  );
+  const backTrans = transformLockedFrameToWorld(
+    localTrans.x,
+    localTrans.y,
+    localTrans.z,
+    localTrans.vx,
+    localTrans.vy,
+    localTrans.vz,
+    transBasis,
+  );
+  assert.ok(Math.hypot(backTrans.x - testWorldPos[0], backTrans.y - testWorldPos[1], backTrans.z - testWorldPos[2]) < 1e-5);
+  assert.ok(Math.hypot(backTrans.vx - testWorldVel[0], backTrans.vy - testWorldVel[1], backTrans.vz - testWorldVel[2]) < 1e-5);
+
+  // 4. Lock frame to planet in co-rotating mode
+  const corotBasis = eng.setCoordinateFrameLock(planet.id, true);
+  assert.equal(corotBasis.corotating, true);
+  assert.ok(corotBasis.omegaRadS > 0, 'Co-rotating frame should compute positive orbital angular rate');
+  assert.ok(Math.abs(Math.hypot(...corotBasis.axisU) - 1.0) < 1e-5, 'AxisU should be unit length');
+  assert.ok(Math.abs(Math.hypot(...corotBasis.axisV) - 1.0) < 1e-5, 'AxisV should be unit length');
+  assert.ok(Math.abs(Math.hypot(...corotBasis.axisN) - 1.0) < 1e-5, 'AxisN should be unit length');
+
+  // World <-> LockedFrame round-trip test (co-rotating including Coriolis & centrifugal effects)
+  const localCorot = transformWorldToLockedFrame(
+    testWorldPos[0],
+    testWorldPos[1],
+    testWorldPos[2],
+    testWorldVel[0],
+    testWorldVel[1],
+    testWorldVel[2],
+    corotBasis,
+  );
+  const backCorot = transformLockedFrameToWorld(
+    localCorot.x,
+    localCorot.y,
+    localCorot.z,
+    localCorot.vx,
+    localCorot.vy,
+    localCorot.vz,
+    corotBasis,
+  );
+  assert.ok(
+    Math.hypot(backCorot.x - testWorldPos[0], backCorot.y - testWorldPos[1], backCorot.z - testWorldPos[2]) < 1e-5,
+    'Co-rotating position round-trip should be exact',
+  );
+  assert.ok(
+    Math.hypot(backCorot.vx - testWorldVel[0], backCorot.vy - testWorldVel[1], backCorot.vz - testWorldVel[2]) < 1e-5,
+    'Co-rotating velocity round-trip should be exact',
+  );
+
+  // 5. Synodic analysis recenters origin onto locked planet
+  const syn = eng.getSynodicAnalysis();
+  assert.equal(syn.valid, true);
+  assert.equal(syn.origin[0], planet.x);
+  assert.equal(syn.origin[1], planet.y);
+  assert.equal(syn.origin[2], planet.z);
+
+  // 6. Snapshot reflects active frame basis
+  const snapshot = eng.getSnapshot();
+  assert.equal(snapshot.frame.bodyId, planet.id);
+  assert.equal(snapshot.frame.bodyName, 'Aegis');
+  assert.equal(snapshot.frame.corotating, true);
+
+  // 7. Removing the locked body safely cleans up and resets frame lock
+  eng.removeBody(planet.id);
+  assert.equal(eng.lockedFrameBodyId, null);
+  const resetBasis = eng.getLockedFrameBasis();
+  assert.equal(resetBasis.bodyId, null);
+  assert.equal(resetBasis.bodyName, 'TerraSphere 原点坐标系');
+});
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 

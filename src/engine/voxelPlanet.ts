@@ -25,6 +25,12 @@ import {
   VoxelHistoryEntry,
   VoxelTransactionRecorder,
 } from './voxelHistory';
+import {
+  GeodynamicPlanetaryField,
+  GeodynamicPlanetSummary,
+  PlanetaryEpochId,
+  PlanetGeneratorMode,
+} from './geodynamicPlanetogenesis';
 
 export enum MaterialId {
   Air = 0,
@@ -82,6 +88,18 @@ export interface PlanetSeedConfig {
   crystalRichness: number; // Subsurface crystal vein threshold bias (unrestricted)
   waterFill: number; // Initial fluid volume multiplier (unrestricted >= 0)
   hasArch: boolean; // Scenic natural rock arch landmark
+  generatorMode?: PlanetGeneratorMode; // 'geodynamic' (default non-Perlin) | 'classic_noise' (legacy FBM/ridged)
+  initialEpoch?: PlanetaryEpochId; // Starting planetary lifecycle epoch
+  plateCount?: number; // Spherical tectonic plates [4..24]
+  mantleConvection?: number; // Mantle plume & plate drift vigor [0..3]
+  bombardmentIntensity?: number; // Heavy bombardment crater multiplier [0..3]
+  starMassSolar?: number; // Host star mass M★ [0.20 .. 2.20 M☉]
+  orbitAu?: number; // Orbital semi-major axis a [0.06 .. 6.0 AU]
+  eccentricity?: number; // Orbital eccentricity e [0.0 .. 0.65]
+  binaryEnabled?: boolean; // Binary star companion perturbation
+  binaryMassRatio?: number; // Binary mass ratio M2/M1 [0.10 .. 0.90]
+  binarySepAu?: number; // Binary separation [2.0 .. 30.0 AU]
+  giantResonanceStrength?: number; // Giant-planet resonance slingshot hazard [0.0 .. 2.0]
 }
 
 export const DEFAULT_SEED_CONFIG: PlanetSeedConfig = {
@@ -97,6 +115,11 @@ export const DEFAULT_SEED_CONFIG: PlanetSeedConfig = {
   crystalRichness: 0.35,
   waterFill: 1.0,
   hasArch: true,
+  generatorMode: 'geodynamic',
+  initialEpoch: 'epoch3_tectonic_metabolism',
+  plateCount: 9,
+  mantleConvection: 1.0,
+  bombardmentIntensity: 1.0,
 };
 
 export const PLANET_PRESETS: ReadonlyArray<{
@@ -107,14 +130,38 @@ export const PLANET_PRESETS: ReadonlyArray<{
 }> = [
   {
     id: 'terran',
-    label: '类地翠星',
-    desc: '均衡地貌、深邃湖盆与天然岩拱',
+    label: '构造翠星 · 活跃期',
+    desc: '9大球面板块、俯冲造山带与真实汇水峡谷（无柏林噪声）',
     config: { ...DEFAULT_SEED_CONFIG },
   },
   {
+    id: 'magma_proto',
+    label: '熔岩初分异星',
+    desc: 'Epoch 1 岩浆海冷却期 · 强地幔热柱与高频撞击坑',
+    config: {
+      seed: 641802,
+      radius: 13.6,
+      voxelRadius: 18,
+      continentAmp: 2.0,
+      ridgeAmp: 2.6,
+      ridgeFreq: 2.4,
+      craterCount: 8,
+      craterDepth: 4.2,
+      caveDensity: 1.1,
+      crystalRichness: 0.65,
+      waterFill: 0.15,
+      hasArch: false,
+      generatorMode: 'geodynamic',
+      initialEpoch: 'epoch1_magma_ocean',
+      plateCount: 12,
+      mantleConvection: 1.85,
+      bombardmentIntensity: 1.75,
+    },
+  },
+  {
     id: 'titan',
-    label: '重岩巨星',
-    desc: '15.2m 大半径、陡峭山脊与深海盆地',
+    label: '重岩巨星 · 生物圈',
+    desc: 'Epoch 4 稳态巨星 · 15.2m 大半径、深海盆地与高丰度板块山系',
     config: {
       seed: 482910,
       radius: 15.2,
@@ -128,31 +175,17 @@ export const PLANET_PRESETS: ReadonlyArray<{
       crystalRichness: 0.45,
       waterFill: 1.35,
       hasArch: true,
-    },
-  },
-  {
-    id: 'asteroid',
-    label: '空洞小行星',
-    desc: '9.2m 紧凑半径、密集陨坑与蜂窝晶洞',
-    config: {
-      seed: 77419,
-      radius: 9.2,
-      voxelRadius: 18,
-      continentAmp: 1.2,
-      ridgeAmp: 1.5,
-      ridgeFreq: 2.1,
-      craterCount: 6,
-      craterDepth: 3.1,
-      caveDensity: 1.45,
-      crystalRichness: 0.8,
-      waterFill: 0.45,
-      hasArch: false,
+      generatorMode: 'geodynamic',
+      initialEpoch: 'epoch4_biosphere_homeostasis',
+      plateCount: 11,
+      mantleConvection: 1.15,
+      bombardmentIntensity: 0.9,
     },
   },
   {
     id: 'cryo',
-    label: '极冰晶核',
-    desc: '高丰度晶矿脉、冰封山峰与低地液湖',
+    label: '暮年冷寂晶核',
+    desc: 'Epoch 5 深时冷却 · 核心凝固、冰盖扩张与断层晶洞',
     config: {
       seed: 903152,
       radius: 12.6,
@@ -160,18 +193,23 @@ export const PLANET_PRESETS: ReadonlyArray<{
       continentAmp: 1.7,
       ridgeAmp: 2.8,
       ridgeFreq: 3.6,
-      craterCount: 3,
+      craterCount: 5,
       craterDepth: 4.5,
-      caveDensity: 1.2,
+      caveDensity: 1.3,
       crystalRichness: 0.92,
-      waterFill: 1.15,
+      waterFill: 0.95,
       hasArch: true,
+      generatorMode: 'geodynamic',
+      initialEpoch: 'epoch5_senescence',
+      plateCount: 7,
+      mantleConvection: 0.35,
+      bombardmentIntensity: 1.2,
     },
   },
   {
     id: 'pangaea_epic',
-    label: '史诗盘古 · 沧海桑田',
-    desc: '26m 辽阔陆海、高分辨率雪峰大河、阶梯高原与熔融地核',
+    label: '史诗盘古 · 构造全貌',
+    desc: '26m 辽阔板块大洋、超强汇水侵蚀与高分辨率体素',
     config: {
       seed: 314159,
       radius: 26.0,
@@ -185,6 +223,20 @@ export const PLANET_PRESETS: ReadonlyArray<{
       crystalRichness: 0.52,
       waterFill: 1.35,
       hasArch: true,
+      generatorMode: 'geodynamic',
+      initialEpoch: 'epoch3_tectonic_metabolism',
+      plateCount: 10,
+      mantleConvection: 1.3,
+      bombardmentIntensity: 1.0,
+    },
+  },
+  {
+    id: 'classic_noise_legacy',
+    label: '经典噪点星（可选项）',
+    desc: '保留原版 FBM/Ridged 解析噪点地形与样条河流生成模式',
+    config: {
+      ...DEFAULT_SEED_CONFIG,
+      generatorMode: 'classic_noise',
     },
   },
 ];
@@ -203,8 +255,22 @@ export function hashSeedString(input: string): number {
   return (h >>> 0) || 1;
 }
 
+const VALID_EPOCHS: ReadonlySet<PlanetaryEpochId> = new Set([
+  'epoch0_accretion',
+  'epoch1_magma_ocean',
+  'epoch2_condensation',
+  'epoch3_tectonic_metabolism',
+  'epoch4_biosphere_homeostasis',
+  'epoch5_senescence',
+]);
+
 function sanitizeSeedConfig(raw: Partial<PlanetSeedConfig>): PlanetSeedConfig {
   const merged = { ...DEFAULT_SEED_CONFIG, ...raw };
+  const genMode: PlanetGeneratorMode =
+    merged.generatorMode === 'classic_noise' ? 'classic_noise' : 'geodynamic';
+  const epoch: PlanetaryEpochId = VALID_EPOCHS.has(merged.initialEpoch as PlanetaryEpochId)
+    ? (merged.initialEpoch as PlanetaryEpochId)
+    : 'epoch3_tectonic_metabolism';
   return {
     seed: Number.isFinite(merged.seed) ? Math.max(1, Math.floor(Math.abs(merged.seed))) : DEFAULT_SEED_CONFIG.seed,
     radius: Number.isFinite(merged.radius) && merged.radius > 0.05 ? merged.radius : DEFAULT_SEED_CONFIG.radius,
@@ -221,6 +287,20 @@ function sanitizeSeedConfig(raw: Partial<PlanetSeedConfig>): PlanetSeedConfig {
     crystalRichness: Number.isFinite(merged.crystalRichness) ? merged.crystalRichness : DEFAULT_SEED_CONFIG.crystalRichness,
     waterFill: Number.isFinite(merged.waterFill) ? Math.max(0, merged.waterFill) : DEFAULT_SEED_CONFIG.waterFill,
     hasArch: Boolean(merged.hasArch),
+    generatorMode: genMode,
+    initialEpoch: epoch,
+    plateCount: Number.isFinite(merged.plateCount) ? clamp(Math.round(merged.plateCount!), 4, 24) : 9,
+    mantleConvection: Number.isFinite(merged.mantleConvection) ? clamp(merged.mantleConvection!, 0, 3) : 1.0,
+    bombardmentIntensity: Number.isFinite(merged.bombardmentIntensity) ? clamp(merged.bombardmentIntensity!, 0, 3) : 1.0,
+    ...(Number.isFinite(merged.starMassSolar) ? { starMassSolar: clamp(merged.starMassSolar!, 0.2, 2.2) } : {}),
+    ...(Number.isFinite(merged.orbitAu) ? { orbitAu: clamp(merged.orbitAu!, 0.06, 6.0) } : {}),
+    ...(Number.isFinite(merged.eccentricity) ? { eccentricity: clamp(merged.eccentricity!, 0, 0.65) } : {}),
+    ...(typeof merged.binaryEnabled === 'boolean' ? { binaryEnabled: merged.binaryEnabled } : {}),
+    ...(Number.isFinite(merged.binaryMassRatio) ? { binaryMassRatio: clamp(merged.binaryMassRatio!, 0.1, 0.9) } : {}),
+    ...(Number.isFinite(merged.binarySepAu) ? { binarySepAu: clamp(merged.binarySepAu!, 2.0, 30.0) } : {}),
+    ...(Number.isFinite(merged.giantResonanceStrength)
+      ? { giantResonanceStrength: clamp(merged.giantResonanceStrength!, 0, 2.0) }
+      : {}),
   };
 }
 
@@ -230,8 +310,38 @@ export function encodeSeedCode(cfg: PlanetSeedConfig): string {
     if (Number.isInteger(n) && Math.abs(n) <= 1e15) return String(n);
     return Number(n.toPrecision(6)).toString();
   };
-  return [
-    'TS3',
+  const genMode = cfg.generatorMode ?? 'geodynamic';
+  const epoch = cfg.initialEpoch ?? 'epoch3_tectonic_metabolism';
+  const plates = Math.round(cfg.plateCount ?? 9);
+  const conv = cfg.mantleConvection ?? 1.0;
+  const bomb = cfg.bombardmentIntensity ?? 1.0;
+
+  const starMass = cfg.starMassSolar ?? 1.0;
+  const orbitAu = cfg.orbitAu ?? 1.0;
+  const ecc = cfg.eccentricity ?? 0.017;
+  const binOn = Boolean(cfg.binaryEnabled);
+  const binRatio = cfg.binaryMassRatio ?? 0.38;
+  const binSep = cfg.binarySepAu ?? 7.5;
+  const giantRes = cfg.giantResonanceStrength ?? 1.0;
+
+  const isDefaultAstro =
+    Math.abs(starMass - 1.0) < 1e-4 &&
+    Math.abs(orbitAu - 1.0) < 1e-4 &&
+    Math.abs(ecc - 0.017) < 1e-4 &&
+    !binOn &&
+    Math.abs(binRatio - 0.38) < 1e-4 &&
+    Math.abs(binSep - 7.5) < 1e-4 &&
+    Math.abs(giantRes - 1.0) < 1e-4;
+
+  const isDefaultExtended =
+    genMode === 'geodynamic' &&
+    epoch === 'epoch3_tectonic_metabolism' &&
+    plates === 9 &&
+    Math.abs(conv - 1.0) < 1e-4 &&
+    Math.abs(bomb - 1.0) < 1e-4 &&
+    isDefaultAstro;
+
+  const baseFields = [
     Math.max(1, Math.floor(Math.abs(cfg.seed))) >>> 0,
     fmt(cfg.radius),
     fmt(cfg.continentAmp),
@@ -244,11 +354,77 @@ export function encodeSeedCode(cfg: PlanetSeedConfig): string {
     fmt(cfg.waterFill),
     cfg.hasArch ? 1 : 0,
     fmt(cfg.voxelRadius),
+  ];
+
+  if (isDefaultExtended) {
+    return ['TS3', ...baseFields].join('|');
+  }
+  const ts4Core = ['TS4', ...baseFields, genMode, epoch, plates, fmt(conv), fmt(bomb)];
+  if (isDefaultAstro) {
+    return ts4Core.join('|');
+  }
+  return [
+    ...ts4Core,
+    fmt(starMass),
+    fmt(orbitAu),
+    fmt(ecc),
+    binOn ? 1 : 0,
+    fmt(binRatio),
+    fmt(binSep),
+    fmt(giantRes),
   ].join('|');
 }
 
 export function decodeSeedCode(code: string): PlanetSeedConfig | null {
   const trimmed = code.trim();
+  if (trimmed.startsWith('TS4|')) {
+    const parts = trimmed.split('|');
+    if (parts.length < 17) return null;
+    const nums = parts.slice(1, 13).map((v) => Number(v));
+    if (nums.some((n) => !Number.isFinite(n))) return null;
+    const genMode: PlanetGeneratorMode = parts[13] === 'classic_noise' ? 'classic_noise' : 'geodynamic';
+    const epoch = VALID_EPOCHS.has(parts[14] as PlanetaryEpochId)
+      ? (parts[14] as PlanetaryEpochId)
+      : 'epoch3_tectonic_metabolism';
+    const plates = Number(parts[15]);
+    const conv = Number(parts[16]);
+    const bomb = parts.length >= 18 ? Number(parts[17]) : 1.0;
+    const hasAstro = parts.length >= 25;
+    const starMassSolar = hasAstro && Number.isFinite(Number(parts[18])) ? Number(parts[18]) : undefined;
+    const orbitAu = hasAstro && Number.isFinite(Number(parts[19])) ? Number(parts[19]) : undefined;
+    const eccentricity = hasAstro && Number.isFinite(Number(parts[20])) ? Number(parts[20]) : undefined;
+    const binaryEnabled = hasAstro ? Number(parts[21]) >= 0.5 : undefined;
+    const binaryMassRatio = hasAstro && Number.isFinite(Number(parts[22])) ? Number(parts[22]) : undefined;
+    const binarySepAu = hasAstro && Number.isFinite(Number(parts[23])) ? Number(parts[23]) : undefined;
+    const giantResonanceStrength = hasAstro && Number.isFinite(Number(parts[24])) ? Number(parts[24]) : undefined;
+    return sanitizeSeedConfig({
+      seed: Math.max(1, Math.floor(Math.abs(nums[0]))),
+      radius: nums[1],
+      continentAmp: nums[2],
+      ridgeAmp: nums[3],
+      ridgeFreq: nums[4],
+      craterCount: Math.max(0, Math.round(nums[5])),
+      craterDepth: nums[6],
+      caveDensity: Math.max(0, nums[7]),
+      crystalRichness: nums[8],
+      waterFill: Math.max(0, nums[9]),
+      hasArch: nums[10] >= 0.5,
+      voxelRadius: nums[11],
+      generatorMode: genMode,
+      initialEpoch: epoch,
+      plateCount: Number.isFinite(plates) ? plates : 9,
+      mantleConvection: Number.isFinite(conv) ? conv : 1.0,
+      bombardmentIntensity: Number.isFinite(bomb) ? bomb : 1.0,
+      ...(starMassSolar !== undefined ? { starMassSolar } : {}),
+      ...(orbitAu !== undefined ? { orbitAu } : {}),
+      ...(eccentricity !== undefined ? { eccentricity } : {}),
+      ...(binaryEnabled !== undefined ? { binaryEnabled } : {}),
+      ...(binaryMassRatio !== undefined ? { binaryMassRatio } : {}),
+      ...(binarySepAu !== undefined ? { binarySepAu } : {}),
+      ...(giantResonanceStrength !== undefined ? { giantResonanceStrength } : {}),
+    });
+  }
+
   let parts: string[];
   if (trimmed.startsWith('TS3|') || trimmed.startsWith('TS2|')) {
     parts = trimmed.split('|');
@@ -556,6 +732,7 @@ interface GreatRiverSpec {
 
 interface AnalyticalContext {
   cfg: PlanetSeedConfig;
+  geodynamicField: GeodynamicPlanetaryField | null;
   rScale: number;
   seedOffX: number;
   seedOffY: number;
@@ -795,7 +972,64 @@ export class VoxelPlanet {
     );
   }
 
+  public getGeodynamicField(): GeodynamicPlanetaryField | null {
+    return this.genCtx?.geodynamicField ?? null;
+  }
+
+  public getGeodynamicSummary(): GeodynamicPlanetSummary | null {
+    return this.genCtx?.geodynamicField?.summary ?? null;
+  }
+
   private buildAnalyticalContext(cfg: PlanetSeedConfig): AnalyticalContext {
+    if ((cfg.generatorMode ?? 'geodynamic') === 'geodynamic') {
+      const geoField = new GeodynamicPlanetaryField({
+        seed: cfg.seed,
+        radius: cfg.radius,
+        voxelRadius: cfg.voxelRadius,
+        continentAmp: cfg.continentAmp,
+        ridgeAmp: cfg.ridgeAmp,
+        ridgeFreq: cfg.ridgeFreq,
+        craterCount: cfg.craterCount,
+        craterDepth: cfg.craterDepth,
+        caveDensity: cfg.caveDensity,
+        crystalRichness: cfg.crystalRichness,
+        waterFill: cfg.waterFill,
+        hasArch: cfg.hasArch,
+        plateCount: cfg.plateCount ?? 9,
+        mantleConvection: cfg.mantleConvection ?? 1.0,
+        bombardmentIntensity: cfg.bombardmentIntensity ?? 1.0,
+        initialEpoch: cfg.initialEpoch ?? 'epoch3_tectonic_metabolism',
+      });
+      return {
+        cfg,
+        geodynamicField: geoField,
+        rScale: geoField.rScale,
+        seedOffX: 0,
+        seedOffY: 0,
+        seedOffZ: 0,
+        iceLatThresh: 0.75,
+        sandBias: -0.1,
+        craters: geoField.craters.map((c) => ({
+          x: c.x,
+          y: c.y,
+          z: c.z,
+          rad: c.worldRadius,
+          depth: c.depth,
+        })),
+        basins: [],
+        rivers: [],
+        spawnDir: geoField.spawnDir,
+        spawnBaseR: geoField.spawnBaseR,
+        archCenter: geoField.archCenter,
+        archDir: geoField.archDir,
+        archSpan: geoField.archSpan,
+        archBinorm: geoField.archBinorm,
+        crystalThreshInner: 0.72,
+        crystalThreshMid: 0.78,
+        detailLogScale: Math.max(0, Math.log2(Math.max(18, cfg.voxelRadius) / 18)),
+      };
+    }
+
     seedNoise(cfg.seed);
 
     let rng = (cfg.seed ^ 0x9e3779b9) >>> 0;
@@ -994,6 +1228,7 @@ export class VoxelPlanet {
 
     const ctx: AnalyticalContext = {
       cfg,
+      geodynamicField: null,
       rScale,
       seedOffX,
       seedOffY,
@@ -1179,6 +1414,10 @@ export class VoxelPlanet {
   }
 
   private evalUnflattenedRadius(nx: number, ny: number, nz: number): number {
+    if (this.genCtx.geodynamicField) {
+      const gf = this.genCtx.geodynamicField.sampleSphericalFields(nx, ny, nz);
+      return this.baseRadius + gf.elevM;
+    }
     const { cfg, rScale, seedOffX, seedOffY, seedOffZ, craters } = this.genCtx;
     const isEpicWorld = cfg.seed === 314159 || cfg.continentAmp >= 2.4;
     const wx = nx * this.baseRadius;
@@ -1251,6 +1490,17 @@ export class VoxelPlanet {
     includeMicroDetail = true,
     sampleScale = 0,
   ): { density: number; material: MaterialId } {
+    if (this.genCtx.geodynamicField) {
+      return this.genCtx.geodynamicField.evalAt(
+        wx,
+        wy,
+        wz,
+        this.worldHalf,
+        this.nativeVoxelSize,
+        includeMicroDetail,
+        sampleScale,
+      );
+    }
     const {
       cfg,
       rScale,
@@ -1529,6 +1779,27 @@ export class VoxelPlanet {
           if (!active && hasCaves && cr >= caveMinR - halfDiag && cr <= caveMaxR + halfDiag) {
             if (centerRes.density <= halfDiag * 3.8) {
               active = true;
+            } else if (this.genCtx.geodynamicField) {
+              for (const fc of this.genCtx.geodynamicField.faultCorridors) {
+                const distSq = distSegmentToAabbSq(
+                  fc.ax,
+                  fc.ay,
+                  fc.az,
+                  fc.bx,
+                  fc.by,
+                  fc.bz,
+                  cwx - halfDiag,
+                  cwx + halfDiag,
+                  cwy - halfDiag,
+                  cwy + halfDiag,
+                  cwz - halfDiag,
+                  cwz + halfDiag,
+                );
+                if (distSq <= (fc.radius + halfDiag) * (fc.radius + halfDiag)) {
+                  active = true;
+                  break;
+                }
+              }
             } else {
               const caveNoise = fbm3D(
                 (cwx / rScale) * 0.19 + 11.3 + seedOffX * 0.07,
@@ -1592,16 +1863,18 @@ export class VoxelPlanet {
     this.preCutawayDensity = null;
     this.preCutawayMaterial = null;
     this.genCtx = this.buildAnalyticalContext(cfg);
-    this.lakeBasinCenters = [
-      ...this.genCtx.craters.slice(0, 3).map((c): [number, number, number] => [c.x, c.y, c.z]),
-      ...this.genCtx.basins
-        .slice(0, 2)
-        .map((b): [number, number, number] => [
-          b.dx * cfg.radius * 0.96,
-          b.dy * cfg.radius * 0.96,
-          b.dz * cfg.radius * 0.96,
-        ]),
-    ];
+    this.lakeBasinCenters = this.genCtx.geodynamicField
+      ? this.genCtx.geodynamicField.lakeBasinCenters.map((c) => [...c] as [number, number, number])
+      : [
+          ...this.genCtx.craters.slice(0, 3).map((c): [number, number, number] => [c.x, c.y, c.z]),
+          ...this.genCtx.basins
+            .slice(0, 2)
+            .map((b): [number, number, number] => [
+              b.dx * cfg.radius * 0.96,
+              b.dy * cfg.radius * 0.96,
+              b.dz * cfg.radius * 0.96,
+            ]),
+        ];
 
     const gridN = this.gridN;
     const cpa = this.chunksPerAxis;
@@ -1697,16 +1970,18 @@ export class VoxelPlanet {
     this.preCutawayDensity = null;
     this.preCutawayMaterial = null;
     this.genCtx = this.buildAnalyticalContext(cfg);
-    this.lakeBasinCenters = [
-      ...this.genCtx.craters.slice(0, 3).map((c): [number, number, number] => [c.x, c.y, c.z]),
-      ...this.genCtx.basins
-        .slice(0, 2)
-        .map((b): [number, number, number] => [
-          b.dx * cfg.radius * 0.96,
-          b.dy * cfg.radius * 0.96,
-          b.dz * cfg.radius * 0.96,
-        ]),
-    ];
+    this.lakeBasinCenters = this.genCtx.geodynamicField
+      ? this.genCtx.geodynamicField.lakeBasinCenters.map((c) => [...c] as [number, number, number])
+      : [
+          ...this.genCtx.craters.slice(0, 3).map((c): [number, number, number] => [c.x, c.y, c.z]),
+          ...this.genCtx.basins
+            .slice(0, 2)
+            .map((b): [number, number, number] => [
+              b.dx * cfg.radius * 0.96,
+              b.dy * cfg.radius * 0.96,
+              b.dz * cfg.radius * 0.96,
+            ]),
+        ];
 
     onProgress?.(0.02, '初始化星球参数与表面分块掩码');
 
@@ -2493,10 +2768,44 @@ export class VoxelPlanet {
     }
 
     const cellsPerAxis = this.cellsPerAxis;
-    const ix = clamp(Math.round(this.worldToGrid(wx)), 0, cellsPerAxis);
-    const iy = clamp(Math.round(this.worldToGrid(wy)), 0, cellsPerAxis);
-    const iz = clamp(Math.round(this.worldToGrid(wz)), 0, cellsPerAxis);
-    return this.material[this.gridIndex(ix, iy, iz)] as MaterialId;
+    const gx = this.worldToGrid(wx);
+    const gy = this.worldToGrid(wy);
+    const gz = this.worldToGrid(wz);
+    const ix = clamp(Math.round(gx), 0, cellsPerAxis);
+    const iy = clamp(Math.round(gy), 0, cellsPerAxis);
+    const iz = clamp(Math.round(gz), 0, cellsPerAxis);
+    const directIdx = this.gridIndex(ix, iy, iz);
+    const directMat = this.material[directIdx] as MaterialId;
+    if (
+      directMat === MaterialId.Air &&
+      this.density[directIdx] > -0.65 * this.voxelSize &&
+      this.sampleDensity(wx, wy, wz) >= -0.08 * this.voxelSize
+    ) {
+      const x0 = clamp(Math.floor(gx), 0, cellsPerAxis - 1);
+      const y0 = clamp(Math.floor(gy), 0, cellsPerAxis - 1);
+      const z0 = clamp(Math.floor(gz), 0, cellsPerAxis - 1);
+      let bestDistSq = Infinity;
+      let bestMat = MaterialId.Air;
+      for (let dz = 0; dz <= 1; dz++) {
+        for (let dy = 0; dy <= 1; dy++) {
+          for (let dx = 0; dx <= 1; dx++) {
+            const cx = x0 + dx;
+            const cy = y0 + dy;
+            const cz = z0 + dz;
+            const cIdx = this.gridIndex(cx, cy, cz);
+            const cMat = this.material[cIdx] as MaterialId;
+            if (cMat === MaterialId.Air || this.density[cIdx] <= -0.15 * this.voxelSize) continue;
+            const dSq = (gx - cx) ** 2 + (gy - cy) ** 2 + (gz - cz) ** 2;
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              bestMat = cMat;
+            }
+          }
+        }
+      }
+      if (bestMat !== MaterialId.Air) return bestMat;
+    }
+    return directMat;
   }
 
   /**

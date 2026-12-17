@@ -11,6 +11,8 @@ export interface ThermalConfig {
   coreTempC: number; // Deep planetary core temperature at r = 0 (°C)
   baseEquilibriumC: number; // Airless sub-zero radiative baseline offset (°C)
   lapseRateCPerScale: number; // Cooling across one atmospheric scale height (°C)
+  substellarWarmC?: number; // Synchronous tidal-lock dayside hot-spot boost (°C)
+  antistellarCoolC?: number; // Synchronous tidal-lock nightside cold-trap offset (°C, <= 0)
 }
 
 export const DEFAULT_THERMAL_CONFIG: ThermalConfig = {
@@ -18,6 +20,8 @@ export const DEFAULT_THERMAL_CONFIG: ThermalConfig = {
   coreTempC: 1150,
   baseEquilibriumC: -18,
   lapseRateCPerScale: 24,
+  substellarWarmC: 0,
+  antistellarCoolC: 0,
 };
 
 export interface ThermalHotspot {
@@ -136,6 +140,12 @@ export function sampleThermalField(
     18.0 +
     (sunDot * 0.5 + 0.15) * diurnalRangeC;
 
+  // Synchronous tidal-lock eyeball asymmetry: substellar heating & antistellar cold-trapping
+  const tidalContrastC =
+    sunDot >= 0
+      ? (thermalCfg.substellarWarmC ?? 0) * Math.pow(clamp(sunDot, 0, 1), 0.75)
+      : (thermalCfg.antistellarCoolC ?? 0) * Math.pow(clamp(-sunDot, 0, 1), 0.75);
+
   // Tropospheric adiabatic lapse rate cooling above surface
   const scaleH = Math.max(atmosCfg.scaleHeightRatio, 0.02);
   const altitudeCoolingC =
@@ -158,6 +168,7 @@ export function sampleThermalField(
   let tempC =
     thermalCfg.baseEquilibriumC +
     solarHeatingC +
+    tidalContrastC +
     greenhouseC +
     albedoAdj * dayFactor -
     altitudeCoolingC +

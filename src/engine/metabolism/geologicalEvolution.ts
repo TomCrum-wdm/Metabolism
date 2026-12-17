@@ -12,7 +12,15 @@ import { EulerianFvmGrid, MatterPhase } from './eulerianFvm';
 import { MacroFeedbackBin } from './fvmComputeBackend';
 import { PlanetaryFeedbackConfig } from './planetaryFeedback';
 
-export type GeologicalEventKind = 'volcano' | 'quake' | 'uplift' | 'erosion' | 'sea_level';
+export type GeologicalEventKind =
+  | 'volcano'
+  | 'quake'
+  | 'uplift'
+  | 'erosion'
+  | 'sea_level'
+  | 'hydrothermal'
+  | 'magma_chamber'
+  | 'aquifer';
 
 export interface GeologicalEvolutionConfig {
   tectonicEvolutionEnabled: boolean;
@@ -21,6 +29,7 @@ export interface GeologicalEvolutionConfig {
   seismicitySensitivity: number; // [0..3]
   erosionSensitivity: number; // [0..3]
   hydrologyCouplingEnabled: boolean;
+  hydrothermalRheologyEnabled?: boolean;
 }
 
 export const DEFAULT_GEOLOGICAL_EVOLUTION_CONFIG: GeologicalEvolutionConfig = {
@@ -30,6 +39,7 @@ export const DEFAULT_GEOLOGICAL_EVOLUTION_CONFIG: GeologicalEvolutionConfig = {
   seismicitySensitivity: 1.0,
   erosionSensitivity: 1.0,
   hydrologyCouplingEnabled: true,
+  hydrothermalRheologyEnabled: true,
 };
 
 export interface GeologicalTerrainOp {
@@ -53,7 +63,10 @@ export interface GeologicalTerrainOp {
     | 'fluvial_erosion'
     | 'mineral_crystal'
     | 'mineral_basalt'
-    | 'acid_etch';
+    | 'acid_etch'
+    | 'magma_chamber'
+    | 'aquifer_karst'
+    | 'hydrothermal_vein';
 }
 
 export interface GeologicalFluidOp {
@@ -102,6 +115,10 @@ export interface GeologicalEvolutionStats {
   readonly erodedVoxels: number;
   readonly volcanicConeVoxels: number;
   readonly faultFractureVoxels: number;
+  readonly magmaChamberVoxels: number;
+  readonly aquiferCavernVoxels: number;
+  readonly hydrothermalVeinVoxels: number;
+  readonly hydrothermalFluxRate: number;
   readonly seaLevelOffsetM: number;
   readonly recentGeoEvents: ReadonlyArray<GeologicalEventRecord>;
 }
@@ -113,6 +130,7 @@ export interface GeologicalEvalOutput {
   readonly volcanoSites: ActiveVolcanoSite[];
   readonly quakes: SeismicEventMarker[];
   readonly seaLevelDeltaM: number;
+  readonly hydrothermalFluxRate?: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -703,7 +721,7 @@ export function evaluateTectonicCandidatesFromGpuBins(
  * manual geological triggers or Deep-Time Epoch cycles.
  */
 export function buildManualGeologicalEventOps(
-  kind: 'volcano' | 'quake' | 'uplift' | 'erosion',
+  kind: 'volcano' | 'quake' | 'uplift' | 'erosion' | 'hydrothermal',
   planet: VoxelPlanet,
   grid: EulerianFvmGrid,
   seedCounter: number,
@@ -839,6 +857,75 @@ export function buildManualGeologicalEventOps(
       rimMaterial: MaterialId.Soil,
       reason: 'plateau_uplift',
     });
+  } else if (kind === 'hydrothermal') {
+    // Stage P1 Pillar 2: Deep magma-aquifer chamber + crystal hydrothermal ore vein conduit
+    const depthR = r0 * 0.78;
+    const chx = nx * depthR;
+    const chy = ny * depthR;
+    const chz = nz * depthR;
+    const chRad = clamp(1.75 * rScale, planet.voxelSize * 1.4, r0 * 0.22);
+
+    // 1. Subsurface chamber dissolution / magma reservoir cavity
+    terrainOps.push({
+      wx: chx,
+      wy: chy,
+      wz: chz,
+      radius: chRad,
+      mode: 'carve',
+      strength: 1.55,
+      material: MaterialId.Basalt,
+      rimMaterial: MaterialId.Basalt,
+      reason: 'magma_chamber',
+    });
+
+    // 2. Overlying aquifer karst corridor linked toward surface
+    const aqR = r0 * 0.88;
+    const aqx = nx * aqR + frame.tx * chRad * 0.55;
+    const aqy = ny * aqR + frame.ty * chRad * 0.55;
+    const aqz = nz * aqR + frame.tz * chRad * 0.55;
+    terrainOps.push({
+      wx: chx,
+      wy: chy,
+      wz: chz,
+      ex: aqx,
+      ey: aqy,
+      ez: aqz,
+      shape: 'cylinder',
+      radius: chRad * 0.65,
+      mode: 'carve',
+      strength: 1.15,
+      material: MaterialId.Sandstone,
+      rimMaterial: MaterialId.Sandstone,
+      reason: 'aquifer_karst',
+    });
+
+    // 3. Hydrothermal crystal vein precipitation along mixing front
+    const vx = (chx + aqx) * 0.5 + frame.ux * chRad * 0.5;
+    const vy = (chy + aqy) * 0.5 + frame.uy * chRad * 0.5;
+    const vz = (chz + aqz) * 0.5 + frame.uz * chRad * 0.5;
+    terrainOps.push({
+      wx: vx,
+      wy: vy,
+      wz: vz,
+      radius: chRad * 0.72,
+      mode: 'build',
+      strength: 0.95,
+      material: MaterialId.Crystal,
+      rimMaterial: MaterialId.Basalt,
+      reason: 'hydrothermal_vein',
+    });
+
+    hotspots.push({
+      x: chx,
+      y: chy,
+      z: chz,
+      radius: chRad * 2.2,
+      deltaC: 520,
+      decayPerSec: 0,
+      source: 'metabolism',
+    });
+    fractureFaultPorosityInFvmGrid(grid, chx, chy, chz, aqx, aqy, aqz, chRad * 1.2);
+    injectVolcanicDegassingIntoFvmGrid(grid, chx, chy, chz, chRad * 1.1, 190);
   } else {
     // Fluvial gorge & fjord carving along curved downstream segment + monsoon headwater rain
     const eRad = clamp(1.55 * rScale, planet.voxelSize * 1.3, r0 * 0.2);
@@ -893,5 +980,169 @@ export function buildManualGeologicalEventOps(
     volcanoSites,
     quakes,
     seaLevelDeltaM: kind === 'erosion' ? 0.18 * rScale : kind === 'volcano' ? -0.1 * rScale : 0,
+    hydrothermalFluxRate: kind === 'hydrothermal' ? 1.4 : undefined,
+  };
+}
+
+/**
+ * Stage P1 Pillar 2: Adaptive Voxel Rheology & Subsurface Hydrothermal Circulation Solver.
+ * Inspects deep-crustal & faulted FVM control volumes (0.56 R0 .. 0.96 R0) to carve magma chambers,
+ * dissolve porous underground aquifers, and precipitate hydrothermal Crystal ore veins.
+ */
+export function evaluateSubsurfaceHydrothermalAndRheology(
+  grid: EulerianFvmGrid,
+  planet: VoxelPlanet,
+  geoCfg: GeologicalEvolutionConfig,
+  tectonicAccum: Float32Array | undefined,
+  dtAccumSec: number,
+): GeologicalEvalOutput {
+  const hotspots: ThermalHotspot[] = [];
+  const terrainOps: GeologicalTerrainOp[] = [];
+  const fluidOps: GeologicalFluidOp[] = [];
+  const volcanoSites: ActiveVolcanoSite[] = [];
+  const quakes: SeismicEventMarker[] = [];
+
+  if (!geoCfg.tectonicEvolutionEnabled || geoCfg.hydrothermalRheologyEnabled === false) {
+    return { hotspots, terrainOps, fluidOps, volcanoSites, quakes, seaLevelDeltaM: 0, hydrothermalFluxRate: 0 };
+  }
+
+  const n = grid.cellsPerAxis;
+  const S = grid.hypergraph.numSpecies;
+  const r0 = planet.baseRadius;
+  const rScale = r0 / 13.0;
+  const stride = n > 24 ? Math.max(2, Math.floor(n / 16)) : 1;
+  const paceScale = clamp(geoCfg.epochAcceleration / 10, 0.25, 4.5);
+  const geoField = planet.getGeodynamicField();
+
+  let bestMagma: { idx: number; wx: number; wy: number; wz: number; score: number; tempK: number } | null = null;
+  let bestAquifer: { idx: number; wx: number; wy: number; wz: number; score: number } | null = null;
+  let bestVein: { idx: number; wx: number; wy: number; wz: number; score: number } | null = null;
+  let fluxAccum = 0;
+  let subCount = 0;
+
+  for (let iz = 0; iz < n; iz += stride) {
+    for (let iy = 0; iy < n; iy += stride) {
+      for (let ix = 0; ix < n; ix += stride) {
+        const idx = grid.cellIndex(ix, iy, iz);
+        if (grid.activeMask[idx] === 0) continue;
+
+        const [wx, wy, wz] = grid.cellCenterWorld(ix, iy, iz);
+        const r = Math.hypot(wx, wy, wz);
+        if (r < r0 * 0.56 || r > r0 * 0.96) continue;
+
+        subCount++;
+        const base = idx * S;
+        const tempK = grid.temperatureK[idx];
+        const tempDiffK = tempK - grid.ambientTempK;
+        const por = grid.porosity[idx];
+        const sigma = grid.entropyProdRate[idx];
+        const fluxMag = Math.hypot(grid.fluxX[idx], grid.fluxY[idx], grid.fluxZ[idx]);
+        const cWater =
+          grid.hypergraph.id === 'planetary_carbon_water' || grid.hypergraph.id === 'planetary_hydrology'
+            ? (grid.speciesConc[base + 2] ?? 0)
+            : (grid.speciesConc[base + 0] ?? 0);
+
+        let plumeHeat = 0;
+        let faultShear = 0;
+        if (geoField && r > 1e-4) {
+          const gf = geoField.sampleSphericalFields(wx / r, wy / r, wz / r);
+          plumeHeat = gf.plumeHeat;
+          faultShear = gf.faultShear;
+        }
+
+        const localHydroFlux = fluxMag * 18 + por * (Math.abs(tempDiffK) * 0.01 + sigma * 0.5);
+        fluxAccum += localHydroFlux;
+
+        // 1. Subsurface Magma Chamber thermal stoping
+        const magmaDrive =
+          Math.max(0, tempDiffK - 45) * 0.015 + plumeHeat * 0.72 + Math.max(0, grid.pressureAtm[idx] - 1.5) * 0.3;
+        if (magmaDrive > 0.42 && geoCfg.volcanismSensitivity > 0) {
+          const score = magmaDrive * geoCfg.volcanismSensitivity * paceScale;
+          if (!bestMagma || score > bestMagma.score) {
+            bestMagma = { idx, wx, wy, wz, score, tempK };
+          }
+        }
+
+        // 2. Subsurface Aquifer Karst dissolution (deep porous rock + H2O percolation)
+        if (cWater > 0.35 && por >= 0.38 && (fluxMag > 0.004 || faultShear > 0.16) && geoCfg.erosionSensitivity > 0) {
+          const score = (cWater * 0.55 + por * 0.45 + faultShear * 0.4) * geoCfg.erosionSensitivity * paceScale;
+          if (!bestAquifer || score > bestAquifer.score) {
+            bestAquifer = { idx, wx, wy, wz, score };
+          }
+        }
+
+        // 3. Hydrothermal Crystal Vein precipitation along thermal/chemical mixing boundary
+        if (tempDiffK > 16 && tempDiffK < 180 && (sigma > 0.14 || plumeHeat > 0.25)) {
+          const acc = (tectonicAccum ? tectonicAccum[idx] : 0) + (sigma + plumeHeat * 0.5) * dtAccumSec * 0.4;
+          const score = acc * paceScale;
+          if (!bestVein || score > bestVein.score) {
+            bestVein = { idx, wx, wy, wz, score };
+          }
+        }
+      }
+    }
+  }
+
+  const subRad = clamp(1.35 * rScale, planet.voxelSize * 1.15, r0 * 0.18);
+  if (bestMagma && bestMagma.score > 0.65) {
+    terrainOps.push({
+      wx: bestMagma.wx,
+      wy: bestMagma.wy,
+      wz: bestMagma.wz,
+      radius: subRad,
+      mode: 'carve',
+      strength: 0.48,
+      material: MaterialId.Basalt,
+      rimMaterial: MaterialId.Basalt,
+      reason: 'magma_chamber',
+    });
+    hotspots.push({
+      x: bestMagma.wx,
+      y: bestMagma.wy,
+      z: bestMagma.wz,
+      radius: subRad * 1.8,
+      deltaC: clamp(bestMagma.tempK - 273.15 + 320, 320, 780),
+      decayPerSec: 0,
+      source: 'metabolism',
+    });
+  }
+
+  if (bestAquifer && bestAquifer.score > 0.55 && terrainOps.length < 3) {
+    terrainOps.push({
+      wx: bestAquifer.wx,
+      wy: bestAquifer.wy,
+      wz: bestAquifer.wz,
+      radius: subRad * 0.9,
+      mode: 'carve',
+      strength: 0.35,
+      material: MaterialId.Sandstone,
+      rimMaterial: MaterialId.Sandstone,
+      reason: 'aquifer_karst',
+    });
+  }
+
+  if (bestVein && bestVein.score > 0.42 && terrainOps.length < 4) {
+    terrainOps.push({
+      wx: bestVein.wx,
+      wy: bestVein.wy,
+      wz: bestVein.wz,
+      radius: subRad * 0.85,
+      mode: 'build',
+      strength: 0.34,
+      material: MaterialId.Crystal,
+      rimMaterial: MaterialId.Basalt,
+      reason: 'hydrothermal_vein',
+    });
+  }
+
+  const meanFlux = subCount > 0 ? clamp(fluxAccum / subCount, 0, 2.5) : 0;
+  return {
+    hotspots,
+    terrainOps,
+    fluidOps,
+    volcanoSites,
+    quakes,
+    seaLevelDeltaM: 0,
+    hydrothermalFluxRate: Number(meanFlux.toFixed(3)),
   };
 }

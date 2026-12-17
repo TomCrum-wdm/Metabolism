@@ -17,6 +17,10 @@ import {
   PlanetSeedConfig,
 } from './engine/voxelPlanet';
 import {
+  createInitialLifecycleState,
+  evaluateExplorerEnvironment,
+} from './engine/planetaryLifecycle';
+import {
   BUILTIN_TOOLS,
   loadCustomTools,
   loadToolAttributeOverrides,
@@ -27,6 +31,7 @@ import {
   ToolAttributes,
 } from './engine/toolRegistry';
 import { DEFAULT_PLANET_RADIUS } from './engine/gravity';
+import { createIdleGravitySandboxSnapshot } from './engine/gravitySandbox';
 import {
   createIdleTractorTelemetry,
 } from './engine/tractorBeam';
@@ -109,6 +114,8 @@ import { TouchControlsOverlay } from './components/TouchControlsOverlay';
 import { GyroscopeAttitudeIndicator } from './components/GyroscopeAttitudeIndicator';
 import { MapsModal } from './components/MapsModal';
 import { AtmosphereThermalPanel } from './components/AtmosphereThermalPanel';
+import { PlanetaryObservatoryPanel } from './components/PlanetaryObservatoryPanel';
+import { GravitySandboxPanel } from './components/GravitySandboxPanel';
 import { GenerationProgressOverlay } from './components/GenerationProgressOverlay';
 import {
   DirectorCinemaStudio,
@@ -318,6 +325,13 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     browserAdapt: prefs.browserAdapt
       ? { ...DEFAULT_BROWSER_ADAPT_CONFIG, ...prefs.browserAdapt }
       : { ...DEFAULT_BROWSER_ADAPT_CONFIG },
+    showEquipotentials: false,
+    showRocheRings: true,
+    showLagrangePoints: true,
+    showOrbitTrails: true,
+    gravityTimeScale: 1.0,
+    gravityLaunchSpeedMult: 1.0,
+    gravityLaunchComposition: 'silicate',
   };
 }
 
@@ -411,6 +425,36 @@ const INITIAL_TELEMETRY: SandboxTelemetry = {
   orbitCameraUnlocked: false,
   smartCameraEnabled: true,
   pointerLocked: false,
+  generatorMode: DEFAULT_SEED_CONFIG.generatorMode ?? 'geodynamic',
+  geodynamicSummary: null,
+  lifecycle: createInitialLifecycleState(
+    DEFAULT_SEED_CONFIG.initialEpoch ?? 'epoch3_tectonic_metabolism',
+    DEFAULT_SEED_CONFIG.mantleConvection ?? 1.0,
+    DEFAULT_SEED_CONFIG.waterFill ?? 1.0,
+  ),
+  lifecycleHistory: [],
+  effectiveAtmosphere: { ...DEFAULT_ATMOS_CONFIG },
+  effectiveThermal: { ...DEFAULT_THERMAL_CONFIG },
+  lifecycleRates: {
+    volcanismMult: 1.0,
+    erosionMult: 1.0,
+    degasRate: 0.42,
+    weatheringRate: 0.44,
+  },
+  hoveredGeodynamics: null,
+  playerGeodynamics: null,
+  activePipelines: {
+    terrainEngine: 'CPU 平滑 (marching_cubes)',
+    fluidEngine: 'CPU SPH (hybrid_surface)',
+    fvmEngine: 'CPU FVM (planetary_carbon_water)',
+    couplingActive: true,
+    geoFluidActive: true,
+  },
+  explorerEnv: evaluateExplorerEnvironment(18.4, 1.0, 9.5, null),
+  gravitySandbox: createIdleGravitySandboxSnapshot(
+    DEFAULT_SEED_CONFIG.radius,
+    9.81,
+  ),
 };
 
 export default function App() {
@@ -547,6 +591,8 @@ export default function App() {
   });
   const [mobileSheet, setMobileSheet] = useState<MobileSheetKind>(null);
 
+  const observatoryOpen = rightTab === 'observatory';
+  const gravityOpen = rightTab === 'gravity';
   const systemOpen = rightTab === 'system';
   const debugOpen = rightTab === 'debug';
   const atmosPanelOpen = rightTab === 'atmos';
@@ -2150,6 +2196,59 @@ export default function App() {
   );
 
   const renderActiveInspectorContent = (): React.ReactNode => {
+    if (rightTab === 'observatory') {
+      return (
+        <PlanetaryObservatoryPanel
+          telemetry={telemetry}
+          config={config}
+          lutSnapshot={engineRef.current?.getGeodynamicLutSnapshot() ?? null}
+          crossEpochProfiles={engineRef.current?.getCrossEpochComparison()}
+          onJumpLifecycleEpoch={(epoch) => engineRef.current?.jumpToPlanetaryEpoch(epoch)}
+          onSetLifecycleParams={(p) => engineRef.current?.setLifecycleParams(p)}
+          onSetAstrophysicsParams={(p) => engineRef.current?.setAstrophysicsParams(p)}
+          onTriggerGiantSlingshot={() => engineRef.current?.triggerGiantSlingshotBombardment()}
+          onTriggerGeologicalEvent={(kind) => engineRef.current?.triggerGeologicalEvent(kind)}
+          onSelectRightTab={selectRightTab}
+          onOpenMaps={() => setMapsOpen(true)}
+          onOpenSeedModal={() => setSeedModalOpen(true)}
+          onClose={() => setRightTab(null)}
+        />
+      );
+    }
+
+    if (rightTab === 'gravity') {
+      return (
+        <GravitySandboxPanel
+          snapshot={
+            telemetry.gravitySandbox ?? engineRef.current?.getGravitySnapshot() ?? INITIAL_TELEMETRY.gravitySandbox
+          }
+          telemetry={telemetry}
+          config={config}
+          onUpdateConfig={handleUpdateConfig}
+          onLoadScenario={(sc) => engineRef.current?.loadGravityScenario(sc)}
+          onGenerateGalaxy={(opts) => engineRef.current?.generateGravityGalaxy(opts)}
+          onUpdateBodyState={(id, patch) => engineRef.current?.updateGravityBodyState(id, patch)}
+          onLaunchBody={(opts) => engineRef.current?.launchGravityBody(opts)}
+          onSpawnSwarm={(x, y, z, count, spread, comp, boost) =>
+            engineRef.current?.spawnGravityAccretionSwarm(x, y, z, count, spread, comp, boost)
+          }
+          onClearSandbox={() => engineRef.current?.clearGravitySandbox()}
+          onSelectBody={(id) => engineRef.current?.selectGravityBody(id)}
+          onFocusBody={(id) => engineRef.current?.focusGravityBody(id)}
+          onEvolveBody={(id) => engineRef.current?.evolveGravityBody(id)}
+          onRemoveBody={(id) => engineRef.current?.removeGravityBody(id)}
+          onCircularizeBody={(id) => engineRef.current?.circularizeGravityBody(id)}
+          onLockFrame={(id, corot) => engineRef.current?.lockGravityFrame(id, corot)}
+          onRebuildMassGrid={() => engineRef.current?.rebuildEulerianMassGrid()}
+          onSelectLaunchTool={(toolId) => {
+            const found = resolveToolDefinition(toolId, customTools, toolOverrides);
+            handleSelectTool(found);
+          }}
+          onClose={() => setRightTab(null)}
+        />
+      );
+    }
+
     if (rightTab === 'system') {
       return renderSystemSettingsContent(() => setRightTab(null));
     }
@@ -2437,6 +2536,15 @@ export default function App() {
     onInjectMetabolismPerturbation: () =>
       engineRef.current?.injectMetabolismPerturbation(1, 1.8),
     onNotify: notifyPrecisionToast,
+    gravitySnapshot:
+      telemetry.gravitySandbox ?? engineRef.current?.getGravitySnapshot() ?? INITIAL_TELEMETRY.gravitySandbox,
+    onLockGravityFrame: (bodyId, corot) => engineRef.current?.lockGravityFrame(bodyId, corot),
+    onSelectGravityBody: (id) => engineRef.current?.selectGravityBody(id),
+    onFocusGravityBody: (id) => engineRef.current?.focusGravityBody(id),
+    onGenerateGravityGalaxy: (opts) => engineRef.current?.generateGravityGalaxy(opts),
+    onLoadGravityScenario: (scenario) => engineRef.current?.loadGravityScenario(scenario),
+    onRebuildMassGrid: () => engineRef.current?.rebuildEulerianMassGrid(),
+    onClearGravitySandbox: () => engineRef.current?.clearGravitySandbox(),
   });
 
   const startViewportFrameDrag = useCallback(
@@ -2604,6 +2712,8 @@ export default function App() {
           onToggleSurvey={() => selectRightTab('survey')}
           onToggleAtmosPanel={() => selectRightTab('atmos')}
           onToggleMetabolism={() => selectRightTab('metabolism')}
+          gravityOpen={gravityOpen}
+          onToggleGravity={() => selectRightTab('gravity')}
           onToggleCompanion={() => selectRightTab('companion')}
           onToggleDebug={handleToggleDebug}
           architectureOpen={architectureOpen}
@@ -2799,6 +2909,10 @@ export default function App() {
               onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
               onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
               onStopDirectorPreview={handleStopDirectorPreview}
+              observatoryOpen={observatoryOpen}
+              onToggleObservatory={() => selectRightTab('observatory')}
+              onJumpLifecycleEpoch={(epoch) => engineRef.current?.jumpToPlanetaryEpoch(epoch)}
+              onSetLifecycleParams={(p) => engineRef.current?.setLifecycleParams(p)}
             />
           )}
 
@@ -3449,6 +3563,7 @@ export default function App() {
       {seedModalOpen && (
         <WorldSeedModal
           currentSeedConfig={currentSeedConfig}
+          geodynamicSummary={telemetry.geodynamicSummary}
           saves={saves}
           autoSaveEnabled={autoSaveEnabled}
           onToggleAutoSave={setAutoSaveEnabled}

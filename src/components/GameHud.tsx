@@ -30,6 +30,7 @@ import {
   Maximize2,
   Minimize2,
   Navigation,
+  Orbit,
   Pause,
   Play,
   Redo2,
@@ -60,6 +61,12 @@ import {
   UiLayoutMode,
 } from '../engine/locomotion';
 import { TerrainOverlayMode } from '../engine/voxelPlanet';
+import { PlanetaryEpochId } from '../engine/geodynamicPlanetogenesis';
+import {
+  getEpochDescriptor,
+  PLANETARY_EPOCHS,
+  PLANETARY_FATE_META,
+} from '../engine/planetaryLifecycle';
 import { PlanetToolDef } from '../engine/toolRegistry';
 import {
   DEFAULT_PLAYER_SCALE,
@@ -191,6 +198,8 @@ export interface TopCommandBarProps {
   onToggleSurvey: () => void;
   onToggleAtmosPanel: () => void;
   onToggleMetabolism: () => void;
+  gravityOpen?: boolean;
+  onToggleGravity?: () => void;
   onToggleCompanion: () => void;
   onToggleDebug: () => void;
   architectureOpen?: boolean;
@@ -233,6 +242,8 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onToggleSurvey,
   onToggleAtmosPanel,
   onToggleMetabolism,
+  gravityOpen = false,
+  onToggleGravity,
   onToggleCompanion,
   onToggleDebug,
   architectureOpen = false,
@@ -313,6 +324,20 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <span className="text-slate-500">SEED</span>
           <span className="text-sky-300 font-medium" data-testid="hud-seed-readout">
             #{telemetry.seed}
+          </span>
+          <span
+            className={`text-[10px] px-1 rounded-xs border ${
+              telemetry.generatorMode === 'classic_noise'
+                ? 'border-sky-500/40 text-sky-300 bg-sky-950/35'
+                : 'border-emerald-500/40 text-emerald-300 bg-emerald-950/35'
+            }`}
+            title={
+              telemetry.generatorMode === 'classic_noise'
+                ? '当前采用经典 3D FBM 连续噪点生成器'
+                : '当前采用球面板块构造 + 均衡曲率 + 汇水侵蚀物理生成器（无柏林噪声）'
+            }
+          >
+            {telemetry.generatorMode === 'classic_noise' ? '经典噪点' : '构造物理'}
           </span>
         </div>
 
@@ -1067,6 +1092,38 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           {!iconOnlyMode && <span className="hidden xl:inline">引力场</span>}
         </button>
 
+        {onToggleGravity && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="gravity-sandbox-btn"
+            aria-pressed={gravityOpen}
+            aria-label="引力沙盘"
+            title="打开行星引力沙盘观测台：N体卫星、洛希潮汐、吸积成星与 E↔L 物理分界"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleGravity();
+            }}
+            className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            } ${
+              gravityOpen || telemetry.gravitySandbox.bodies.length > 0 || telemetry.gravitySandbox.fragmentCount > 0
+                ? 'border-cyan-400 bg-cyan-950/65 text-cyan-200'
+                : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-cyan-400/70'
+            }`}
+          >
+            <Orbit className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            {!iconOnlyMode && (
+              <span>
+                引力沙盘
+                {telemetry.gravitySandbox.bodies.length > 0
+                  ? ` (${telemetry.gravitySandbox.bodies.length})`
+                  : ''}
+              </span>
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           tabIndex={-1}
@@ -1266,6 +1323,14 @@ export interface ViewportContextStripProps {
   onLevelHorizon?: () => void;
   onTogglePointerLock?: () => void;
   onStopDirectorPreview: () => void;
+  observatoryOpen?: boolean;
+  onToggleObservatory?: () => void;
+  onJumpLifecycleEpoch?: (epoch: PlanetaryEpochId) => void;
+  onSetLifecycleParams?: (partial: {
+    lifecycleEnabled?: boolean;
+    couplingEnabled?: boolean;
+    timeScaleGaPerSec?: number;
+  }) => void;
 }
 
 export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
@@ -1284,6 +1349,10 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
   onLevelHorizon,
   onTogglePointerLock,
   onStopDirectorPreview,
+  observatoryOpen = false,
+  onToggleObservatory,
+  onJumpLifecycleEpoch,
+  onSetLifecycleParams,
 }) => {
   const [downgradeBannerDismissed, setDowngradeBannerDismissed] = useState(false);
   const [compoundEyePanelOpen, setCompoundEyePanelOpen] = useState(true);
@@ -1355,6 +1424,21 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 <span className="text-slate-500">产状</span>
                 <span className="text-amber-300">
                   {telemetry.hoveredAttitude.strikeLabel}
+                </span>
+              </div>
+            )}
+
+            {(telemetry.hoveredGeodynamics ?? telemetry.playerGeodynamics) && (
+              <div
+                data-testid="hud-tectonic-regime"
+                title={`构造应力 σ=${(telemetry.hoveredGeodynamics ?? telemetry.playerGeodynamics)!.convergence.toFixed(2)} · 地幔热柱 ${((telemetry.hoveredGeodynamics ?? telemetry.playerGeodynamics)!.plumeHeat * 100).toFixed(0)}% · 汇水 ${(telemetry.hoveredGeodynamics ?? telemetry.playerGeodynamics)!.drainage.toFixed(1)}`}
+                className="hidden xl:flex items-center gap-1 border-l border-slate-800 pl-2"
+              >
+                <span className="text-slate-500">
+                  {telemetry.hoveredGeodynamics ? '探针带' : '构造带'}
+                </span>
+                <span className="text-emerald-300">
+                  {(telemetry.hoveredGeodynamics ?? telemetry.playerGeodynamics)!.regimeLabel}
                 </span>
               </div>
             )}
@@ -1867,6 +1951,244 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
           </div>
         </div>
       )}
+
+      {/* Planetary Lifecycle & Coupled Flux-Atmos-Thermal Instrument Strip (Docked, Zero-Pill) */}
+      {!directorPreviewing && telemetry.lifecycle && (
+        <div
+          data-testid="hud-lifecycle-strip"
+          className="px-2 py-0.5 rounded-xs border border-slate-800/90 bg-[#080d18] text-[10px] font-mono-tabular flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1"
+        >
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+            {onToggleObservatory ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-open-observatory-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleObservatory();
+                }}
+                title="打开星球系统演化观测台：板块碰撞热图、因果通量拓扑、深时演化曲线"
+                className={`h-5 px-1.5 rounded-xs border text-[10px] font-display font-semibold cursor-pointer flex items-center gap-1 whitespace-nowrap transition-colors ${
+                  observatoryOpen
+                    ? 'border-cyan-400 bg-cyan-950/80 text-white'
+                    : 'border-cyan-500/45 bg-[#0b1322] text-cyan-200 hover:border-cyan-400'
+                }`}
+              >
+                <Globe2 className="w-3 h-3 text-cyan-300 shrink-0" />
+                <span>演化观测台</span>
+              </button>
+            ) : (
+              <span className="text-slate-400 font-display font-semibold shrink-0">
+                行星生命周期
+              </span>
+            )}
+
+            <select
+              data-testid="hud-lifecycle-epoch-select"
+              value={telemetry.lifecycle.epoch}
+              onChange={(e) => onJumpLifecycleEpoch?.(e.target.value as PlanetaryEpochId)}
+              title={getEpochDescriptor(telemetry.lifecycle.epoch).summary}
+              className="h-5 rounded-xs border border-slate-700 bg-[#0b101d] px-1.5 text-[10px] text-cyan-200 focus:border-cyan-400 focus:outline-none cursor-pointer"
+            >
+              {PLANETARY_EPOCHS.map((ep) => (
+                <option key={ep.id} value={ep.id} className="bg-[#090d18] text-slate-100">
+                  {ep.label}
+                </option>
+              ))}
+            </select>
+
+            {/* 6-Epoch Progress Indicator Strip */}
+            <div
+              className="hidden sm:flex items-center gap-0.5"
+              title={`当前演化阶段：${getEpochDescriptor(telemetry.lifecycle.epoch).label}`}
+            >
+              {PLANETARY_EPOCHS.map((ep, idx) => {
+                const activeIdx = PLANETARY_EPOCHS.findIndex((p) => p.id === telemetry.lifecycle.epoch);
+                const isDone = idx < activeIdx;
+                const isCurr = idx === activeIdx;
+                return (
+                  <button
+                    key={ep.id}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => onJumpLifecycleEpoch?.(ep.id)}
+                    title={ep.label}
+                    className={`w-3 h-2 rounded-[1px] border cursor-pointer transition-colors ${
+                      isCurr
+                        ? 'border-cyan-300 bg-cyan-400'
+                        : isDone
+                          ? 'border-emerald-500/70 bg-emerald-500/50'
+                          : 'border-slate-700 bg-slate-900'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            <span className="text-white" data-testid="hud-lifecycle-age">
+              {telemetry.lifecycle.ageGa.toFixed(2)} Ga
+            </span>
+
+            {(() => {
+              const fm = PLANETARY_FATE_META[telemetry.lifecycle.fate];
+              return (
+                <span
+                  data-testid="hud-lifecycle-fate"
+                  title={fm.summary}
+                  className={`hidden md:inline-flex items-center gap-1 h-5 px-1.5 rounded-xs border text-[9.5px] whitespace-nowrap ${fm.toneClass}`}
+                >
+                  <span>{fm.glyph}</span>
+                  <span>{fm.label}</span>
+                </span>
+              );
+            })()}
+
+            <div className="flex items-center gap-0.5" title="地质时钟演化倍速 (Ga/s)">
+              {[
+                { label: '暂停', rate: 0 },
+                { label: '0.05Ga/s', rate: 0.05 },
+                { label: '0.2Ga/s', rate: 0.2 },
+                { label: '0.6Ga/s', rate: 0.6 },
+              ].map((s) => {
+                const active = Math.abs(telemetry.lifecycle.timeScaleGaPerSec - s.rate) < 0.01;
+                return (
+                  <button
+                    key={s.label}
+                    type="button"
+                    tabIndex={-1}
+                    data-testid={`hud-lifecycle-speed-${s.rate}`}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onSetLifecycleParams?.({ timeScaleGaPerSec: s.rate });
+                    }}
+                    className={`h-5 px-1.5 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap transition-colors ${
+                      active
+                        ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
+                        : 'border-slate-800 bg-[#0b101d] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-lifecycle-coupling-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSetLifecycleParams?.({ couplingEnabled: !telemetry.lifecycle.couplingEnabled });
+              }}
+              title="将 FVM 物种通量、火山脱气与硅酸盐风化双向耦合至全局大气压、云量与热辐射平衡"
+              className={`h-5 px-1.5 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap transition-colors ${
+                telemetry.lifecycle.couplingEnabled
+                  ? 'border-emerald-500/60 bg-emerald-950/45 text-emerald-200'
+                  : 'border-slate-700 bg-[#0b101d] text-slate-400 hover:text-white'
+              }`}
+            >
+              双向耦合:{telemetry.lifecycle.couplingEnabled ? '开' : '关'}
+            </button>
+
+            <span className="hidden lg:inline text-slate-400">
+              核 <span className="text-orange-300">{telemetry.lifecycle.coreHeatTw.toFixed(0)}TW</span>
+            </span>
+            <span className="hidden md:inline text-slate-400">
+              均温 <span className="text-amber-300">{telemetry.lifecycle.surfaceMeanTempC.toFixed(1)}°C</span>
+            </span>
+            <span className="hidden md:inline text-slate-400">
+              O₂ <span className="text-emerald-300">{telemetry.lifecycle.atmosphericO2Pct.toFixed(1)}%</span>
+            </span>
+            <span
+              className="hidden xl:inline text-slate-400"
+              title={`臭氧柱 ${(telemetry.lifecycle.ozoneColumnDu ?? 0).toFixed(0)} DU · Bond反照率 ${(telemetry.lifecycle.planetaryAlbedo ?? 0.3).toFixed(2)} · 生物风化 ${(telemetry.lifecycle.bioticWeatheringMult ?? 1).toFixed(2)}×`}
+            >
+              O₃ <span className="text-teal-300">{(telemetry.lifecycle.ozoneColumnDu ?? 0).toFixed(0)}DU</span> · α{' '}
+              <span className="text-slate-200">{(telemetry.lifecycle.planetaryAlbedo ?? 0.3).toFixed(2)}</span>
+            </span>
+            <div
+              className="hidden xl:flex items-center gap-1 text-slate-400"
+              title={`热力学稳态指数: ${telemetry.lifecycle.homeostasisIndex}/100`}
+            >
+              <span>稳态</span>
+              <div className="w-10 h-2 rounded-[1px] border border-slate-700 bg-[#04070e] overflow-hidden">
+                <div
+                  className="h-full bg-cyan-400 transition-all"
+                  style={{ width: `${Math.max(2, Math.min(100, telemetry.lifecycle.homeostasisIndex))}%` }}
+                />
+              </div>
+              <span className="text-cyan-300">{telemetry.lifecycle.homeostasisIndex}</span>
+            </div>
+            {telemetry.geodynamicSummary && (
+              <span className="hidden xl:inline text-slate-400">
+                构造 <span className="text-emerald-300">{telemetry.geodynamicSummary.plateCount}板块</span>
+              </span>
+            )}
+          </div>
+
+          {telemetry.explorerEnv && (
+            <div
+              data-testid="hud-explorer-env-status"
+              title={telemetry.explorerEnv.detail}
+              className={`flex items-center gap-1.5 px-1.5 h-5 rounded-xs border whitespace-nowrap ${
+                telemetry.explorerEnv.status === 'thermal_hazard'
+                  ? 'border-rose-500/60 bg-rose-950/35 text-rose-200'
+                  : telemetry.explorerEnv.status === 'hypoxia_low_p'
+                    ? 'border-amber-500/60 bg-amber-950/35 text-amber-200'
+                    : telemetry.explorerEnv.status === 'cold_stress'
+                      ? 'border-cyan-500/60 bg-cyan-950/35 text-cyan-200'
+                      : telemetry.explorerEnv.status === 'acidic_vent'
+                        ? 'border-orange-500/60 bg-orange-950/35 text-orange-200'
+                        : 'border-emerald-500/50 bg-emerald-950/30 text-emerald-200'
+              }`}
+            >
+              <span>
+                {telemetry.explorerEnv.status === 'optimal'
+                  ? '●'
+                  : telemetry.explorerEnv.status === 'cold_stress'
+                    ? '❄'
+                    : '▲'}
+              </span>
+              <span className="font-semibold">{telemetry.explorerEnv.label}</span>
+              {/* Micro SVG Bar Meters for T / P / O2 */}
+              <svg width="26" height="10" viewBox="0 0 26 10" className="shrink-0 hidden sm:block" aria-hidden="true">
+                {/* Temp bar */}
+                <rect x="0" y="1" width="7" height="8" fill="#0f172a" />
+                <rect
+                  x="0"
+                  y={9 - Math.max(1, Math.min(8, Math.round(((telemetry.explorerEnv.localTempC + 60) / 220) * 8)))}
+                  width="7"
+                  height={Math.max(1, Math.min(8, Math.round(((telemetry.explorerEnv.localTempC + 60) / 220) * 8)))}
+                  fill={telemetry.explorerEnv.localTempC > 80 ? '#fb7185' : telemetry.explorerEnv.localTempC < 0 ? '#38bdf8' : '#fbbf24'}
+                />
+                {/* Pressure bar */}
+                <rect x="9" y="1" width="7" height="8" fill="#0f172a" />
+                <rect
+                  x="9"
+                  y={9 - Math.max(1, Math.min(8, Math.round((telemetry.explorerEnv.localPressureAtm / 3.0) * 8)))}
+                  width="7"
+                  height={Math.max(1, Math.min(8, Math.round((telemetry.explorerEnv.localPressureAtm / 3.0) * 8)))}
+                  fill="#22d3ee"
+                />
+                {/* O2 bar */}
+                <rect x="18" y="1" width="7" height="8" fill="#0f172a" />
+                <rect
+                  x="18"
+                  y={9 - Math.max(1, Math.min(8, Math.round((telemetry.explorerEnv.localO2Atm / 0.35) * 8)))}
+                  width="7"
+                  height={Math.max(1, Math.min(8, Math.round((telemetry.explorerEnv.localO2Atm / 0.35) * 8)))}
+                  fill="#34d399"
+                />
+              </svg>
+              <span className="hidden sm:inline text-[9.5px] opacity-85">
+                {telemetry.explorerEnv.detail}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };
@@ -1923,6 +2245,15 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
             {iconOnlyMode ? '' : '角色 '}
             {formatPlayerScaleLabel(config.playerScale)}×
           </span>
+          {!iconOnlyMode && telemetry.activePipelines && (
+            <span
+              data-testid="hud-active-pipelines-summary"
+              className="hidden lg:inline text-slate-500 truncate"
+              title={`地形: ${telemetry.activePipelines.terrainEngine} | 流体: ${telemetry.activePipelines.fluidEngine} | 代谢: ${telemetry.activePipelines.fvmEngine}`}
+            >
+              · {telemetry.activePipelines.terrainEngine} · {telemetry.activePipelines.fluidEngine}
+            </span>
+          )}
         </div>
 
         <button

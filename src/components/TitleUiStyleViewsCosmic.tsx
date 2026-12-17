@@ -39,6 +39,18 @@ import {
   GalaxyLayerFilter,
   ProceduralGalaxyCanvas,
 } from './ProceduralGalaxyCanvas';
+import {
+  loadScifiCareerSave,
+  saveScifiCareerSave,
+  ScifiArcadeGameId,
+  ScifiCareerSave,
+  ScifiViewportRenderMode,
+} from '../engine/scifiToys';
+import {
+  ScifiArcadeDeck,
+  ScifiMiniComputer,
+  ScifiTelemetryDashboard,
+} from './ScifiCommandToys';
 import type { TitleUiStyleRenderProps } from './TitleUiStyleViews';
 
 const QUICK_GRAVITY = [0, 0.16, 0.38, 1.0, 2.5] as const;
@@ -115,6 +127,23 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
   const [galaxyFilter, setGalaxyFilter] = useState<GalaxyLayerFilter>('all_arms');
   const [previewAlgorithm, setPreviewAlgorithm] = useState<PlanetPreviewAlgorithmId>('tectonic_pbr');
   const [isPlanetExpanded70, setIsPlanetExpanded70] = useState<boolean>(false);
+  const [scifiActiveTech, setScifiActiveTech] = useState<ScifiViewportRenderMode>('fused');
+  const [scifiActiveGame, setScifiActiveGame] = useState<ScifiArcadeGameId>('fused_2d');
+  const [scifiGameScore, setScifiGameScore] = useState<number>(0);
+  const [scifiGameLaunchSeq, setScifiGameLaunchSeq] = useState<number>(0);
+  const [scifiHangarSeq, setScifiHangarSeq] = useState<number>(0);
+  const [scifiNovaSeq, setScifiNovaSeq] = useState<number>(0);
+  const [scifiCareer, setScifiCareer] = useState<ScifiCareerSave>(() => loadScifiCareerSave());
+  const updateScifiCareer = React.useCallback(
+    (updater: (prev: ScifiCareerSave) => ScifiCareerSave) => {
+      setScifiCareer((prev) => {
+        const next = updater(prev);
+        saveScifiCareerSave(next);
+        return next;
+      });
+    },
+    [],
+  );
   const [expandedViewport, setExpandedViewport] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -430,11 +459,12 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
     return (
       <div
         data-testid="main-tile-mosaic"
-        className={`flex-1 min-h-0 flex items-center justify-center py-1 ${
+        className={`flex-1 min-h-0 flex flex-col justify-center py-1 ${
           isLight ? 'text-slate-950' : 'text-cyan-50'
         }`}
       >
-        <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch">
+        <div className="max-w-7xl w-full mx-auto flex flex-col gap-2">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch">
           {/* Main Starship Tactical Deck (8 cols) */}
           <section
             className={`lg:col-span-8 rounded-xs border p-4 flex flex-col justify-between gap-3 relative ${
@@ -736,6 +766,60 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                 <Maximize2 className={`w-4 h-4 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-300'}`} />
               )}
             </button>
+          </div>
+          </div>
+
+          {/* Interactive Sci-Fi Toys Deck: 3-Cartridge Low-Overhead Arcade Deck + Telemetry Gauges + Mini Computer */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch">
+            <div className="lg:col-span-6 flex flex-col">
+              <ScifiArcadeDeck
+                appearanceMode={appearanceMode}
+                planetConfig={planetConfigForLaunch}
+                gravityScale={gravityScale}
+                playerScale={playerScale}
+                gpuBackendName={gpuBackendName}
+                activeGame={scifiActiveGame}
+                onSelectGame={setScifiActiveGame}
+                activeTech={scifiActiveTech}
+                career={scifiCareer}
+                onUpdateCareer={updateScifiCareer}
+                onSelectTech={setScifiActiveTech}
+                onScoreChange={setScifiGameScore}
+                externalStartTrigger={scifiGameLaunchSeq}
+                externalHangarTrigger={scifiHangarSeq}
+                externalNovaTrigger={scifiNovaSeq}
+                onLaunchGeodynamicPlanet={onGenerateAndEnter}
+              />
+            </div>
+            <div className="lg:col-span-3 flex flex-col">
+              <ScifiTelemetryDashboard
+                appearanceMode={appearanceMode}
+                planetConfig={planetConfigForLaunch}
+                gravityScale={gravityScale}
+                playerScale={playerScale}
+                gpuBackendName={gpuBackendName}
+                activeTech={scifiActiveTech}
+              />
+            </div>
+            <div className="lg:col-span-3 flex flex-col">
+              <ScifiMiniComputer
+                appearanceMode={appearanceMode}
+                planetConfig={planetConfigForLaunch}
+                gravityScale={gravityScale}
+                playerScale={playerScale}
+                gpuBackendName={gpuBackendName}
+                activeTech={scifiActiveTech}
+                gameScore={scifiGameScore}
+                careerCredits={scifiCareer.credits}
+                onSelectTech={setScifiActiveTech}
+                onSelectGame={setScifiActiveGame}
+                onChangeGravityScale={onChangeGravityScale}
+                onRandomSeed={onRandomSeed}
+                onEngageGame={() => setScifiGameLaunchSeq((n) => n + 1)}
+                onOpenHangar={() => setScifiHangarSeq((n) => n + 1)}
+                onTriggerNova={() => setScifiNovaSeq((n) => n + 1)}
+              />
+            </div>
           </div>
         </div>
       </div>

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Aperture,
   BookOpen,
   Box,
@@ -28,6 +29,7 @@ import {
   Maximize2,
   Monitor,
   Mountain,
+  Orbit,
   PanelRight,
   Pause,
   Play,
@@ -159,6 +161,8 @@ import {
 } from './StudioQuickFavoritesDialog';
 import { ToolIcon } from './ToolIcon';
 import { CompoundEyeControls } from './CompoundEyeControls';
+import { CosmosFrameOutliner, CosmosLeftToolbar } from './CosmosStudioRail';
+import { GravitySandboxSnapshot } from '../engine/gravitySandbox';
 
 export type ViewportPopoverId = 'resolution' | 'algorithm' | 'visuals' | 'compound_eye' | null;
 
@@ -204,6 +208,14 @@ export interface StudioProControllerInput {
   onRunDeepTimeEpoch: (deltaMyr: number) => void;
   onInjectMetabolismPerturbation: () => void;
   onNotify: (msg: string) => void;
+  gravitySnapshot?: GravitySandboxSnapshot | null;
+  onLockGravityFrame?: (bodyId: string | null, corotating?: boolean) => void;
+  onSelectGravityBody?: (bodyId: string | null) => void;
+  onFocusGravityBody?: (bodyId: string | null) => void;
+  onGenerateGravityGalaxy?: (opts?: any) => void;
+  onLoadGravityScenario?: (scenario: any) => void;
+  onRebuildMassGrid?: () => void;
+  onClearGravitySandbox?: () => void;
 }
 
 export type MenuId =
@@ -401,6 +413,18 @@ const PROPERTY_TABS: ReadonlyArray<{
     icon: <Layers className="w-4 h-4" />,
   },
   {
+    id: 'observatory',
+    label: '演化观测',
+    accentClass: 'text-cyan-300 border-cyan-400 bg-cyan-950/75',
+    icon: <Activity className="w-4 h-4" />,
+  },
+  {
+    id: 'gravity',
+    label: '引力沙盘',
+    accentClass: 'text-cyan-300 border-cyan-400 bg-cyan-950/75',
+    icon: <Orbit className="w-4 h-4" />,
+  },
+  {
     id: 'studio',
     label: '工具工坊',
     accentClass: 'text-amber-300 border-amber-400 bg-amber-950/70',
@@ -451,6 +475,7 @@ const WORKSPACE_ICON: Record<StudioWorkspaceId, React.ReactNode> = {
   video: <Film className="w-3.5 h-3.5 shrink-0" />,
   geology: <Mountain className="w-3.5 h-3.5 shrink-0" />,
   metabolism: <FlaskConical className="w-3.5 h-3.5 shrink-0" />,
+  cosmos: <Orbit className="w-3.5 h-3.5 shrink-0" />,
 };
 
 const CAMERA_MODES_COMPACT: ReadonlyArray<{ id: CameraMode; label: string }> = [
@@ -914,6 +939,17 @@ export function useStudioProController(input: StudioProControllerInput): StudioP
           onRunDeepTimeEpoch(10);
           onNotify('已推进深时地质演化 +10 Myr');
           break;
+        case 'cosmos:workspace':
+          applyWorkspacePreset('cosmos');
+          break;
+        case 'cosmos:galaxy_gen':
+          input.onGenerateGravityGalaxy?.({ style: config.galaxyGenStyle ?? 'random' });
+          onNotify('正在生成星际尺度多体引力星系...');
+          break;
+        case 'cosmos:unlock_frame':
+          input.onLockGravityFrame?.(null, false);
+          onNotify('已解除坐标系锁定，恢复至 TerraSphere 原点');
+          break;
         case 'win:open_quick_popup':
           setQuickPopupOpen(true);
           break;
@@ -1156,6 +1192,252 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
     onInjectMetabolismPerturbation,
     onNotify,
   } = input;
+
+  if (studioPrefs.workspacePreset === 'cosmos') {
+    const timeScale = config.gravityTimeScale ?? 1.0;
+    const lockedId = config.lockedFrameBodyId ?? null;
+    const isCorot = config.frameLockCorotating ?? false;
+    const bodies = input.gravitySnapshot?.bodies ?? telemetry.gravitySandbox?.bodies ?? [];
+
+    return (
+      <div data-testid="cosmos-command-deck-chrome" className="shrink-0 flex flex-col z-40">
+        {/* Top Observatory Command Header */}
+        <header
+          data-testid="cosmos-command-header"
+          className="shrink-0 h-9 border-b border-[#1E293B] bg-[#030509] px-3 flex items-center justify-between gap-3 z-40 select-none"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-xs border border-cyan-500/60 bg-cyan-950/40 text-cyan-200 shrink-0">
+              <Orbit className="w-3.5 h-3.5 text-cyan-400 animate-spin-slow" />
+              <span className="font-display text-[11px] font-bold tracking-wider">
+                宇宙引力沙盘司令部
+              </span>
+            </div>
+
+            {/* Quick Scenario Launchers */}
+            <div className="hidden md:flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {[
+                { id: 'solar_system', label: '完整行星系' },
+                { id: 'binary_stars', label: '双星系统' },
+                { id: 'planetary_collision', label: '行星巨撞' },
+                { id: 'stellar_endgame', label: '恒星演灭' },
+                { id: 'roche_ring', label: '洛希撕裂' },
+              ].map((sc) => (
+                <button
+                  key={sc.id}
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => {
+                    input.onLoadGravityScenario?.(sc.id);
+                    input.onNotify(`已载入宇宙预设：${sc.label}`);
+                  }}
+                  className="h-6 px-2 rounded-xs border border-[#1E293B] bg-[#07090E] hover:border-cyan-400 text-[10px] text-slate-200 cursor-pointer whitespace-nowrap"
+                >
+                  {sc.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Right: Coordinate Frame Lock Selector & Workspace Switcher */}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Coordinate Frame Lock Selector */}
+            <div className="flex items-center gap-1 px-2 py-0.5 rounded-xs border border-amber-500/50 bg-amber-950/30 text-[10px]">
+              <Compass className="w-3 h-3 text-amber-300 shrink-0" />
+              <span className="text-amber-200 hidden sm:inline">坐标锁系:</span>
+              <select
+                aria-label="工作区坐标系锁定"
+                value={lockedId ?? ''}
+                onChange={(e) => {
+                  const bid = e.target.value === '' ? null : e.target.value;
+                  input.onLockGravityFrame?.(bid, isCorot);
+                  input.onNotify(bid ? '已锁定至所选星体坐标系' : '已恢复至 TerraSphere 原点');
+                }}
+                className="bg-[#07090E] border border-[#1E293B] rounded-xs px-1 text-[10px] text-amber-100 font-mono-tabular focus:outline-none focus:border-amber-400"
+              >
+                <option value="">TerraSphere [原点]</option>
+                {bodies.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+              {lockedId && (
+                <>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      input.onLockGravityFrame?.(lockedId, !isCorot);
+                      input.onNotify(!isCorot ? '已切换至共转同步参考系' : '已切换至平动惯性参考系');
+                    }}
+                    className={`px-1 rounded-xs border text-[9px] font-mono-tabular cursor-pointer ${
+                      isCorot
+                        ? 'border-amber-400 bg-amber-950/80 text-amber-100 font-semibold'
+                        : 'border-[#1E293B] bg-[#07090E] text-cyan-200'
+                    }`}
+                  >
+                    {isCorot ? '共转' : '平动'}
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      input.onLockGravityFrame?.(null, false);
+                      input.onNotify('已解除坐标系锁定，恢复至 TerraSphere 原点');
+                    }}
+                    className="px-1.5 rounded-xs border border-rose-500/50 bg-[#07090E] text-rose-300 hover:border-rose-400 cursor-pointer text-[9px]"
+                  >
+                    解锁
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Workspace Presets Switcher */}
+            <div className="flex items-center gap-0.5 bg-[#07090E] border border-[#1E293B] rounded-xs p-0.5">
+              {STUDIO_WORKSPACE_PRESETS.map((preset) => {
+                const active = !studioPrefs.activeCustomSlotId && studioPrefs.workspacePreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => applyWorkspacePreset(preset.id)}
+                    className={`h-6 px-2 rounded-xs text-[10.5px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      active
+                        ? 'bg-[#06B6D4] text-white font-semibold shadow-sm'
+                        : 'text-slate-400 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    {WORKSPACE_ICON[preset.id]}
+                    <span>{preset.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </header>
+
+        {/* Cosmos Ribbon Toolbar */}
+        <section
+          data-testid="cosmos-command-ribbon"
+          className="shrink-0 border-b border-[#1E293B] bg-[#070B14] px-3 py-1.5 flex items-center gap-4 overflow-x-auto no-scrollbar z-20 text-[10.5px]"
+        >
+          {/* Group 1: Galaxy Generator */}
+          <div className="flex items-center gap-2 pr-3 border-r border-[#1E293B] shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="cosmos-ribbon-galaxy-gen-btn"
+              onClick={() => {
+                input.onGenerateGravityGalaxy?.({ style: config.galaxyGenStyle ?? 'random' });
+                input.onNotify('正在生成星际尺度多体引力星系...');
+              }}
+              className="h-6 px-2.5 rounded-xs border border-cyan-400/80 bg-cyan-950/70 hover:bg-cyan-900/80 text-cyan-100 font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+              <span>一键生成多体星系</span>
+            </button>
+          </div>
+
+          {/* Group 2: Time & Simulation Flow */}
+          <div className="flex items-center gap-2 pr-3 border-r border-[#1E293B] shrink-0 font-mono-tabular">
+            <div className="flex items-center gap-1 text-slate-300">
+              <span>时间倍率:</span>
+              <span className="text-amber-300">{config.simPaused ? '已暂停' : `${timeScale.toFixed(1)}×`}</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+                className={`h-6 px-2 rounded-xs border flex items-center gap-1 cursor-pointer ${
+                  config.simPaused
+                    ? 'border-amber-400 bg-amber-950/70 text-amber-200'
+                    : 'border-[#1E293B] bg-[#07090E] text-emerald-300 hover:border-emerald-400'
+                }`}
+              >
+                {config.simPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                <span>{config.simPaused ? '继续' : '暂停'}</span>
+              </button>
+              {[0.2, 1.0, 2.0, 3.5].map((ts) => (
+                <button
+                  key={ts}
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => onUpdateConfig({ gravityTimeScale: ts, simPaused: false })}
+                  className={`h-6 px-1.5 rounded-xs border cursor-pointer ${
+                    !config.simPaused && Math.abs(timeScale - ts) < 0.08
+                      ? 'border-amber-400 bg-amber-950/60 text-amber-100 font-semibold'
+                      : 'border-[#1E293B] bg-[#07090E] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {ts}×
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Group 3: 3D Spatial Overlay Toggles */}
+          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+            <span className="text-slate-400 text-[9.5px] uppercase tracking-wider shrink-0 font-mono-tabular">
+              空间观测叠加:
+            </span>
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {[
+                {
+                  label: '三轴指示',
+                  active: config.showFrameAxes ?? true,
+                  onClick: () => onUpdateConfig({ showFrameAxes: !(config.showFrameAxes ?? true) }),
+                },
+                {
+                  label: '开普勒轨道',
+                  active: config.showKeplerOrbits ?? true,
+                  onClick: () => onUpdateConfig({ showKeplerOrbits: !(config.showKeplerOrbits ?? true) }),
+                },
+                {
+                  label: '实时尾迹',
+                  active: config.showOrbitTrails ?? true,
+                  onClick: () => onUpdateConfig({ showOrbitTrails: !(config.showOrbitTrails ?? true) }),
+                },
+                {
+                  label: '引力等势线',
+                  active: Boolean(config.showEquipotentials),
+                  onClick: () => onUpdateConfig({ showEquipotentials: !config.showEquipotentials }),
+                },
+                {
+                  label: '洛希双环',
+                  active: config.showRocheRings ?? true,
+                  onClick: () => onUpdateConfig({ showRocheRings: !(config.showRocheRings ?? true) }),
+                },
+                {
+                  label: 'L1-L5 平衡点',
+                  active: config.showLagrangePoints ?? true,
+                  onClick: () => onUpdateConfig({ showLagrangePoints: !(config.showLagrangePoints ?? true) }),
+                },
+              ].map((ov) => (
+                <button
+                  key={ov.label}
+                  type="button"
+                  tabIndex={-1}
+                  onClick={ov.onClick}
+                  className={`h-6 px-2 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    ov.active
+                      ? 'border-cyan-400 bg-cyan-950/60 text-cyan-100 font-medium'
+                      : 'border-[#1E293B] bg-[#07090E] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Eye className="w-3 h-3 text-cyan-300 shrink-0" />
+                  <span>{ov.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   const menuHostRef = useRef<HTMLDivElement | null>(null);
 
@@ -1879,6 +2161,83 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
             </div>
           )}
 
+          {(studioPrefs.workspacePreset as string) === 'cosmos' && (
+            <div className="flex items-center gap-2.5 pr-3 border-r border-slate-800 shrink-0">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[9.5px] text-cyan-300 whitespace-nowrap flex items-center gap-1 font-mono-tabular">
+                  <Orbit className="w-3 h-3 text-[#06B6D4]" />
+                  宇宙星系 · 坐标系锁定控制
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="cosmos-ribbon-galaxy-gen"
+                    onClick={() => {
+                      input.onGenerateGravityGalaxy?.({ style: config.galaxyGenStyle ?? 'random' });
+                      input.onNotify('已生成多体宇宙星系');
+                    }}
+                    className="h-6 px-2.5 rounded-xs border border-cyan-400/80 bg-cyan-950/70 hover:bg-cyan-900/80 text-[10.5px] font-medium text-cyan-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3 h-3 text-cyan-300" />
+                    <span>一键生成星系</span>
+                  </button>
+
+                  <select
+                    aria-label="锁定天体坐标系"
+                    value={config.lockedFrameBodyId ?? ''}
+                    onChange={(e) => {
+                      const bid = e.target.value === '' ? null : e.target.value;
+                      input.onLockGravityFrame?.(bid, config.frameLockCorotating ?? false);
+                      input.onNotify(bid ? '已锁定至所选星体坐标系' : '已恢复至 TerraSphere 原点坐标系');
+                    }}
+                    className="h-6 rounded-xs border border-[#1E293B] bg-[#070b14] px-1.5 text-[10.5px] text-amber-200 font-mono-tabular focus:outline-none focus:border-amber-400 max-w-[140px]"
+                  >
+                    <option value="">TerraSphere [原点]</option>
+                    {(input.gravitySnapshot?.bodies ?? telemetry.gravitySandbox?.bodies ?? []).map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.kind === 'star' ? '恒星' : b.kind === 'planet' ? '行星' : '卫星'})
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    title={config.frameLockCorotating ? '切为平动惯性系' : '切为公转共转系'}
+                    onClick={() => {
+                      const nextCorot = !(config.frameLockCorotating ?? false);
+                      input.onLockGravityFrame?.(config.lockedFrameBodyId ?? null, nextCorot);
+                      input.onNotify(nextCorot ? '已切换至共转同步参考系（随星体公转）' : '已切换至平动惯性参考系（仅跟随平移）');
+                    }}
+                    className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer whitespace-nowrap ${
+                      config.frameLockCorotating
+                        ? 'border-amber-400 bg-amber-950/70 text-amber-100 font-semibold'
+                        : 'border-[#1E293B] bg-[#070b14] text-cyan-200 hover:border-cyan-400'
+                    }`}
+                  >
+                    {config.frameLockCorotating ? '共转系 [同步]' : '平动系 [惯性]'}
+                  </button>
+
+                  {config.lockedFrameBodyId && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      title="解锁坐标系并恢复至 TerraSphere 原点"
+                      onClick={() => {
+                        input.onLockGravityFrame?.(null, false);
+                        input.onNotify('已解除坐标系锁定，恢复至 TerraSphere 原点');
+                      }}
+                      className="h-6 px-1.5 rounded-xs border border-rose-500/50 bg-[#070b14] text-[10px] text-rose-300 hover:border-rose-400 hover:text-white cursor-pointer whitespace-nowrap"
+                    >
+                      解锁
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Ribbon Group C: Overlay & Quick Action Bar */}
           <div className="flex items-center gap-1.5 flex-1 min-w-0">
             <div className="flex flex-col gap-0.5 min-w-0 flex-1">
@@ -2021,6 +2380,24 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
   const { tools, activeTool, telemetry, isMobileUi, onSelectTool, onToggleCutaway } = input;
 
   if (!studioPrefs.leftRailOpen) return null;
+
+  if (studioPrefs.workspacePreset === 'cosmos') {
+    return (
+      <CosmosLeftToolbar
+        config={input.config}
+        tools={tools}
+        activeTool={activeTool}
+        onSelectToolById={input.onSelectToolById}
+        onUpdateConfig={input.onUpdateConfig}
+        onRebuildMassGrid={input.onRebuildMassGrid}
+        onClearSandbox={input.onClearGravitySandbox}
+        onOpenProperties={() => {
+          ctrl.selectPropertyTab('gravity');
+          setStudioPrefs((prev) => ({ ...prev, propertiesOpen: true }));
+        }}
+      />
+    );
+  }
 
   return (
     <aside
@@ -4145,206 +4522,220 @@ export const StudioProRightDock: React.FC<{
       )}
       {/* Top Half: Blender-Style Scene Outliner */}
       {studioPrefs.outlinerOpen && (
-        <div
-          data-testid="studio-outliner-pane"
-          className="h-[186px] shrink-0 border-b border-slate-800 flex flex-col min-h-0 bg-[#090e18]"
-        >
-          <div className="px-2.5 py-1.5 border-b border-slate-800/80 bg-[#0d1322] flex items-center justify-between gap-2 shrink-0">
-            <span className="text-[11px] font-semibold text-white flex items-center gap-1.5">
-              <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>场景大纲集合</span>
-            </span>
-            <div className="flex items-center gap-1">
-              <span className="font-mono-tabular text-[10px] text-slate-400">
-                {telemetry.activeChunks} 区块
+        studioPrefs.workspacePreset === 'cosmos' ? (
+          <CosmosFrameOutliner
+            snapshot={input.gravitySnapshot ?? telemetry.gravitySandbox}
+            config={config}
+            isMobileUi={isMobileUi}
+            onSelectBody={(id) => input.onSelectGravityBody?.(id)}
+            onFocusBody={(id) => input.onFocusGravityBody?.(id)}
+            onLockFrame={(bid, corot) => input.onLockGravityFrame?.(bid, corot)}
+            onSelectGravityTab={() => selectPropertyTab('gravity')}
+            onCollapseOutliner={() => setStudioPrefs((prev) => ({ ...prev, outlinerOpen: false }))}
+            onCloseMobileDrawer={() => setMobileRightDrawerOpen(false)}
+          />
+        ) : (
+          <div
+            data-testid="studio-outliner-pane"
+            className="h-[186px] shrink-0 border-b border-slate-800 flex flex-col min-h-0 bg-[#090e18]"
+          >
+            <div className="px-2.5 py-1.5 border-b border-slate-800/80 bg-[#0d1322] flex items-center justify-between gap-2 shrink-0">
+              <span className="text-[11px] font-semibold text-white flex items-center gap-1.5">
+                <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>场景大纲集合</span>
               </span>
-              <button
-                type="button"
-                tabIndex={-1}
-                title="收起场景大纲"
-                onClick={() => setStudioPrefs((prev) => ({ ...prev, outlinerOpen: false }))}
-                className="w-5 h-5 rounded-xs text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
-              >
-                <ChevronUp className="w-3 h-3" />
-              </button>
-              {isMobileUi && (
+              <div className="flex items-center gap-1">
+                <span className="font-mono-tabular text-[10px] text-slate-400">
+                  {telemetry.activeChunks} 区块
+                </span>
                 <button
                   type="button"
                   tabIndex={-1}
-                  title="关闭侧边抽屉"
-                  onClick={() => setMobileRightDrawerOpen(false)}
+                  title="收起场景大纲"
+                  onClick={() => setStudioPrefs((prev) => ({ ...prev, outlinerOpen: false }))}
                   className="w-5 h-5 rounded-xs text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
                 >
-                  <X className="w-3 h-3" />
+                  <ChevronUp className="w-3 h-3" />
                 </button>
-              )}
-            </div>
-          </div>
-
-          <PagedScrollContainer
-            outwardSide="left"
-            pagerPlacement="footer"
-            testId="studio-outliner-scroller"
-            className="flex-1 min-h-0"
-            viewportClassName="px-1.5 py-1 text-[11px] space-y-0.5"
-          >
-            <div className="flex items-center justify-between px-1.5 py-1 rounded-xs hover:bg-slate-800/50">
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={() => toggleOutlinerNode('terrain')}
-                className="flex items-center gap-1.5 text-left text-slate-200 cursor-pointer flex-1 min-w-0"
-              >
-                {outlinerCollapsedNodes.terrain ? (
-                  <ChevronRight className="w-3 h-3 text-slate-500 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
+                {isMobileUi && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    title="关闭侧边抽屉"
+                    onClick={() => setMobileRightDrawerOpen(false)}
+                    className="w-5 h-5 rounded-xs text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
                 )}
-                <Box className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="truncate">行星体素地形</span>
-                <span className="font-mono-tabular text-[10px] text-slate-400">
-                  ({(telemetry.terrainVertices / 1000).toFixed(1)}k 顶点)
-                </span>
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                title="切换平滑/方块几何"
-                onClick={() =>
-                  onUpdateConfig({
-                    terrainRenderMode: config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
-                  })
-                }
-                className="px-1.5 py-0.5 rounded-xs text-[10px] text-emerald-300 hover:bg-slate-800 cursor-pointer"
-              >
-                {config.terrainRenderMode === 'blocky' ? '方块' : '曲面'}
-              </button>
+              </div>
             </div>
 
-            {!outlinerCollapsedNodes.terrain && (
-              <div className="pl-5 space-y-0.5">
-                <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => selectPropertyTab('render_style')}
-                    className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
-                  >
-                    <Droplets className="w-3 h-3 text-cyan-400 shrink-0" />
-                    <span className="truncate">多相流体 (水/熔岩/汽)</span>
-                    <span className="font-mono-tabular text-[10px] text-cyan-300">
-                      {telemetry.waterParticles + telemetry.magmaParticles}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    title="暂停/恢复流体演化"
-                    onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
-                    className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
-                  >
-                    {config.simPaused ? (
-                      <EyeOff className="w-3 h-3 text-amber-400" />
-                    ) : (
-                      <Eye className="w-3 h-3 text-cyan-300" />
-                    )}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => selectPropertyTab('atmos')}
-                    className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
-                  >
-                    <Sun className="w-3 h-3 text-amber-400 shrink-0" />
-                    <span className="truncate">大气散射与恒星光照</span>
-                    <span className="font-mono-tabular text-[10px] text-slate-400">
-                      {config.sunElevationDeg.toFixed(0)}°
-                    </span>
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => selectPropertyTab('system')}
-                    className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
-                  >
-                    <Camera className="w-3 h-3 text-sky-400 shrink-0" />
-                    <span className="truncate">摄像机 · {config.cameraMode}</span>
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    title="极点翻转解锁"
-                    onClick={() =>
-                      onUpdateConfig({ orbitCameraUnlocked: !config.orbitCameraUnlocked })
-                    }
-                    className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
-                  >
-                    {config.orbitCameraUnlocked ? (
-                      <Unlock className="w-3 h-3 text-emerald-300" />
-                    ) : (
-                      <Lock className="w-3 h-3 text-slate-500" />
-                    )}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => selectPropertyTab('survey')}
-                    className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
-                  >
-                    <Compass className="w-3 h-3 text-teal-400 shrink-0" />
-                    <span className="truncate">地质控制网与钻孔</span>
-                    <span className="font-mono-tabular text-[10px] text-teal-300">
-                      {benchmarkCount}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    title="开关坐标网格"
-                    onClick={() => onUpdateConfig({ showCoordGrid: !config.showCoordGrid })}
-                    className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
-                  >
-                    <Grid
-                      className={`w-3 h-3 ${config.showCoordGrid ? 'text-teal-300' : 'text-slate-600'}`}
-                    />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => selectPropertyTab('metabolism')}
-                    className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
-                  >
-                    <FlaskConical className="w-3 h-3 text-emerald-400 shrink-0" />
-                    <span className="truncate">FVM 代谢与内部剖面</span>
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    title="开关行星四象限剖面切开"
-                    onClick={onToggleCutaway}
-                    className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
-                  >
-                    <Scissors
-                      className={`w-3 h-3 ${telemetry.interiorCutawayEnabled ? 'text-amber-300' : 'text-slate-600'}`}
-                    />
-                  </button>
-                </div>
+            <PagedScrollContainer
+              outwardSide="left"
+              pagerPlacement="footer"
+              testId="studio-outliner-scroller"
+              className="flex-1 min-h-0"
+              viewportClassName="px-1.5 py-1 text-[11px] space-y-0.5"
+            >
+              <div className="flex items-center justify-between px-1.5 py-1 rounded-xs hover:bg-slate-800/50">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => toggleOutlinerNode('terrain')}
+                  className="flex items-center gap-1.5 text-left text-slate-200 cursor-pointer flex-1 min-w-0"
+                >
+                  {outlinerCollapsedNodes.terrain ? (
+                    <ChevronRight className="w-3 h-3 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
+                  )}
+                  <Box className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="truncate">行星体素地形</span>
+                  <span className="font-mono-tabular text-[10px] text-slate-400">
+                    ({(telemetry.terrainVertices / 1000).toFixed(1)}k 顶点)
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  title="切换平滑/方块几何"
+                  onClick={() =>
+                    onUpdateConfig({
+                      terrainRenderMode: config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
+                    })
+                  }
+                  className="px-1.5 py-0.5 rounded-xs text-[10px] text-emerald-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  {config.terrainRenderMode === 'blocky' ? '方块' : '曲面'}
+                </button>
               </div>
-            )}
-          </PagedScrollContainer>
-        </div>
+
+              {!outlinerCollapsedNodes.terrain && (
+                <div className="pl-5 space-y-0.5">
+                  <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => selectPropertyTab('render_style')}
+                      className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
+                    >
+                      <Droplets className="w-3 h-3 text-cyan-400 shrink-0" />
+                      <span className="truncate">多相流体 (水/熔岩/汽)</span>
+                      <span className="font-mono-tabular text-[10px] text-cyan-300">
+                        {telemetry.waterParticles + telemetry.magmaParticles}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      title="暂停/恢复流体演化"
+                      onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+                      className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {config.simPaused ? (
+                        <EyeOff className="w-3 h-3 text-amber-400" />
+                      ) : (
+                        <Eye className="w-3 h-3 text-cyan-300" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => selectPropertyTab('atmos')}
+                      className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
+                    >
+                      <Sun className="w-3 h-3 text-amber-400 shrink-0" />
+                      <span className="truncate">大气散射与恒星光照</span>
+                      <span className="font-mono-tabular text-[10px] text-slate-400">
+                        {config.sunElevationDeg.toFixed(0)}°
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => selectPropertyTab('system')}
+                      className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
+                    >
+                      <Camera className="w-3 h-3 text-sky-400 shrink-0" />
+                      <span className="truncate">摄像机 · {config.cameraMode}</span>
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      title="极点翻转解锁"
+                      onClick={() =>
+                        onUpdateConfig({ orbitCameraUnlocked: !config.orbitCameraUnlocked })
+                      }
+                      className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {config.orbitCameraUnlocked ? (
+                        <Unlock className="w-3 h-3 text-emerald-300" />
+                      ) : (
+                        <Lock className="w-3 h-3 text-slate-500" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => selectPropertyTab('survey')}
+                      className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
+                    >
+                      <Compass className="w-3 h-3 text-teal-400 shrink-0" />
+                      <span className="truncate">地质控制网与钻孔</span>
+                      <span className="font-mono-tabular text-[10px] text-teal-300">
+                        {benchmarkCount}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      title="开关坐标网格"
+                      onClick={() => onUpdateConfig({ showCoordGrid: !config.showCoordGrid })}
+                      className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <Grid
+                        className={`w-3 h-3 ${config.showCoordGrid ? 'text-teal-300' : 'text-slate-600'}`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between px-1.5 py-0.5 rounded-xs hover:bg-slate-800/40">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => selectPropertyTab('metabolism')}
+                      className="flex items-center gap-1.5 text-left text-slate-300 cursor-pointer flex-1 min-w-0"
+                    >
+                      <FlaskConical className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <span className="truncate">FVM 代谢与内部剖面</span>
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      title="开关行星四象限剖面切开"
+                      onClick={onToggleCutaway}
+                      className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <Scissors
+                        className={`w-3 h-3 ${telemetry.interiorCutawayEnabled ? 'text-amber-300' : 'text-slate-600'}`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </PagedScrollContainer>
+          </div>
+        )
       )}
 
       {/* Bottom Half: Blender-Style Vertical Property Tabs Rail + Active Inspector */}
@@ -4487,38 +4878,123 @@ export const StudioProBottomTimeline: React.FC<{ ctrl: StudioProController }> = 
         </button>
       </div>
 
-      <div className="flex items-center gap-3 font-mono-tabular text-[10.5px] text-slate-300 overflow-x-auto no-scrollbar">
-        <span>模拟时间 {telemetry.simTimeSec.toFixed(1)}s</span>
+      <div className="flex items-center gap-1.5 font-mono-tabular text-[10.5px] text-slate-300 overflow-x-auto no-scrollbar">
+        <button
+          type="button"
+          tabIndex={-1}
+          title="点击打开代谢热力与深时演化面板"
+          onClick={() => {
+            ctrl.selectPropertyTab('metabolism');
+            onNotify('已打开代谢热力与深时演化面板');
+          }}
+          className="hover:text-cyan-300 hover:bg-slate-800/80 px-1.5 py-0.5 rounded-xs transition-colors cursor-pointer whitespace-nowrap"
+        >
+          模拟时间 {telemetry.simTimeSec.toFixed(1)}s
+        </button>
         <span className="text-slate-600" aria-hidden="true">
           ·
         </span>
-        <span>重力 {config.gravityScale.toFixed(2)}×</span>
+        <button
+          type="button"
+          tabIndex={-1}
+          title="点击打开宇宙沙盘与引力场控面板"
+          onClick={() => {
+            ctrl.selectPropertyTab('gravity');
+            onNotify('已打开宇宙沙盘与引力场控面板');
+          }}
+          className="hover:text-amber-300 hover:bg-slate-800/80 px-1.5 py-0.5 rounded-xs transition-colors cursor-pointer whitespace-nowrap"
+        >
+          重力 {config.gravityScale.toFixed(2)}×
+        </button>
         <span className="text-slate-600 hidden md:inline" aria-hidden="true">
           ·
         </span>
-        <span className="hidden md:inline">海拔 {telemetry.altitude.toFixed(1)}m</span>
+        <button
+          type="button"
+          tabIndex={-1}
+          title="点击对准视口焦点与水平面"
+          onClick={() => {
+            input.onLevelHorizon?.();
+            onNotify('已对准当前视口焦点与水平面');
+          }}
+          className="hidden md:inline hover:text-emerald-300 hover:bg-slate-800/80 px-1.5 py-0.5 rounded-xs transition-colors cursor-pointer whitespace-nowrap"
+        >
+          海拔 {telemetry.altitude.toFixed(1)}m
+        </button>
         <span className="text-slate-600 hidden lg:inline" aria-hidden="true">
           ·
         </span>
-        <span className="hidden lg:inline">尺度 {formatPlayerScaleLabel(config.playerScale)}</span>
+        <button
+          type="button"
+          tabIndex={-1}
+          title="点击循环切换观察尺度"
+          onClick={() => {
+            const nextScale = config.playerScale === 1 ? 0.001 : config.playerScale === 0.001 ? 100 : 1;
+            onUpdateConfig({ playerScale: nextScale });
+            onNotify(`已切换观察尺度：${formatPlayerScaleLabel(nextScale)}`);
+          }}
+          className="hidden lg:inline hover:text-purple-300 hover:bg-slate-800/80 px-1.5 py-0.5 rounded-xs transition-colors cursor-pointer whitespace-nowrap"
+        >
+          尺度 {formatPlayerScaleLabel(config.playerScale)}
+        </button>
       </div>
 
-      <div className="flex items-center gap-2 font-mono-tabular text-[10.5px] text-slate-400 shrink-0">
-        <span className="text-emerald-300">{telemetry.backend}</span>
+      <div className="flex items-center gap-1.5 font-mono-tabular text-[10.5px] text-slate-400 shrink-0">
+        <button
+          type="button"
+          tabIndex={-1}
+          title="点击打开渲染管线后端与设备诊断面板"
+          onClick={() => {
+            ctrl.selectPropertyTab('debug');
+            onNotify('已打开渲染管线后端与设备诊断面板');
+          }}
+          className="text-emerald-300 hover:text-emerald-200 hover:bg-slate-800/80 px-1.5 py-0.5 rounded-xs transition-colors cursor-pointer whitespace-nowrap"
+        >
+          {telemetry.backend}
+        </button>
         <span aria-hidden="true">·</span>
-        <span>{Math.round(telemetry.fps)} FPS</span>
+        <button
+          type="button"
+          tabIndex={-1}
+          title="点击切换视口HUD紧凑模式"
+          onClick={() => {
+            ctrl.setStudioPrefs((prev) => ({ ...prev, viewportHudCompact: !prev.viewportHudCompact }));
+            onNotify(studioPrefs.viewportHudCompact ? '已恢复完整视口HUD' : '已启用紧凑视口HUD');
+          }}
+          className="hover:text-cyan-300 hover:bg-slate-800/80 px-1.5 py-0.5 rounded-xs transition-colors cursor-pointer whitespace-nowrap"
+        >
+          {Math.round(telemetry.fps)} FPS
+        </button>
         <span className="hidden sm:inline" aria-hidden="true">
           ·
         </span>
-        <span className="hidden sm:inline">
+        <button
+          type="button"
+          tabIndex={-1}
+          title="点击打开地形等值面与网格渲染样式面板"
+          onClick={() => {
+            ctrl.selectPropertyTab('render_style');
+            onNotify('已打开地形等值面与网格渲染样式面板');
+          }}
+          className="hidden sm:inline hover:text-sky-300 hover:bg-slate-800/80 px-1.5 py-0.5 rounded-xs transition-colors cursor-pointer whitespace-nowrap"
+        >
           {(telemetry.terrainVertices / 1000).toFixed(1)}k 顶点
-        </span>
+        </button>
         <span className="hidden md:inline" aria-hidden="true">
           ·
         </span>
-        <span className="hidden md:inline text-cyan-300">
+        <button
+          type="button"
+          tabIndex={-1}
+          title="点击打开流体与大气渲染面板"
+          onClick={() => {
+            ctrl.selectPropertyTab('atmos');
+            onNotify('已打开流体与大气渲染面板');
+          }}
+          className="hidden md:inline text-cyan-300 hover:text-cyan-200 hover:bg-slate-800/80 px-1.5 py-0.5 rounded-xs transition-colors cursor-pointer whitespace-nowrap"
+        >
           {telemetry.waterParticles + telemetry.magmaParticles} 流体
-        </span>
+        </button>
         <button
           type="button"
           tabIndex={-1}

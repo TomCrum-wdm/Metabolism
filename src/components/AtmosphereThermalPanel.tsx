@@ -118,6 +118,102 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
           </div>
         </div>
 
+        {/* Planetary Lifecycle Bidirectional Volatile & Radiative Coupling */}
+        {telemetry.lifecycle && (
+          <div className="rounded-xs border border-slate-800 bg-[#060912] p-2 space-y-1.5 font-mono-tabular">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="font-display font-semibold text-cyan-300">
+                生命周期-大气-热通量耦合 ({telemetry.lifecycle.ageGa.toFixed(2)} Ga)
+              </span>
+              <span className={telemetry.lifecycle.couplingEnabled ? 'text-emerald-300' : 'text-slate-400'}>
+                {telemetry.lifecycle.couplingEnabled ? '◆ 双向耦合覆盖生效中' : '○ 手动独立模式'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 text-[10px]">
+              <div className="rounded-xs border border-slate-800/80 bg-[#050810] px-1.5 py-0.5">
+                <div className="text-[9px] text-slate-500">CO₂ / H₂O 分压</div>
+                <div className="text-slate-200">
+                  {telemetry.lifecycle.volatileCo2Bar.toFixed(2)} / {telemetry.lifecycle.volatileH2oBar.toFixed(2)}b
+                </div>
+              </div>
+              <div className="rounded-xs border border-slate-800/80 bg-[#050810] px-1.5 py-0.5">
+                <div className="text-[9px] text-slate-500">温室 ΔT · 反照率α</div>
+                <div className="text-amber-300">
+                  +{telemetry.lifecycle.greenhouseDeltaC.toFixed(1)}°C · {(telemetry.lifecycle.planetaryAlbedo ?? 0.3).toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded-xs border border-slate-800/80 bg-[#050810] px-1.5 py-0.5">
+                <div className="text-[9px] text-slate-500">O₃ 臭氧 · 生物风化</div>
+                <div className="text-teal-300">
+                  {(telemetry.lifecycle.ozoneColumnDu ?? 0).toFixed(0)}DU · {(telemetry.lifecycle.bioticWeatheringMult ?? 1).toFixed(2)}×
+                </div>
+              </div>
+            </div>
+
+            {telemetry.lifecycle.couplingEnabled && (
+              <div
+                data-testid="atmos-coupled-deltas"
+                className="rounded-xs border border-slate-800/80 bg-[#04070e] px-2 py-1 space-y-0.5 text-[9.5px]"
+              >
+                <div className="flex items-center justify-between text-slate-500 border-b border-slate-800/70 pb-0.5">
+                  <span>实时生效值覆盖 (基准滑块 → 物理耦合后)</span>
+                  <span>Δ 差值</span>
+                </div>
+                {[
+                  {
+                    label: '总气压',
+                    base: config.atmosphere.surfacePressureAtm,
+                    eff: telemetry.effectiveAtmosphere.surfacePressureAtm,
+                    fmt: (v: number) => `${v.toFixed(2)}atm`,
+                    diffFmt: (d: number) => `${d >= 0 ? '+' : ''}${d.toFixed(2)}`,
+                  },
+                  {
+                    label: '云层覆盖',
+                    base: config.atmosphere.cloudCover,
+                    eff: telemetry.effectiveAtmosphere.cloudCover,
+                    fmt: (v: number) => `${(v * 100).toFixed(0)}%`,
+                    diffFmt: (d: number) => `${d >= 0 ? '+' : ''}${(d * 100).toFixed(0)}%`,
+                  },
+                  {
+                    label: '瑞利散射(O₃)',
+                    base: config.atmosphere.rayleighStrength,
+                    eff: telemetry.effectiveAtmosphere.rayleighStrength,
+                    fmt: (v: number) => `${v.toFixed(2)}×`,
+                    diffFmt: (d: number) => `${d >= 0 ? '+' : ''}${d.toFixed(2)}`,
+                  },
+                  {
+                    label: '太阳辐照(α)',
+                    base: config.thermal.solarIrradiance,
+                    eff: telemetry.effectiveThermal.solarIrradiance,
+                    fmt: (v: number) => `${Math.round(v)}W`,
+                    diffFmt: (d: number) => `${d >= 0 ? '+' : ''}${Math.round(d)}W`,
+                  },
+                  {
+                    label: '地核温度',
+                    base: config.thermal.coreTempC,
+                    eff: telemetry.effectiveThermal.coreTempC,
+                    fmt: (v: number) => `${Math.round(v)}°C`,
+                    diffFmt: (d: number) => `${d >= 0 ? '+' : ''}${Math.round(d)}°C`,
+                  },
+                ].map((row) => {
+                  const delta = row.eff - row.base;
+                  return (
+                    <div key={row.label} className="flex items-center justify-between">
+                      <span className="text-slate-400">{row.label}</span>
+                      <span className="text-slate-300">
+                        {row.fmt(row.base)} → <span className="text-cyan-200">{row.fmt(row.eff)}</span>
+                      </span>
+                      <span className={Math.abs(delta) < 1e-3 ? 'text-slate-500' : delta > 0 ? 'text-amber-300' : 'text-sky-300'}>
+                        {row.diffFmt(delta)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Voxel Mesh Style & 3D Visualization Overlay */}
         <div className="rounded-xs border border-slate-800 bg-[#060912] p-2 flex flex-col gap-1.5">
           <div className="text-[10px] font-semibold text-slate-300">

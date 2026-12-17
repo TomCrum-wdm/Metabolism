@@ -13,10 +13,13 @@ export type StudioWorkspaceId =
   | 'rendering'
   | 'video'
   | 'geology'
-  | 'metabolism';
+  | 'metabolism'
+  | 'cosmos';
 
 export type StudioPropertyTabId =
   | 'render_style'
+  | 'observatory'
+  | 'gravity'
   | 'studio'
   | 'system'
   | 'atmos'
@@ -136,6 +139,22 @@ export const STUDIO_WORKSPACE_PRESETS: ReadonlyArray<StudioWorkspacePreset> = [
     accentHex: '#fbbf24',
     defaultPropertyTab: 'metabolism',
     recommendedOverlay: 'metabolism',
+    ribbonOpen: true,
+    leftRailOpen: true,
+    outlinerOpen: true,
+    propertiesOpen: true,
+    timelineOpen: true,
+  },
+  {
+    id: 'cosmos',
+    label: '宇宙沙盘',
+    shortLabel: '宇宙',
+    desc: '星系生成、天体体素化发射、轨道力学操控与任意星球坐标系锁定工作区',
+    accentHex: '#06b6d4',
+    defaultPropertyTab: 'gravity',
+    recommendedCamera: 'orbit',
+    recommendedOverlay: 'material',
+    recommendedToolId: 'manipulateBody',
     ribbonOpen: true,
     leftRailOpen: true,
     outlinerOpen: true,
@@ -742,6 +761,30 @@ export const STUDIO_COMMAND_CATALOG: ReadonlyArray<StudioCommandDescriptor> = [
     desc: '开启儿童安全护栏、科学问答徽章与协同角色预设',
     accentHex: '#f59e0b',
   },
+  {
+    id: 'cosmos:workspace',
+    label: '切换至宇宙沙盘工作区',
+    shortLabel: '宇宙沙盘',
+    category: 'window',
+    desc: '打开左侧轨道操控栏与右侧星系生成器、坐标系锁定控制台',
+    accentHex: '#06b6d4',
+  },
+  {
+    id: 'cosmos:galaxy_gen',
+    label: '一键生成多体宇宙星系',
+    shortLabel: '生成星系',
+    category: 'geology',
+    desc: '在星际尺度下随机创生恒星、行星带、环带巨行星与卫星系统',
+    accentHex: '#22d3ee',
+  },
+  {
+    id: 'cosmos:unlock_frame',
+    label: '解除天体坐标系锁定',
+    shortLabel: '解锁坐标系',
+    category: 'view',
+    desc: '将 3D 坐标系、相机跟踪与星图中心恢复为 TerraSphere 原点基准',
+    accentHex: '#f59e0b',
+  },
 ];
 
 export const DEFAULT_QUICK_FAVORITE_IDS: ReadonlyArray<string> = [
@@ -1235,6 +1278,8 @@ export function resolveStudioWorkspacePreset(id: unknown): StudioWorkspacePreset
 export function resolveStudioPropertyTab(id: unknown): StudioPropertyTabId {
   if (
     id === 'render_style' ||
+    id === 'observatory' ||
+    id === 'gravity' ||
     id === 'studio' ||
     id === 'system' ||
     id === 'atmos' ||

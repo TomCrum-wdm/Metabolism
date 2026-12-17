@@ -60,6 +60,8 @@ const MAP_MODE_TABS: ReadonlyArray<{
   { id: 'globe3d', label: '三维星球', icon: <Globe2 className="w-3.5 h-3.5" /> },
   { id: 'topographic', label: '地形高程', icon: <Mountain className="w-3.5 h-3.5" /> },
   { id: 'geology', label: '地质岩性', icon: <Layers className="w-3.5 h-3.5" /> },
+  { id: 'geodynamics', label: '板块动力学', icon: <Activity className="w-3.5 h-3.5" /> },
+  { id: 'isostasy', label: '均衡回弹', icon: <Mountain className="w-3.5 h-3.5" /> },
   { id: 'slope', label: '地形坡度', icon: <Activity className="w-3.5 h-3.5" /> },
   { id: 'contour', label: '等高线图', icon: <MapIcon className="w-3.5 h-3.5" /> },
   { id: 'thermal', label: '三维温度', icon: <Thermometer className="w-3.5 h-3.5" /> },
@@ -237,6 +239,56 @@ export const MapsModal: React.FC<MapsModalProps> = ({
         ctx.restore();
       }
 
+      // Geodynamic tectonic plate centers & mantle plumes overlay when in geodynamics mode
+      const geoField = planet.getGeodynamicField();
+      if (mapMode === 'geodynamics' && geoField) {
+        for (const pl of geoField.plates) {
+          const sph = dirToLonLat(pl.nucleusDir[0], pl.nucleusDir[1], pl.nucleusDir[2]);
+          const uv = projectLonLatToUV(
+            sph.lonRad,
+            sph.latRad,
+            effProj,
+            centerLonRad,
+            centerLatRad,
+          );
+          if (!uv) continue;
+          const x = uv.u * width;
+          const y = uv.v * height;
+          ctx.save();
+          ctx.strokeStyle = pl.isContinental ? '#fbbf24' : '#38bdf8';
+          ctx.fillStyle = 'rgba(7, 11, 20, 0.78)';
+          ctx.lineWidth = 1;
+          ctx.fillRect(x - 10, y - 6, 20, 12);
+          ctx.strokeRect(x - 10, y - 6, 20, 12);
+          ctx.font = 'bold 8.5px monospace';
+          ctx.fillStyle = pl.isContinental ? '#fde68a' : '#bae6fd';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`${pl.isContinental ? 'C' : 'O'}${pl.id}`, x, y + 0.5);
+          ctx.restore();
+        }
+        for (const mp of geoField.plumes) {
+          const sph = dirToLonLat(mp.dir[0], mp.dir[1], mp.dir[2]);
+          const uv = projectLonLatToUV(
+            sph.lonRad,
+            sph.latRad,
+            effProj,
+            centerLonRad,
+            centerLatRad,
+          );
+          if (!uv) continue;
+          const x = uv.u * width;
+          const y = uv.v * height;
+          ctx.save();
+          ctx.strokeStyle = '#f472b6';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(x, y, 5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
       // Recorded Survey Benchmark Pins overlay
       for (const bm of benchmarks) {
         const sph = dirToLonLat(bm.worldPos[0], bm.worldPos[1], bm.worldPos[2]);
@@ -304,6 +356,8 @@ export const MapsModal: React.FC<MapsModalProps> = ({
       benchmarks,
       centerLatDeg,
       centerLonDeg,
+      mapMode,
+      planet,
       telemetry.playerLatDeg,
       telemetry.playerLonDeg,
       telemetry.sunDir,
@@ -374,6 +428,7 @@ export const MapsModal: React.FC<MapsModalProps> = ({
       mode: mapMode,
       projection,
       atlas,
+      geodynamicField: planet.getGeodynamicField(),
       sunDir: telemetry.sunDir,
       atmosCfg: config.atmosphere,
       thermalCfg: config.thermal,
@@ -556,7 +611,7 @@ export const MapsModal: React.FC<MapsModalProps> = ({
 
         {/* Map Type Tabs + Projection Bar */}
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] items-center gap-2 border-b border-slate-800 px-3 py-1.5 bg-[#0b101d]">
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+          <div className="grid grid-cols-3 sm:grid-cols-9 gap-1">
             {MAP_MODE_TABS.map((tab) => {
               const active = mapMode === tab.id;
               return (
@@ -774,6 +829,49 @@ export const MapsModal: React.FC<MapsModalProps> = ({
                   <span className="inline-flex items-center gap-1 text-cyan-300">
                     <span className="w-2.5 h-2.5 rounded-xs bg-[#149ee8] inline-block" />
                     <span>SPH 液态水</span>
+                  </span>
+                </div>
+              ) : mapMode === 'geodynamics' ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-300">
+                  <span className="text-slate-400">图例:</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#ef4729] inline-block" />
+                    <span>俯冲造山带 (+σ)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#1fb8f5] inline-block" />
+                    <span>洋脊/裂谷拉张带 (-σ)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#f5c733] inline-block" />
+                    <span>走滑剪切断裂</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#fa61ad] inline-block" />
+                    <span>地幔热斑羽流</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#2eebdb] inline-block" />
+                    <span>超级流域河网</span>
+                  </span>
+                  <span className="text-slate-500 ml-auto">
+                    C=大陆板块 / O=大洋板块
+                  </span>
+                </div>
+              ) : mapMode === 'isostasy' ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-300">
+                  <span className="text-slate-400">图例:</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#18c27a] inline-block" />
+                    <span>冰后消融 / 剥蚀卸载回弹 (+m)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#f5b025] inline-block" />
+                    <span>强均衡隆起峰值</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#1c61ef] inline-block" />
+                    <span>海盆/沉积载荷挠曲沉降 (-m)</span>
                   </span>
                 </div>
               ) : mapMode === 'thermal' ? (

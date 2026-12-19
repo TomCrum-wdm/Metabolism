@@ -93,6 +93,11 @@ import { RightInspectorTab } from './RightInspectorDock';
 import { SmartRangeSlider } from './SmartRangeSlider';
 import { ToolIcon } from './ToolIcon';
 import { CompoundEyeControls } from './CompoundEyeControls';
+import {
+  buildExplicitButtonMarkerProps,
+  getToolButtonMarkerColors,
+  typesToMarkerColors,
+} from '../engine/buttonColorMarkers';
 
 export type MobileSheetKind =
   | null
@@ -388,11 +393,12 @@ export const MobileCompactTopBar: React.FC<
       className="shrink-0 w-full h-9 px-1.5 border-b border-slate-800 bg-[#080c15] flex items-center justify-between gap-1 z-20"
     >
       {/* Left compact telemetry pill group */}
-      <div className="flex items-center gap-1 min-w-0 font-mono-tabular text-[10px] shrink-0">
+      <div className="flex items-center gap-0 min-w-0 font-mono-tabular text-[10px] shrink-0">
         <button
           type="button"
           tabIndex={-1}
           onClick={() => onOpenSeedModal()}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'cosmos_scale']))}
           className="h-7 px-1.5 rounded-xs border border-slate-800 bg-[#0b101d] flex items-center gap-1 text-white font-display font-semibold cursor-pointer"
           title="点击切换星球种子与存档"
           aria-label="星球种子与存档"
@@ -408,6 +414,7 @@ export const MobileCompactTopBar: React.FC<
             onSelectRightTab('debug');
             onChangeActiveSheet('inspector');
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['pointer', 'probe']))}
           title="打开 WebGPU 性能与体素探针 [F3]"
           className={`h-7 px-1.5 rounded-xs border text-[9.5px] flex items-center gap-1 shrink-0 cursor-pointer ${
             isDowngraded
@@ -431,12 +438,14 @@ export const MobileCompactTopBar: React.FC<
       </div>
 
       {/* Right high-density icon toolbar strip (zero wasted void) */}
-      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar justify-end min-w-0">
+      <div className="flex items-center gap-0 overflow-x-auto no-scrollbar justify-end min-w-0">
         {directorPreviewing && (
           <button
             type="button"
             tabIndex={-1}
             onClick={onStopDirectorPreview}
+            data-active="true"
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['danger', 'sim']))}
             title="停止导演预览 [Esc]"
             aria-label="停止预览"
             className={`h-7 rounded-xs border border-rose-500/70 bg-rose-950/75 text-[10px] text-rose-100 flex items-center justify-center gap-1 shrink-0 cursor-pointer ${
@@ -456,7 +465,9 @@ export const MobileCompactTopBar: React.FC<
               type="button"
               tabIndex={-1}
               data-testid="mobile-sim-pause-btn"
+              data-active={config.simPaused || partialPaused || undefined}
               onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['sim', 'play']))}
               title={
                 config.simPaused
                   ? '恢复物理模拟 [K]'
@@ -484,6 +495,7 @@ export const MobileCompactTopBar: React.FC<
           data-testid="mobile-locomotion-cycle-btn"
           data-radial-group="locomotion"
           onClick={() => onChangeLocomotionMode(NEXT_LOCOMOTION_MODE[locMode])}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'camera']))}
           title={`切换机动模式：${locMode} [H · 长按/右键展开圆环]`}
           aria-label="切换机动模式"
           className={`h-7 rounded-xs border border-emerald-500/45 bg-[#0d1322] text-emerald-300 text-[10px] flex items-center justify-center gap-1 shrink-0 cursor-pointer ${
@@ -513,9 +525,11 @@ export const MobileCompactTopBar: React.FC<
           tabIndex={-1}
           data-testid="mobile-overlay-cycle-btn"
           data-radial-group="overlay"
+          data-active={config.terrainOverlay !== 'material' || undefined}
           onClick={() =>
             onUpdateConfig({ terrainOverlay: NEXT_OVERLAY_MODE[config.terrainOverlay] })
           }
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'probe']))}
           title={`表面物理场轮切：${config.terrainOverlay} [T · 长按/右键展开圆环]`}
           aria-label="切换物理着色场"
           className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
@@ -530,7 +544,9 @@ export const MobileCompactTopBar: React.FC<
         <button
           type="button"
           tabIndex={-1}
+          data-active={config.showCoordGrid || undefined}
           onClick={() => onUpdateConfig({ showCoordGrid: !config.showCoordGrid })}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'render']))}
           title="三维经纬网开关"
           aria-label="三维经纬网"
           className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
@@ -545,9 +561,11 @@ export const MobileCompactTopBar: React.FC<
         <button
           type="button"
           tabIndex={-1}
+          data-active={config.showGravityVectors || undefined}
           onClick={() =>
             onUpdateConfig({ showGravityVectors: !config.showGravityVectors })
           }
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['cosmos_scale', 'sim']))}
           title="牛顿引力场开关 [G]"
           aria-label="牛顿引力场"
           className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
@@ -562,7 +580,9 @@ export const MobileCompactTopBar: React.FC<
         <button
           type="button"
           tabIndex={-1}
+          data-active={mapsOpen || undefined}
           onClick={onToggleMaps}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'planet_scale']))}
           title="全景地质地图 [N]"
           aria-label="全景地图"
           className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
@@ -577,10 +597,12 @@ export const MobileCompactTopBar: React.FC<
         <button
           type="button"
           tabIndex={-1}
+          data-active={kidSafeGuard || undefined}
           onClick={() => {
             onSelectRightTab('companion');
             onChangeActiveSheet('inspector');
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['companion', 'system']))}
           title="亲子陪娃探索舱 [F6]"
           aria-label="亲子陪娃探索舱"
           className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
@@ -595,7 +617,9 @@ export const MobileCompactTopBar: React.FC<
         <button
           type="button"
           tabIndex={-1}
+          data-active={directorOpen || undefined}
           onClick={onToggleDirector}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['sim', 'camera']))}
           title="导演影棚模式 [F9]"
           aria-label="导演模式"
           className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
@@ -611,6 +635,7 @@ export const MobileCompactTopBar: React.FC<
           type="button"
           tabIndex={-1}
           onClick={onQuickScreenshot}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'render']))}
           title="纯净截屏 [F10]"
           aria-label="纯净截屏"
           className="w-7 h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-sky-300 flex items-center justify-center shrink-0 cursor-pointer"
@@ -627,6 +652,7 @@ export const MobileCompactTopBar: React.FC<
             e.currentTarget.blur();
             onUpdateConfig({ cameraMode: NEXT_CAMERA_MODE[config.cameraMode] });
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera']))}
           className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-[10px] text-slate-200 flex items-center justify-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
             iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
           }`}
@@ -642,6 +668,7 @@ export const MobileCompactTopBar: React.FC<
           tabIndex={-1}
           disabled={!telemetry.canUndo}
           onClick={onUndo}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['history']))}
           title="撤销 [Ctrl+Z]"
           aria-label="撤销"
           className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 ${
@@ -658,6 +685,7 @@ export const MobileCompactTopBar: React.FC<
           tabIndex={-1}
           disabled={!telemetry.canRedo}
           onClick={onRedo}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['history']))}
           title="重做 [Ctrl+Y]"
           aria-label="重做"
           className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 ${
@@ -678,6 +706,7 @@ export const MobileCompactTopBar: React.FC<
               e.currentTarget.blur();
               onOpenShare();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'cosmos_scale']))}
             title="智能分享链接 / 复制 PWA 链接"
             aria-label="智能分享链接"
             className="w-7 h-7 rounded-xs border border-sky-500/60 bg-sky-950/55 text-sky-200 flex items-center justify-center shrink-0 cursor-pointer"
@@ -691,10 +720,12 @@ export const MobileCompactTopBar: React.FC<
             type="button"
             tabIndex={-1}
             data-testid="mobile-top-fullscreen-btn"
+            data-active={fullscreenMode !== 'off' || undefined}
             onClick={(e) => {
               e.currentTarget.blur();
               onToggleFullscreen();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'system']))}
             title={
               fullscreenMode !== 'off'
                 ? `退出全屏 (${fullscreenMode === 'software' ? '软件强制' : '原生'})`
@@ -721,10 +752,12 @@ export const MobileCompactTopBar: React.FC<
             tabIndex={-1}
             data-testid="mobile-icon-only-btn"
             aria-pressed={iconOnlyMode}
+            data-active={iconOnlyMode || undefined}
             onClick={(e) => {
               e.currentTarget.blur();
               onToggleIconOnlyMode();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout']))}
             title={iconOnlyMode ? '恢复文字标签 [F8]' : '无字仅图标模式 [F8]'}
             aria-label="无字仅图标模式"
             className={`w-7 h-7 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
@@ -742,12 +775,14 @@ export const MobileCompactTopBar: React.FC<
           tabIndex={-1}
           data-testid="mobile-secondary-menu-btn"
           aria-expanded={activeSheet === 'menu'}
+          data-active={activeSheet === 'menu' || undefined}
           aria-label="功能菜单"
           title="全功能二级菜单"
           onClick={(e) => {
             e.currentTarget.blur();
             onChangeActiveSheet(activeSheet === 'menu' ? null : 'menu');
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'system']))}
           className={`h-7 rounded-xs border text-[10.5px] font-medium flex items-center justify-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
             iconOnlyMode ? 'w-7 px-0' : 'px-2'
           } ${
@@ -812,21 +847,23 @@ export const MobileCompactBottomDock: React.FC<
   return (
     <footer
       data-testid="mobile-compact-bottom-dock"
-      className="shrink-0 w-full h-11 px-1.5 border-t border-slate-800 bg-[#080c15] flex items-center justify-between gap-1 z-20"
+      className="shrink-0 w-full h-11 px-1 border-t border-slate-800 bg-[#080c15] flex items-center justify-between gap-0 z-20"
     >
       {/* Left: Active Tool Drawer + Quick Core Tools + 7 Material Swatches */}
-      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
+      <div className="flex items-center gap-0 overflow-x-auto no-scrollbar min-w-0">
         <button
           type="button"
           tabIndex={-1}
           data-testid="mobile-tools-sheet-btn"
           data-radial-group="tools"
+          data-active={activeSheet === 'tools' || undefined}
           title={`全部工具 (${tools.length})：${activeTool.name} · 材质：${matSpec.label}（长按/右键展开圆环）`}
           aria-label={`工具：${activeTool.name}`}
           onClick={(e) => {
             e.currentTarget.blur();
             onChangeActiveSheet(activeSheet === 'tools' ? null : 'tools');
           }}
+          {...buildExplicitButtonMarkerProps(getToolButtonMarkerColors(activeTool))}
           className={`h-8 px-2 rounded-xs border flex items-center gap-1.5 shrink-0 cursor-pointer ${
             activeSheet === 'tools'
               ? 'border-amber-400 bg-amber-950/70 text-white'
@@ -851,7 +888,7 @@ export const MobileCompactBottomDock: React.FC<
         </button>
 
         {/* High-density Quick Core Tool Icons */}
-        <div data-radial-group="tools" className="flex items-center gap-0.5 shrink-0">
+        <div data-radial-group="tools" className="flex items-center gap-0 shrink-0">
           {quickTools.map((tool) => {
             const active = config.tool === tool.id;
             return (
@@ -859,12 +896,14 @@ export const MobileCompactBottomDock: React.FC<
                 key={tool.id}
                 type="button"
                 tabIndex={-1}
+                data-active={active || undefined}
                 title={tool.name}
                 aria-label={tool.name}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onSelectTool(tool);
                 }}
+                {...buildExplicitButtonMarkerProps(getToolButtonMarkerColors(tool))}
                 className={`w-7 h-8 rounded-xs border flex items-center justify-center cursor-pointer ${
                   active
                     ? 'border-amber-400 bg-amber-950/75 text-white'
@@ -880,7 +919,7 @@ export const MobileCompactBottomDock: React.FC<
         </div>
 
         {/* High-density 7 Material Micro-Swatches */}
-        <div className="flex items-center gap-0.5 pl-1 border-l border-slate-800 shrink-0">
+        <div className="flex items-center gap-0 pl-0.5 border-l border-slate-800 shrink-0">
           {EDITOR_MATERIALS.map((mat) => {
             const active = config.material === mat.id;
             return (
@@ -888,12 +927,14 @@ export const MobileCompactBottomDock: React.FC<
                 key={mat.id}
                 type="button"
                 tabIndex={-1}
+                data-active={active || undefined}
                 title={mat.label}
                 aria-label={mat.label}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onUpdateConfig({ material: mat.id });
                 }}
+                {...buildExplicitButtonMarkerProps([mat.swatch, '#FB923C'])}
                 className={`w-5 h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                   active
                     ? 'border-emerald-400 bg-slate-800 scale-105'
@@ -901,6 +942,7 @@ export const MobileCompactBottomDock: React.FC<
                 }`}
               >
                 <span
+                  data-btn-swatch="true"
                   className="w-3 h-3 rounded-[1px]"
                   style={{ backgroundColor: mat.swatch }}
                 />
@@ -911,19 +953,21 @@ export const MobileCompactBottomDock: React.FC<
       </div>
 
       {/* Right: Widget Rack Toggle + Params + Blocky + Theme + Inspector */}
-      <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-slate-800">
+      <div className="flex items-center gap-0 shrink-0 pl-0.5 border-l border-slate-800">
         {onToggleWidgetRack && (
           <button
             type="button"
             tabIndex={-1}
             data-testid="mobile-widget-rack-toggle-btn"
             aria-pressed={widgetRackOpen}
+            data-active={widgetRackOpen || undefined}
             title={widgetRackOpen ? '收起移动操控微件栏 (12项)' : '展开移动操控微件栏 (12项)'}
             aria-label="移动操控微件栏"
             onClick={(e) => {
               e.currentTarget.blur();
               onToggleWidgetRack();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'camera']))}
             className={`h-8 rounded-xs border flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
               iconOnlyMode ? 'w-8 px-0 relative' : 'px-2 text-[10px]'
             } ${
@@ -945,12 +989,14 @@ export const MobileCompactBottomDock: React.FC<
           type="button"
           tabIndex={-1}
           data-testid="mobile-params-sheet-btn"
+          data-active={activeSheet === 'params' || undefined}
           title="笔刷与世界参数抽屉"
           aria-label="参数抽屉"
           onClick={(e) => {
             e.currentTarget.blur();
             onChangeActiveSheet(activeSheet === 'params' ? null : 'params');
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['planet_scale', 'play']))}
           className={`h-8 rounded-xs border font-mono-tabular text-[10px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
             iconOnlyMode ? 'w-8 px-0' : 'px-2'
           } ${
@@ -971,6 +1017,7 @@ export const MobileCompactBottomDock: React.FC<
           type="button"
           tabIndex={-1}
           data-testid="mobile-blocky-btn"
+          data-active={config.terrainRenderMode === 'blocky' || undefined}
           aria-label="方块化切换"
           onClick={(e) => {
             e.currentTarget.blur();
@@ -979,6 +1026,7 @@ export const MobileCompactBottomDock: React.FC<
                 config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
             });
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'planet_scale']))}
           className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
             iconOnlyMode ? 'w-8 px-0' : 'px-2'
           } ${
@@ -998,6 +1046,7 @@ export const MobileCompactBottomDock: React.FC<
           data-testid="mobile-render-style-btn"
           data-radial-group="render_style"
           aria-expanded={renderPopoverOpen}
+          data-active={renderPopoverOpen || undefined}
           aria-label="渲染与流体风格切换"
           title={`渲染风格：${formatRenderStyleSummary({
             terrainRenderMode: config.terrainRenderMode,
@@ -1009,6 +1058,7 @@ export const MobileCompactBottomDock: React.FC<
             e.currentTarget.blur();
             setRenderPopoverOpen((v) => !v);
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'material']))}
           className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
             iconOnlyMode ? 'w-8 px-0' : 'px-2'
           } ${
@@ -1037,6 +1087,7 @@ export const MobileCompactBottomDock: React.FC<
                 type="button"
                 tabIndex={-1}
                 onClick={() => setRenderPopoverOpen(false)}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['danger']))}
                 className="px-2.5 py-1 rounded-xs border border-slate-700 bg-[#0d1322] text-[10px] text-slate-300 cursor-pointer"
               >
                 关闭
@@ -1054,6 +1105,7 @@ export const MobileCompactBottomDock: React.FC<
             e.currentTarget.blur();
             onChangeUiLayoutMode(NEXT_UI_LAYOUT_MODE[uiLayoutMode]);
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout']))}
           className={`h-8 rounded-xs border text-[10px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
             iconOnlyMode ? 'w-8 px-0' : 'px-2'
           } border-slate-700/80 bg-[#0d1322] text-cyan-300`}
@@ -1066,6 +1118,7 @@ export const MobileCompactBottomDock: React.FC<
           type="button"
           tabIndex={-1}
           data-testid="mobile-inspector-sheet-btn"
+          data-active={activeSheet === 'inspector' || rightTab !== null || undefined}
           title="打开科学检查器面板"
           aria-label="面板"
           onClick={(e) => {
@@ -1077,6 +1130,7 @@ export const MobileCompactBottomDock: React.FC<
               onChangeActiveSheet('inspector');
             }
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'layout']))}
           className={`h-8 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
             iconOnlyMode ? 'w-8 px-0' : 'px-2'
           } ${
@@ -1143,7 +1197,7 @@ export const MobileControlWidgetRack: React.FC<
   return (
     <section
       data-testid="mobile-control-widget-rack"
-      className="fixed top-10 left-1.5 right-1.5 z-[18] mx-auto max-w-[820px] rounded-sm border border-slate-700/75 bg-[#060a14]/78 backdrop-blur-sm shadow-xl text-slate-200 pointer-events-auto select-none"
+      className="relative z-[18] shrink-0 mx-1.5 mt-1.5 max-w-[820px] sm:mx-auto sm:w-[calc(100%-0.75rem)] rounded-sm border border-slate-700/75 bg-[#060a14]/86 backdrop-blur-sm shadow-xl text-slate-200 pointer-events-auto select-none"
     >
       {/* Always-Ready Compact Strip: 1. Planet Zoom, 2. Player Scale, 3. Brush Radius, 4. Expand 12-Widget Grid */}
       <div className="px-2 py-1 flex items-center gap-2 flex-wrap sm:flex-nowrap">
@@ -1289,7 +1343,7 @@ export const MobileControlWidgetRack: React.FC<
       {expanded && (
         <div
           data-testid="mobile-widget-rack-expanded"
-          className="px-2 pb-2 pt-1.5 border-t border-slate-800/90 max-h-[54dvh] overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 text-[10px]"
+          className="absolute top-full left-0 right-0 mt-1 z-30 rounded-sm border border-slate-700/90 bg-[#060a14]/96 backdrop-blur-md shadow-2xl px-2 pb-2 pt-1.5 max-h-[54dvh] overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 text-[10px]"
         >
           {/* 1. Planet Camera Zoom (CAD + Lock) */}
           <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
@@ -1510,7 +1564,7 @@ export const MobileControlWidgetRack: React.FC<
             <div className="text-emerald-300 font-medium">
               {iconOnlyMode ? '机动' : '机动模式'}
             </div>
-            <div className="grid grid-cols-3 gap-1">
+            <div className="grid grid-cols-3 gap-0">
               {LOCOMOTION_MODES.map((m) => {
                 const active = (config.locomotionMode ?? 'walk_jetpack') === m.id;
                 return (
@@ -1518,9 +1572,11 @@ export const MobileControlWidgetRack: React.FC<
                     key={m.id}
                     type="button"
                     tabIndex={-1}
+                    data-active={active || undefined}
                     title={m.label}
                     aria-label={m.label}
                     onClick={() => onChangeLocomotionMode(m.id)}
+                    {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'camera']))}
                     className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                       active
                         ? 'border-cyan-400 bg-cyan-950/80 text-white'
@@ -1541,11 +1597,11 @@ export const MobileControlWidgetRack: React.FC<
           </div>
 
           {/* 11. 7-Material Micro Swatch Widget */}
-          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1 space-y-1">
             <div className="text-slate-300 font-medium">
               {iconOnlyMode ? '材质' : '体素材质'}
             </div>
-            <div className="grid grid-cols-7 gap-0.5">
+            <div className="grid grid-cols-7 gap-0">
               {EDITOR_MATERIALS.map((mat) => {
                 const active = config.material === mat.id;
                 return (
@@ -1553,14 +1609,17 @@ export const MobileControlWidgetRack: React.FC<
                     key={mat.id}
                     type="button"
                     tabIndex={-1}
+                    data-active={active || undefined}
                     title={mat.label}
                     aria-label={mat.label}
                     onClick={() => onUpdateConfig({ material: mat.id })}
+                    {...buildExplicitButtonMarkerProps([mat.swatch, '#FB923C'])}
                     className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                       active ? 'border-emerald-400 bg-slate-800' : 'border-slate-800 bg-[#0d1322]'
                     }`}
                   >
                     <span
+                      data-btn-swatch="true"
                       className="w-3 h-3 rounded-[1px]"
                       style={{ backgroundColor: mat.swatch }}
                     />
@@ -1571,17 +1630,19 @@ export const MobileControlWidgetRack: React.FC<
           </div>
 
           {/* 12. Quick Simulation & World Action Cluster */}
-          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1.5 space-y-1">
+          <div className="rounded-xs border border-slate-800 bg-[#090e1a]/90 p-1 space-y-1">
             <div className="text-sky-300 font-medium">
               {iconOnlyMode ? '操控' : '物理/环境'}
             </div>
-            <div className="grid grid-cols-5 gap-1">
+            <div className="grid grid-cols-5 gap-0">
               <button
                 type="button"
                 tabIndex={-1}
+                data-active={config.voxelEdges || undefined}
                 title={`体素描边：${config.voxelEdges ? '开' : '关'}`}
                 aria-label="体素描边"
                 onClick={() => onUpdateConfig({ voxelEdges: !config.voxelEdges })}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'planet_scale']))}
                 className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                   config.voxelEdges
                     ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
@@ -1594,6 +1655,7 @@ export const MobileControlWidgetRack: React.FC<
                 type="button"
                 tabIndex={-1}
                 data-radial-group="overlay"
+                data-active={config.terrainOverlay !== 'material' || undefined}
                 title="物理场着色轮切 [T · 长按/右键展开圆环]"
                 aria-label="物理场着色"
                 onClick={() =>
@@ -1601,6 +1663,7 @@ export const MobileControlWidgetRack: React.FC<
                     terrainOverlay: NEXT_OVERLAY_MODE[config.terrainOverlay],
                   })
                 }
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'probe']))}
                 className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                   config.terrainOverlay !== 'material'
                     ? 'border-amber-400 bg-amber-950/75 text-amber-200'
@@ -1615,6 +1678,7 @@ export const MobileControlWidgetRack: React.FC<
                 title="清空水体"
                 aria-label="清空水体"
                 onClick={onClearWater}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['danger', 'material']))}
                 className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-cyan-300 flex items-center justify-center cursor-pointer"
               >
                 <Droplets className="w-3.5 h-3.5" />
@@ -1625,6 +1689,7 @@ export const MobileControlWidgetRack: React.FC<
                 title="聚焦准星区域 [F]"
                 aria-label="聚焦区域"
                 onClick={onFocusCamera}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera']))}
                 className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-sky-300 flex items-center justify-center cursor-pointer"
               >
                 <Focus className="w-3.5 h-3.5" />
@@ -1635,22 +1700,25 @@ export const MobileControlWidgetRack: React.FC<
                 title="随机重置星球"
                 aria-label="随机重置"
                 onClick={onResetPlanet}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['danger', 'cosmos_scale']))}
                 className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-amber-300 flex items-center justify-center cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-4 gap-0">
               <button
                 type="button"
                 tabIndex={-1}
                 data-testid="mobile-orbit-unlock-btn"
                 aria-pressed={Boolean(config.orbitCameraUnlocked)}
+                data-active={config.orbitCameraUnlocked || undefined}
                 title={config.orbitCameraUnlocked ? '极点已解锁 (360°环绕)' : '环绕极点解锁'}
                 aria-label="环绕极点解锁"
                 onClick={() =>
                   onUpdateConfig({ orbitCameraUnlocked: !config.orbitCameraUnlocked })
                 }
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'cosmos_scale']))}
                 className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                   config.orbitCameraUnlocked
                     ? 'border-cyan-400 bg-cyan-950/80 text-cyan-200'
@@ -1668,11 +1736,13 @@ export const MobileControlWidgetRack: React.FC<
                 tabIndex={-1}
                 data-testid="mobile-smart-cam-btn"
                 aria-pressed={config.smartCameraEnabled ?? true}
+                data-active={(config.smartCameraEnabled ?? true) || undefined}
                 title="智能防遮挡相机"
                 aria-label="智能相机"
                 onClick={() =>
                   onUpdateConfig({ smartCameraEnabled: !(config.smartCameraEnabled ?? true) })
                 }
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'planet_scale']))}
                 className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                   (config.smartCameraEnabled ?? true)
                     ? 'border-sky-400 bg-sky-950/75 text-sky-200'
@@ -1686,11 +1756,13 @@ export const MobileControlWidgetRack: React.FC<
                 tabIndex={-1}
                 data-testid="mobile-gyro-hud-btn"
                 aria-pressed={config.showGyroscopeHud ?? true}
+                data-active={(config.showGyroscopeHud ?? true) || undefined}
                 title="陀螺仪姿态仪"
                 aria-label="陀螺仪姿态仪"
                 onClick={() =>
                   onUpdateConfig({ showGyroscopeHud: !(config.showGyroscopeHud ?? true) })
                 }
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'camera']))}
                 className={`h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                   (config.showGyroscopeHud ?? true)
                     ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
@@ -1706,6 +1778,7 @@ export const MobileControlWidgetRack: React.FC<
                 title="平视归正地平线"
                 aria-label="平视归正"
                 onClick={() => onLevelHorizon?.()}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera']))}
                 className="h-7 rounded-xs border border-slate-800 bg-[#0d1322] text-emerald-300 flex items-center justify-center cursor-pointer"
               >
                 <Crosshair className="w-3.5 h-3.5" />
@@ -2717,6 +2790,7 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                       }`}
                     >
                       <span
+                        data-btn-swatch="true"
                         className="w-3.5 h-3.5 rounded-xs shrink-0"
                         style={{ backgroundColor: mat.swatch }}
                       />
@@ -3253,14 +3327,14 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
         )}
 
         {/* 5-Tab Unified Control Deck Switcher */}
-        <div className="grid grid-cols-5 gap-1">
+        <div className="grid grid-cols-5 gap-0">
           {(
             [
-              { id: 'tools', label: '工具', icon: Hammer, color: 'text-amber-400' },
-              { id: 'controls', label: '操控', icon: Camera, color: 'text-sky-400' },
-              { id: 'params', label: '参数', icon: Sliders, color: 'text-cyan-400' },
-              { id: 'inspector', label: '检查', icon: FlaskConical, color: 'text-emerald-400' },
-              { id: 'system', label: '系统', icon: LayoutGrid, color: 'text-slate-300' },
+              { id: 'tools', label: '工具', icon: Hammer, color: 'text-amber-400', markers: ['create', 'destroy'] },
+              { id: 'controls', label: '操控', icon: Camera, color: 'text-sky-400', markers: ['camera', 'play'] },
+              { id: 'params', label: '参数', icon: Sliders, color: 'text-cyan-400', markers: ['planet_scale', 'sim'] },
+              { id: 'inspector', label: '检查', icon: FlaskConical, color: 'text-emerald-400', markers: ['probe', 'cosmos_scale'] },
+              { id: 'system', label: '系统', icon: LayoutGrid, color: 'text-slate-300', markers: ['system', 'layout'] },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -3271,13 +3345,15 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                 type="button"
                 tabIndex={-1}
                 data-testid={`landscape-deck-tab-${t.id}`}
+                data-active={active || undefined}
                 onClick={() => {
                   setDeckTab(t.id);
                   if (t.id === 'inspector' && !rightTab) {
                     onSelectRightTab('system');
                   }
                 }}
-                className={`h-8 px-1 rounded-xs border text-[10.5px] font-medium flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors([...t.markers]))}
+                className={`h-8 px-0 rounded-xs border text-[10.5px] font-medium flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                   active
                     ? 'border-cyan-400 bg-cyan-950/75 text-white'
                     : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
@@ -3319,7 +3395,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
             <div
               data-radial-group="tools"
               style={{ gridTemplateColumns: 'repeat(auto-fill, 30px)' }}
-              className="grid gap-1 justify-start"
+              className="grid gap-0 justify-start"
             >
               {quickTools.map((tool) => {
                 const active = config.tool === tool.id;
@@ -3328,9 +3404,11 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                     key={tool.id}
                     type="button"
                     tabIndex={-1}
+                    data-active={active || undefined}
                     title={tool.name}
                     aria-label={tool.name}
                     onClick={() => onSelectTool(tool)}
+                    {...buildExplicitButtonMarkerProps(getToolButtonMarkerColors(tool))}
                     className={`w-[30px] h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                       active
                         ? 'border-amber-400 bg-amber-950/75 text-white'
@@ -3347,7 +3425,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
 
             <div
               style={{ gridTemplateColumns: 'repeat(auto-fill, 30px)' }}
-              className="grid gap-1 justify-start"
+              className="grid gap-0 justify-start"
             >
               {EDITOR_MATERIALS.map((mat) => {
                 const active = config.material === mat.id;
@@ -3356,9 +3434,11 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                     key={mat.id}
                     type="button"
                     tabIndex={-1}
+                    data-active={active || undefined}
                     title={mat.label}
                     aria-label={mat.label}
                     onClick={() => onUpdateConfig({ material: mat.id })}
+                    {...buildExplicitButtonMarkerProps([mat.swatch, '#FB923C'])}
                     className={`w-[30px] h-7 rounded-xs border flex items-center justify-center cursor-pointer ${
                       active
                         ? 'border-emerald-400 bg-slate-800 text-white'
@@ -3366,6 +3446,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                     }`}
                   >
                     <span
+                      data-btn-swatch="true"
                       className="w-3 h-3 rounded-[1px] shrink-0"
                       style={{ backgroundColor: mat.swatch }}
                     />
@@ -3377,7 +3458,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
             {/* Tool Group Tabs (compact non-stretching buttons) */}
             <div
               style={{ gridTemplateColumns: 'repeat(auto-fill, 46px)' }}
-              className="grid gap-1 justify-start pt-1 border-t border-slate-800"
+              className="grid gap-0 justify-start pt-1 border-t border-slate-800"
             >
               {TOOL_GROUPS.map((grp) => {
                 if (grp.id === 'custom' && customCount === 0) return null;
@@ -3386,8 +3467,26 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                   <button
                     key={grp.id}
                     type="button"
+                    data-active={active || undefined}
                     onClick={() => setToolFilter(grp.id)}
-                    className={`w-[46px] h-7 px-1 rounded-xs border text-[10px] whitespace-nowrap cursor-pointer ${
+                    {...buildExplicitButtonMarkerProps(
+                      typesToMarkerColors(
+                        grp.id === 'pierce'
+                          ? ['destroy', 'planet_scale']
+                          : grp.id === 'cataclysm'
+                            ? ['destroy', 'cosmos_scale']
+                            : grp.id === 'sculpt'
+                              ? ['create', 'planet_scale']
+                              : grp.id === 'paint'
+                                ? ['material', 'create']
+                                : grp.id === 'inspect'
+                                  ? ['probe', 'camera']
+                                  : grp.id === 'custom'
+                                    ? ['create', 'layout']
+                                    : ['layout'],
+                      ),
+                    )}
+                    className={`w-[46px] h-7 px-0 rounded-xs border text-[10px] whitespace-nowrap cursor-pointer ${
                       active
                         ? 'border-amber-400 bg-amber-950/70 text-amber-100'
                         : 'border-slate-800 bg-[#0d1322] text-slate-400'
@@ -3400,7 +3499,8 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
               <button
                 type="button"
                 onClick={() => openInspector('studio')}
-                className="w-[46px] h-7 px-1 rounded-xs border border-sky-500/60 bg-sky-950/60 text-[10px] text-sky-200 flex items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer"
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['create', 'layout']))}
+                className="w-[46px] h-7 px-0 rounded-xs border border-sky-500/60 bg-sky-950/60 text-[10px] text-sky-200 flex items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3 h-3 shrink-0" />
                 <span>工坊</span>
@@ -3415,7 +3515,7 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                   ? 'repeat(auto-fill, 34px)'
                   : 'repeat(auto-fill, 64px)',
               }}
-              className="grid gap-1 justify-start"
+              className="grid gap-0 justify-start"
             >
               {filteredTools.map((tool) => {
                 const active = config.tool === tool.id;
@@ -3423,11 +3523,13 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                   <button
                     key={tool.id}
                     type="button"
+                    data-active={active || undefined}
                     title={`${tool.name} · ${tool.desc}`}
                     aria-label={tool.name}
                     onClick={() => onSelectTool(tool)}
-                    className={`min-h-8 px-1.5 rounded-xs border flex items-center cursor-pointer ${
-                      iconOnlyMode ? 'w-[34px] justify-center px-0' : 'w-16 gap-1 text-left'
+                    {...buildExplicitButtonMarkerProps(getToolButtonMarkerColors(tool))}
+                    className={`min-h-8 px-0 rounded-xs border flex items-center cursor-pointer ${
+                      iconOnlyMode ? 'w-[34px] justify-center' : 'w-16 gap-1 text-left'
                     } ${
                       active
                         ? 'border-amber-400 bg-amber-950/70 text-white'

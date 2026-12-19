@@ -137,6 +137,30 @@ interface DirectorCinemaStudioProps {
   onReplaceProject: (next: DirectorTimelineProject) => void;
   onProgramRectChange: (rect: ProgramRect | null) => void;
   onClose: () => void;
+  simPaused?: boolean;
+  onSetSimPaused?: (paused: boolean) => void;
+}
+
+type DirectorExitPolicy = 'keep' | 'restore' | 'ask';
+const DIRECTOR_EXIT_POLICY_KEY = 'terrasphere_director_exit_policy_v1';
+const DIRECTOR_PAUSE_BG_SIM_KEY = 'terrasphere_director_pause_bg_sim_v1';
+
+function readStoredExitPolicy(): DirectorExitPolicy {
+  try {
+    const raw = window.localStorage.getItem(DIRECTOR_EXIT_POLICY_KEY);
+    if (raw === 'keep' || raw === 'restore' || raw === 'ask') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'keep';
+}
+
+function readStoredPauseBgSim(): boolean {
+  try {
+    return window.localStorage.getItem(DIRECTOR_PAUSE_BG_SIM_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -166,6 +190,8 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
   onReplaceProject,
   onProgramRectChange,
   onClose,
+  simPaused = false,
+  onSetSimPaused,
 }) => {
   const programSlotRef = useRef<HTMLDivElement | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
@@ -233,6 +259,90 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
 
   const autoAppliedDgpuRef = useRef<boolean>(false);
 
+  // Scene lifecycle preferences (persisted locally)
+  const [exitPolicy, setExitPolicy] = useState<DirectorExitPolicy>(() => readStoredExitPolicy());
+  const [pauseBgSim, setPauseBgSim] = useState<boolean>(() => readStoredPauseBgSim());
+  const [exitModalOpen, setExitModalOpen] = useState<boolean>(false);
+  const initialSimPausedRef = useRef<boolean>(Boolean(simPaused));
+  const onSetSimPausedRef = useRef(onSetSimPaused);
+  const didPauseBgSimRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    onSetSimPausedRef.current = onSetSimPaused;
+  }, [onSetSimPaused]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DIRECTOR_EXIT_POLICY_KEY, exitPolicy);
+    } catch {
+      // ignore storage errors
+    }
+  }, [exitPolicy]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DIRECTOR_PAUSE_BG_SIM_KEY, pauseBgSim ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+    if (pauseBgSim) {
+      didPauseBgSimRef.current = true;
+      onSetSimPausedRef.current?.(true);
+    } else if (didPauseBgSimRef.current) {
+      didPauseBgSimRef.current = false;
+      onSetSimPausedRef.current?.(initialSimPausedRef.current);
+    }
+  }, [pauseBgSim]);
+
+  const finalizeClose = useCallback(
+    (shouldRestore: boolean) => {
+      setExitModalOpen(false);
+      if (shouldRestore && restoreSnapRef.current) {
+        engine.restoreDirectorWorldSnapshot(restoreSnapRef.current);
+        firedPlaybackEventsRef.current.clear();
+      }
+      if (didPauseBgSimRef.current) {
+        didPauseBgSimRef.current = false;
+        onSetSimPausedRef.current?.(initialSimPausedRef.current);
+      }
+      onClose();
+    },
+    [engine, onClose],
+  );
+
+  const requestCloseDirector = useCallback(() => {
+    if (rendering) return;
+    if (exitPolicy === 'ask') {
+      setExitModalOpen(true);
+      return;
+    }
+    finalizeClose(exitPolicy === 'restore');
+  }, [exitPolicy, finalizeClose, rendering]);
+
+  // Intercept F9 / Escape so keyboard exits obey the chosen scene lifecycle policy
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'F9' && e.code !== 'Escape') return;
+      if (exitModalOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setExitModalOpen(false);
+        return;
+      }
+      if (screenshotModalOpen) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (rendering) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      requestCloseDirector();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [exitModalOpen, rendering, requestCloseDirector, screenshotModalOpen]);
+
   // Capture initial pre-shot planetary restore snapshot + anchor on Cinema Studio entry
   useEffect(() => {
     restoreSnapRef.current = engine.exportDirectorWorldRestoreSnapshot();
@@ -241,6 +351,10 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
     void refreshDbLists();
 
     return () => {
+      if (didPauseBgSimRef.current) {
+        didPauseBgSimRef.current = false;
+        onSetSimPausedRef.current?.(initialSimPausedRef.current);
+      }
       engine.setDirectorTimelineLocked(false);
       engine.updateDirectorGizmoOverlay(null, null, false);
       engine.resetDirectorPostGradingUniforms();
@@ -1230,6 +1344,61 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
               type="button"
               tabIndex={-1}
               disabled={rendering}
+              data-testid="director-pause-bg-sim-btn"
+              onClick={() => {
+                setPauseBgSim((prev) => {
+                  const next = !prev;
+                  flashNotice(
+                    next
+                      ? '已开启省电暂停：导演室内冻结后台物理演化，退出后恢复'
+                      : '已切换后台运行：导演室内保持星球物理实时演化',
+                  );
+                  return next;
+                });
+              }}
+              className={`h-7 px-2 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                pauseBgSim
+                  ? 'border-emerald-500/60 bg-emerald-950/50 text-emerald-200'
+                  : 'border-slate-700 bg-[#0d1322] hover:border-slate-500 text-slate-300'
+              }`}
+              title="进入导演室时可选暂停后台物理演化以节省性能，退出后自动恢复"
+            >
+              {pauseBgSim ? (
+                <Pause className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <Play className="w-3 h-3 text-slate-400" />
+              )}
+              <span>{pauseBgSim ? '省电暂停' : '后台运行'}</span>
+            </button>
+
+            <select
+              aria-label="退出导演模式场景策略"
+              data-testid="director-exit-policy-select"
+              value={exitPolicy}
+              disabled={rendering}
+              onChange={(e) => {
+                const next = e.target.value as DirectorExitPolicy;
+                setExitPolicy(next);
+                flashNotice(
+                  next === 'keep'
+                    ? '退出策略：保留当前实时星球场景'
+                    : next === 'restore'
+                      ? '退出策略：自动还原至进入导演室前的星球快照'
+                      : '退出策略：每次退出时弹窗询问保留或还原',
+                );
+              }}
+              className="h-7 px-1.5 rounded-xs border border-slate-700 bg-[#0d1322] hover:border-cyan-500/60 text-[10px] text-slate-200 focus:border-cyan-400 focus:outline-none cursor-pointer disabled:opacity-40"
+              title="选择退出导演模式时的星球场景处理方式"
+            >
+              <option value="keep">退出: 保留场景</option>
+              <option value="restore">退出: 还原快照</option>
+              <option value="ask">退出: 询问</option>
+            </select>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={rendering}
               data-testid="director-restore-world-btn"
               onClick={() => {
                 if (restoreSnapRef.current) {
@@ -1262,7 +1431,7 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
               tabIndex={-1}
               disabled={rendering}
               data-testid="close-director-btn"
-              onClick={onClose}
+              onClick={requestCloseDirector}
               className="h-7 px-2.5 rounded-xs border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/60 text-rose-100 text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40"
             >
               <X className="w-3.5 h-3.5" />
@@ -3302,6 +3471,70 @@ export const DirectorCinemaStudio: React.FC<DirectorCinemaStudioProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Exit Scene Lifecycle Confirmation Modal */}
+      {exitModalOpen && (
+        <div
+          data-testid="director-exit-policy-modal"
+          data-ui-viewport-shield="true"
+          className="fixed inset-0 z-[70] bg-black/70 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-xs border border-slate-700 bg-[#080d18] p-4 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                <span>退出导演模式 · 选择星球场景处理方式</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExitModalOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="取消退出"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-slate-300">
+              当前星球 WebGPU 场景会持续保持挂载，不会销毁重建。请选择退出后要保留当前状态，还是恢复至进入导演室前的快照：
+            </p>
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="director-exit-keep-btn"
+                onClick={() => finalizeClose(false)}
+                className="h-9 px-3 rounded-xs border border-cyan-500/60 bg-cyan-950/50 hover:bg-cyan-900/60 text-cyan-100 text-[11px] font-medium flex items-center justify-between cursor-pointer"
+              >
+                <span>保留当前场景退出</span>
+                <span className="text-[10px] text-cyan-300/80">保留演练后的地表与流体</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="director-exit-restore-btn"
+                onClick={() => finalizeClose(true)}
+                className="h-9 px-3 rounded-xs border border-amber-500/50 bg-amber-950/45 hover:bg-amber-900/60 text-amber-100 text-[11px] font-medium flex items-center justify-between cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
+                  <span>还原进入前快照并退出</span>
+                </span>
+                <span className="text-[10px] text-amber-300/80">撤销导演室期间的改动</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="director-exit-cancel-btn"
+                onClick={() => setExitModalOpen(false)}
+                className="h-8 px-3 rounded-xs border border-slate-700 bg-[#0d1322] hover:border-slate-500 text-slate-300 text-[11px] cursor-pointer"
+              >
+                取消，留在导演室
+              </button>
+            </div>
           </div>
         </div>
       )}

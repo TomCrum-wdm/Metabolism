@@ -90,9 +90,37 @@ import {
 import {
   BUILTIN_TOOLS,
   createCustomToolTemplate,
+  filterToolsByCategoryTags,
+  getToolCategoryTags,
   resolveToolDefinition,
   TOOL_BEHAVIOR_PRESETS,
+  TOOL_CATEGORY_TAG_MAP,
+  TOOL_CATEGORY_TAGS,
 } from './toolRegistry';
+import {
+  applyMouseLookAdaptation,
+  applyMouseWheelAdaptation,
+  applyRadialDeadzone,
+  assignKeyBinding,
+  classifyTouchTestGesture,
+  DEFAULT_KEY_BINDINGS,
+  KEYBOARD_BINDING_PRESETS,
+  matchesActionKey,
+  matchesSingleKeyEvent,
+  matchRemoteButtonFromCode,
+  resolveKeyBindings,
+  resolveRemoteConfig,
+  resolveTouchConfig,
+} from './inputDevices';
+import {
+  filterPointerPresetsByCategoryTags,
+  POINTER_CATEGORY_TAG_MAP,
+  POINTER_CATEGORY_TAGS,
+  POINTER_PRESET_MAP,
+  POINTER_PRESETS,
+  resolveEffectivePointerVisual,
+  resolvePointerInteractionRole,
+} from './pointerSystem';
 import {
   computeRayPointDistanceSq,
   computeTractorSpringForce,
@@ -270,6 +298,7 @@ import {
   clampPaneYawDeg,
   clampRightDockWidth,
   computeMultiViewportPaneRects,
+  computeOverflowSplitIndex,
   computeStudioViewportFrameRect,
   computeSubPaneDirectionVectors,
   createDefaultStudioProPrefs,
@@ -282,6 +311,7 @@ import {
   loadStudioProPrefs,
   MAX_VIEWPORT_PANES,
   moveQuickFavoriteId,
+  partitionOverflowWithActive,
   removeQuickFavoriteId,
   removeViewportPane,
   resolveStudioWorkspacePreset,
@@ -309,10 +339,15 @@ import {
   AUTOSAVE_SLOT_ID,
   computeAutosaveStateKey,
   extractSaveSummary,
+  getCurrentUiIconStyle,
   HANDOFF_SLOT_PREFIX,
   loadStoredPrefs,
+  nextUiIconStyle,
   PlanetSavePayload,
+  resolveUiIconStyle,
   saveStoredPrefs,
+  setCurrentUiIconStyle,
+  UI_ICON_STYLES,
   upsertSaveSummaryInList,
 } from './persistence';
 import {
@@ -502,6 +537,16 @@ import {
   START_COLOR_BLOCK_THEMES,
   TITLE_UI_STYLE_SPECS,
 } from './seedTiles';
+import {
+  buildExplicitButtonMarkerProps,
+  BUTTON_TYPE_COLORS,
+  classifyButtonMarkerColors,
+  getPointerButtonMarkerColors,
+  getToolButtonMarkerColors,
+  normalizeButtonMarkerColors,
+  resolveButtonContourGradient,
+  typesToMarkerColors,
+} from './buttonColorMarkers';
 
 const GRAVITY_PARAMS = {
   referenceRadius: DEFAULT_PLANET_RADIUS,
@@ -4383,8 +4428,9 @@ test('AppVersion comparison & remote version manifest parsing handle semver, bui
     reason: 'up-to-date',
   });
 
-  // 4. Sequential versioning starts at 0.1.2 and increments patch step by step
-  assert.equal(DEFAULT_APP_VERSION, '0.1.2');
+  // 4. Sequential versioning increments patch step by step
+  assert.equal(DEFAULT_APP_VERSION, '0.1.4');
+  assert.equal(getNextSequentialVersion('0.1.3'), '0.1.4');
   assert.equal(getNextSequentialVersion('0.1.0'), '0.1.1');
   assert.equal(getNextSequentialVersion('v0.1.1'), '0.1.2');
   assert.ok(compareSemver(getNextSequentialVersion('0.1.0'), '0.1.0') > 0);
@@ -9412,6 +9458,480 @@ test('GravitySandbox Manual Coordinate Frame Locking, Translational/Co-rotating 
   assert.equal(resetBasis.bodyId, null);
   assert.equal(resetBasis.bodyName, 'TerraSphere 原点坐标系');
 });
+
+test('GravitySandbox Keplerian Elements, Hohmann Transfer, RTN Impulse, Virtual Barycenter/Lagrange Locks, and Shatter History', () => {
+  const R = 13.0;
+  const gParams = { referenceRadius: R, surfaceGravity: EARTH_SURFACE_GRAVITY };
+  const eng = new GravitySandboxEngine(gParams);
+
+  const star = eng.launchBody({
+    name: 'Vega',
+    kind: 'star',
+    spectralClass: 'G',
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+  });
+
+  const planet = eng.launchBody({
+    name: 'KeplerPrime',
+    kind: 'planet',
+    planetType: 'rocky',
+    x: R * 14,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 7.5,
+    orbitalParentId: star.id,
+  });
+  eng.circularizeBody(planet.id);
+
+  // 1. Keplerian 6-element compute -> apply -> compute round-trip
+  const applied = eng.applyKeplerianElements(planet.id, {
+    a: R * 18,
+    e: 0.22,
+    incDeg: 18,
+    omegaBigDeg: 35,
+    omegaSmallDeg: 40,
+    nuDeg: 60,
+  });
+  assert.equal(applied, true);
+  const kep = eng.computeKeplerianElements(planet.id);
+  assert.ok(kep !== null, 'Expected Keplerian elements');
+  assert.ok(Math.abs(kep.a - R * 18) < 1e-2, `Expected semi-major axis ~${R * 18}, got ${kep.a}`);
+  assert.ok(Math.abs(kep.e - 0.22) < 1e-3, `Expected eccentricity ~0.22, got ${kep.e}`);
+  assert.ok(Math.abs(kep.incDeg - 18) < 1e-2, `Expected inclination ~18 deg, got ${kep.incDeg}`);
+  assert.ok(Math.abs(kep.nuDeg - 60) < 0.2, `Expected true anomaly ~60 deg, got ${kep.nuDeg}`);
+  assert.ok(kep.hillSphereRadius > 0, 'Expected positive Hill sphere radius');
+
+  // 2. RTN Impulse increases orbital kinetic speed along prograde tangential direction
+  eng.circularizeBody(planet.id);
+  const speedBefore = Math.hypot(planet.vx, planet.vy, planet.vz);
+  assert.equal(eng.applyRTNImpulse(planet.id, 1.25, 0.3, 0), true);
+  const speedAfter = Math.hypot(planet.vx, planet.vy, planet.vz);
+  assert.ok(speedAfter > speedBefore + 1.0, 'Prograde + normal RTN burn should raise speed');
+
+  // 3. Hohmann transfer delta-V planning and burn execution
+  const plan = eng.computeHohmannTransfer(planet.id, R * 30);
+  assert.equal(plan.valid, true);
+  assert.ok(plan.dv1 > 0 && plan.dv2 > 0, 'Outward Hohmann transfer needs positive dv1 and dv2');
+  assert.ok(plan.transferTimeSec > 0, 'Expected positive Hohmann transfer duration');
+  assert.equal(eng.executeHohmannBurn(planet.id, R * 30), true);
+
+  // 4. Virtual frame locks: 'barycenter' and 'lagrange:L4'
+  const baryBasis = eng.setCoordinateFrameLock('barycenter', true);
+  assert.equal(baryBasis.bodyId, 'barycenter');
+  assert.equal(baryBasis.bodyKind, 'barycenter');
+  assert.equal(baryBasis.corotating, true);
+
+  const l4Basis = eng.setCoordinateFrameLock('lagrange:L4', true);
+  assert.equal(l4Basis.bodyId, 'lagrange:L4');
+  assert.equal(l4Basis.bodyKind, 'lagrange');
+  assert.ok(
+    l4Basis.origin.every((val) => Number.isFinite(val)),
+    'Lagrange L4 basis origin should be finite',
+  );
+
+  // 5. Rolling telemetry history ring buffer records samples across steps
+  const voxelPlanet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: R, voxelRadius: 18 });
+  for (let s = 0; s < 6; s++) {
+    eng.step(0.05, voxelPlanet, 0, R * 0.16);
+  }
+  const snapAfterStep = eng.getSnapshot();
+  assert.ok(
+    snapAfterStep.history.length >= 1,
+    `Expected telemetry history samples after step(), got ${snapAfterStep.history.length}`,
+  );
+
+  // 6. Active Giant Impact Shatter creates fragments and boundary event
+  const fragsBefore = eng.fragments.length;
+  assert.equal(eng.triggerBodyShatterImpact(planet.id, 1.8, 20), true);
+  assert.ok(
+    eng.fragments.length >= fragsBefore + 20,
+    'Shatter impact should yield requested fragments',
+  );
+  assert.ok(
+    !eng.bodies.some((b) => b.id === planet.id),
+    'Shattered body should be removed from intact bodies list',
+  );
+  const finalSnap = eng.getSnapshot();
+  assert.ok(
+    finalSnap.recentEvents.some((ev) => ev.kind === 'giant_collision'),
+    'Shatter impact should log a giant_collision boundary event',
+  );
+});
+
+test('ToolCategoryTags: overlapping 6-tag classification, colors, and intersection/union filtering work across all tools', () => {
+  assert.equal(TOOL_CATEGORY_TAGS.length, 6);
+  const tagIds = TOOL_CATEGORY_TAGS.map((t) => t.id);
+  assert.deepEqual(tagIds, [
+    'destroy',
+    'create',
+    'play',
+    'cosmos_scale',
+    'planet_scale',
+    'probe',
+  ]);
+  // Distinct non-empty hex colors for each category tag
+  const uniqueColors = new Set(TOOL_CATEGORY_TAGS.map((t) => t.colorHex));
+  assert.equal(uniqueColors.size, 6);
+
+  // Every builtin tool resolves at least one tag, and every tag has tools assigned
+  for (const tool of BUILTIN_TOOLS) {
+    const tags = getToolCategoryTags(tool);
+    assert.ok(tags.length >= 1, `Expected at least 1 category tag for ${tool.id}`);
+    for (const tag of tags) {
+      assert.ok(TOOL_CATEGORY_TAG_MAP[tag], `Missing tag metadata for ${tag}`);
+    }
+  }
+  for (const tag of TOOL_CATEGORY_TAGS) {
+    const matching = filterToolsByCategoryTags(BUILTIN_TOOLS, [tag.id], 'all');
+    assert.ok(matching.length >= 4, `Expected >=4 tools for tag ${tag.id}, got ${matching.length}`);
+  }
+
+  // Empty tags returns all tools unmodified
+  assert.equal(filterToolsByCategoryTags(BUILTIN_TOOLS, [], 'all').length, BUILTIN_TOOLS.length);
+
+  // Overlapping intersection ('all') combinable checks
+  const destroyCosmos = filterToolsByCategoryTags(
+    BUILTIN_TOOLS,
+    ['destroy', 'cosmos_scale'],
+    'all',
+  ).map((t) => t.id);
+  assert.ok(destroyCosmos.includes('blackHole'));
+  assert.ok(destroyCosmos.includes('meteor'));
+  assert.ok(destroyCosmos.includes('megaLaser'));
+  assert.ok(!destroyCosmos.includes('build'));
+
+  const createPlay = filterToolsByCategoryTags(
+    BUILTIN_TOOLS,
+    ['create', 'play'],
+    'all',
+  ).map((t) => t.id);
+  assert.ok(createPlay.includes('launchPlanet'));
+  assert.ok(createPlay.includes('water'));
+
+  // Union ('any') returns superset >= max individual tag count
+  const probeOrCosmos = filterToolsByCategoryTags(
+    BUILTIN_TOOLS,
+    ['probe', 'cosmos_scale'],
+    'any',
+  );
+  const probeOnly = filterToolsByCategoryTags(BUILTIN_TOOLS, ['probe'], 'all');
+  const cosmosOnly = filterToolsByCategoryTags(BUILTIN_TOOLS, ['cosmos_scale'], 'all');
+  assert.ok(probeOrCosmos.length > probeOnly.length);
+  assert.ok(probeOrCosmos.length > cosmosOnly.length);
+});
+
+test('OverflowSplit: computeOverflowSplitIndex and partitionOverflowWithActive handle tight horizontal space while preserving active item', () => {
+  const widths = [44, 44, 44, 62, 62, 62, 62, 62];
+  // Spacious width fits everything with zero overflow
+  assert.equal(computeOverflowSplitIndex(widths, 500, 32, 2), widths.length);
+  const full = partitionOverflowWithActive(
+    ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'],
+    widths,
+    500,
+    32,
+    6,
+    2,
+  );
+  assert.equal(full.visible.length, 8);
+  assert.equal(full.overflow.length, 0);
+
+  // Tight width keeps leading items + squeezed active item ('g' at index 6) reachable without overflow loss
+  const tight = partitionOverflowWithActive(
+    ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'],
+    widths,
+    240,
+    32,
+    6,
+    2,
+  );
+  assert.ok(tight.visible.includes('g'), 'Active squeezed item must remain visible in bar');
+  assert.ok(tight.overflow.length >= 2, 'Overflow items must be partitioned into collapse menu');
+  assert.equal(
+    tight.visible.length + tight.overflow.length,
+    8,
+    'Partition must preserve every item with no loss or duplication',
+  );
+});
+
+test('PointerSystem: distinct overlapping color tags, toolbar probe overlap, and pointer visual/role resolution', () => {
+  // 1. All 8 category tags have unique non-empty hex colors & labels
+  assert.equal(POINTER_CATEGORY_TAGS.length, 8);
+  const tagColors = new Set(POINTER_CATEGORY_TAGS.map((t) => t.colorHex.toUpperCase()));
+  assert.equal(tagColors.size, 8);
+  for (const tag of POINTER_CATEGORY_TAGS) {
+    assert.ok(POINTER_CATEGORY_TAG_MAP[tag.id]);
+    assert.ok(tag.colorHex.startsWith('#'));
+  }
+
+  // 2. Camera and Debug roles do not trigger sculpting tools; tool-linked pointers do
+  assert.equal(resolvePointerInteractionRole('camera_orbit'), 'camera');
+  assert.equal(resolvePointerInteractionRole('camera_focus'), 'camera');
+  assert.equal(resolvePointerInteractionRole('debug_inspector'), 'debug');
+  assert.equal(resolvePointerInteractionRole('destroy_blast'), 'tool');
+  assert.equal(resolvePointerInteractionRole('survey_probe'), 'tool');
+  assert.equal(resolvePointerInteractionRole('auto_tool'), 'tool');
+
+  // 3. Combinable overlapping tag filters ('probe' overlaps toolbar tools & survey_probe + debug_inspector)
+  const probeTool = BUILTIN_TOOLS.find((t) => t.id === 'probe')!;
+  const carveTool = BUILTIN_TOOLS.find((t) => t.id === 'carve')!;
+  const meteorTool = BUILTIN_TOOLS.find((t) => t.id === 'meteor')!;
+  const launchStarTool = BUILTIN_TOOLS.find((t) => t.id === 'launchStar')!;
+
+  const probeMatches = filterPointerPresetsByCategoryTags(
+    POINTER_PRESETS,
+    ['probe'],
+    'all',
+    probeTool,
+  ).map((p) => p.id);
+  assert.ok(probeMatches.includes('survey_probe'));
+  assert.ok(probeMatches.includes('debug_inspector'));
+  assert.ok(probeMatches.includes('camera_focus'));
+  assert.ok(probeMatches.includes('auto_tool'));
+
+  // Intersection ('all') narrows cleanly: destroy + cosmos_scale -> destroy_cosmic (+ auto_tool when cosmos destroy tool active)
+  const destroyCosmos = filterPointerPresetsByCategoryTags(
+    POINTER_PRESETS,
+    ['destroy', 'cosmos_scale'],
+    'all',
+    meteorTool,
+  ).map((p) => p.id);
+  assert.ok(destroyCosmos.includes('destroy_cosmic'));
+  assert.ok(destroyCosmos.includes('auto_tool'));
+  assert.ok(!destroyCosmos.includes('survey_probe'));
+
+  // Union ('any') returns superset covering camera + debug presets
+  const cameraOrDebug = filterPointerPresetsByCategoryTags(
+    POINTER_PRESETS,
+    ['camera', 'debug'],
+    'any',
+    carveTool,
+  ).map((p) => p.id);
+  assert.ok(cameraOrDebug.includes('camera_orbit'));
+  assert.ok(cameraOrDebug.includes('camera_focus'));
+  assert.ok(cameraOrDebug.includes('debug_inspector'));
+
+  // 4. resolveEffectivePointerVisual tracks shape & colors dynamically for auto_tool and explicit presets
+  const autoCarve = resolveEffectivePointerVisual('auto_tool', carveTool);
+  assert.equal(autoCarve.shape, 'destroy');
+  assert.equal(autoCarve.interactionRole, 'tool');
+  assert.ok(autoCarve.tagColors.includes(POINTER_CATEGORY_TAG_MAP.destroy.colorHex));
+
+  const autoProbe = resolveEffectivePointerVisual('auto_tool', probeTool);
+  assert.equal(autoProbe.shape, 'survey');
+  assert.ok(autoProbe.tagColors.includes(POINTER_CATEGORY_TAG_MAP.probe.colorHex));
+
+  const autoMeteor = resolveEffectivePointerVisual('auto_tool', meteorTool);
+  assert.equal(autoMeteor.shape, 'destroy');
+
+  const autoLaunchStar = resolveEffectivePointerVisual('auto_tool', launchStarTool);
+  assert.equal(autoLaunchStar.shape, 'cosmos');
+
+  const debugVis = resolveEffectivePointerVisual(POINTER_PRESET_MAP.debug_inspector.id, carveTool);
+  assert.equal(debugVis.shape, 'debug');
+  assert.equal(debugVis.interactionRole, 'debug');
+  assert.equal(debugVis.primaryColor, POINTER_PRESET_MAP.debug_inspector.primaryColor);
+
+  assert.equal(resolvePointerInteractionRole('ui_cursor'), 'ui');
+  const uiVis = resolveEffectivePointerVisual(POINTER_PRESET_MAP.ui_cursor.id, carveTool);
+  assert.equal(uiVis.shape, 'ui');
+  assert.equal(uiVis.interactionRole, 'ui');
+  assert.equal(uiVis.tagColors.length, 0);
+
+  assert.equal(resolvePointerInteractionRole('browser_native'), 'native');
+  const nativeVis = resolveEffectivePointerVisual(POINTER_PRESET_MAP.browser_native.id, carveTool);
+  assert.equal(nativeVis.shape, 'native');
+  assert.equal(nativeVis.interactionRole, 'native');
+  assert.equal(nativeVis.tagColors.length, 0);
+});
+
+test('ButtonColorMarkers: normalizes multi-color palettes, resolves multi-segment contours, and classifies button semantics', () => {
+  // 1. Normalization deduplicates case-insensitively, trims blanks, caps at 6, and falls back when empty
+  assert.deepEqual(normalizeButtonMarkerColors([]), ['#475569']);
+  assert.deepEqual(normalizeButtonMarkerColors(['  ', '']), ['#475569']);
+  assert.deepEqual(
+    normalizeButtonMarkerColors(['#f43f5e', ' #F43F5E ', '#10b981', '#38bdf8', '#a855f7', '#fb923c', '#eab308', '#ec4899']),
+    ['#f43f5e', '#10b981', '#38bdf8', '#a855f7', '#fb923c', '#eab308'],
+  );
+
+  // 2. Contour gradient supports 1 color solid, 2-color diagonal split, and 3+ color crisp conic segments
+  const singleGrad = resolveButtonContourGradient(['#38BDF8']);
+  assert.equal(singleGrad, 'linear-gradient(0deg, #38BDF8, #38BDF8)');
+
+  const dualGrad = resolveButtonContourGradient(['#F43F5E', '#A855F7']);
+  assert.equal(
+    dualGrad,
+    'linear-gradient(135deg, #F43F5E 0%, #F43F5E 50%, #A855F7 50%, #A855F7 100%)',
+  );
+
+  const quadGrad = resolveButtonContourGradient(['#F43F5E', '#10B981', '#38BDF8', '#A855F7']);
+  assert.ok(quadGrad.startsWith('conic-gradient(from -45deg, '));
+  assert.ok(quadGrad.includes('#F43F5E 0deg 90deg'));
+  assert.ok(quadGrad.includes('#10B981 90deg 180deg'));
+  assert.ok(quadGrad.includes('#38BDF8 180deg 270deg'));
+  assert.ok(quadGrad.includes('#A855F7 270deg 360deg'));
+
+  // 3. Tool and pointer button helpers yield rich multi-color arrays pairing tool/pointer accent + category tags
+  const meteorTool = BUILTIN_TOOLS.find((t) => t.id === 'meteor')!;
+  const meteorColors = getToolButtonMarkerColors(meteorTool);
+  assert.ok(meteorColors.length >= 2, `Expected >=2 markers for meteor tool, got ${meteorColors.length}`);
+  assert.equal(meteorColors[0].toUpperCase(), meteorTool.attributes.colorHex.toUpperCase());
+
+  const surveyPointer = POINTER_PRESET_MAP.survey_probe;
+  const surveyPointerColors = getPointerButtonMarkerColors(surveyPointer);
+  assert.ok(surveyPointerColors.length >= 2, 'Expected >=2 markers for tagged pointer preset');
+  assert.equal(surveyPointerColors[0].toUpperCase(), surveyPointer.primaryColor.toUpperCase());
+
+  // 4. Explicit button marker props encode count, colors attribute, and CSS custom property
+  const explicitProps = buildExplicitButtonMarkerProps(typesToMarkerColors(['destroy', 'cosmos_scale', 'sim']));
+  assert.equal(explicitProps['data-btn-explicit'], 'true');
+  assert.equal(explicitProps['data-btn-marker-count'], '3');
+  assert.equal(
+    explicitProps['data-btn-colors'],
+    `${BUTTON_TYPE_COLORS.destroy.colorHex},${BUTTON_TYPE_COLORS.cosmos_scale.colorHex},${BUTTON_TYPE_COLORS.sim.colorHex}`,
+  );
+  assert.ok(
+    String((explicitProps.style as Record<string, string>)['--btn-contour-bg']).startsWith('conic-gradient('),
+  );
+
+  // 5. Heuristic classifier assigns distinct semantic colors for multi-role UI controls
+  const camRenderColors = classifyButtonMarkerColors({
+    testId: 'hud-render-camera-btn',
+    radialGroup: 'render_style',
+    ariaLabel: '视角与渲染样式',
+  });
+  assert.ok(camRenderColors.includes(BUTTON_TYPE_COLORS.render.colorHex));
+  assert.ok(camRenderColors.includes(BUTTON_TYPE_COLORS.camera.colorHex));
+
+  const dangerCosmosColors = classifyButtonMarkerColors({
+    testId: 'reset-cosmos-btn',
+    title: '重置星球轨道',
+  });
+  assert.ok(dangerCosmosColors.includes(BUTTON_TYPE_COLORS.danger.colorHex));
+  assert.ok(dangerCosmosColors.includes(BUTTON_TYPE_COLORS.cosmos_scale.colorHex));
+
+  const companionColors = classifyButtonMarkerColors({
+    testId: 'spore-companion-btn',
+    title: '亲子陪娃探索舱',
+  });
+  assert.ok(companionColors.includes(BUTTON_TYPE_COLORS.companion.colorHex));
+  assert.equal(
+    (explicitProps.style as Record<string, string>)['--btn-primary-color'],
+    BUTTON_TYPE_COLORS.destroy.colorHex,
+  );
+});
+
+test('Square solid icon style metadata, resolver, store sync, and preference persistence', () => {
+  assert.deepEqual(
+    UI_ICON_STYLES.map((s) => s.id),
+    ['outline', 'square_solid'],
+  );
+  assert.equal(resolveUiIconStyle(undefined), 'outline');
+  assert.equal(resolveUiIconStyle('invalid'), 'outline');
+  assert.equal(resolveUiIconStyle('square_solid'), 'square_solid');
+  assert.equal(nextUiIconStyle('outline'), 'square_solid');
+  assert.equal(nextUiIconStyle('square_solid'), 'outline');
+
+  const prevStyle = getCurrentUiIconStyle();
+  setCurrentUiIconStyle('square_solid');
+  assert.equal(getCurrentUiIconStyle(), 'square_solid');
+  setCurrentUiIconStyle(prevStyle);
+  assert.equal(getCurrentUiIconStyle(), prevStyle);
+
+  const mem = new Map<string, string>();
+  const origLocalStorage = (globalThis as unknown as { localStorage?: Storage }).localStorage;
+  try {
+    (globalThis as unknown as { localStorage: Storage }).localStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+      removeItem: (k: string) => {
+        mem.delete(k);
+      },
+      clear: () => mem.clear(),
+      key: (i: number) => Array.from(mem.keys())[i] ?? null,
+      get length() {
+        return mem.size;
+      },
+    } as Storage;
+
+    saveStoredPrefs({ autoSaveEnabled: true, iconStyle: 'square_solid', buttonDisplayMode: 'both' });
+    const loaded = loadStoredPrefs();
+    assert.equal(loaded.iconStyle, 'square_solid');
+    assert.equal(loaded.buttonDisplayMode, 'both');
+  } finally {
+    if (origLocalStorage === undefined) {
+      delete (globalThis as unknown as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as unknown as { localStorage: Storage }).localStorage = origLocalStorage;
+    }
+  }
+});
+
+test('Input devices suite: keybinding swap, presets, mouse/wheel/deadzone adaptation, remote & touch helpers', () => {
+  // 1. Keybinding conflict auto-swap & presets
+  const base = resolveKeyBindings(DEFAULT_KEY_BINDINGS);
+  assert.equal(base.forward, 'KeyW');
+  const swapped = assignKeyBinding(base, 'forward', 'KeyS');
+  assert.equal(swapped.swappedActionId, 'backward');
+  assert.equal(swapped.bindings.forward, 'KeyS');
+  assert.equal(swapped.bindings.backward, 'KeyW');
+
+  const esdf = KEYBOARD_BINDING_PRESETS.find((p) => p.id === 'esdf_pro');
+  assert.ok(esdf);
+  assert.equal(esdf!.bindings.forward, 'KeyE');
+  assert.equal(matchesSingleKeyEvent('KeyE', esdf!.bindings, 'forward'), true);
+
+  const held = new Set<string>(['KeyE']);
+  assert.equal(matchesActionKey(held, esdf!.bindings, 'forward'), true);
+  assert.equal(matchesActionKey(held, esdf!.bindings, 'backward'), false);
+
+  // 2. Mouse look & wheel adaptation
+  const look = applyMouseLookAdaptation(10, 20, { sensitivity: 1.5, invertY: true, smoothScroll: true });
+  assert.equal(look.dx, 15);
+  assert.equal(look.dy, -30);
+
+  const wheel = applyMouseWheelAdaptation(100, {
+    sensitivity: 1,
+    invertY: false,
+    smoothScroll: true,
+    wheelZoomSpeed: 2,
+    invertScroll: true,
+  });
+  assert.equal(wheel, -200);
+
+  // 3. Gamepad radial deadzone rescaling
+  assert.deepEqual(applyRadialDeadzone(0.05, 0.05, 0.15), { x: 0, y: 0, magnitude: 0 });
+  const dzEdge = applyRadialDeadzone(1, 0, 0.2);
+  assert.ok(Math.abs(dzEdge.x - 1) < 1e-6);
+  assert.ok(Math.abs(dzEdge.magnitude - 1) < 1e-6);
+
+  // 4. Touch layout & Remote helpers
+  const touchLeft = resolveTouchConfig({ layout: 'left_handed', padScale: 1.8, hapticFeedback: false });
+  assert.equal(touchLeft.layout, 'left_handed');
+  assert.equal(touchLeft.padScale, 1.35);
+  assert.equal(touchLeft.hapticFeedback, false);
+  assert.match(classifyTouchTestGesture(2, 120), /双指/);
+
+  const remoteCfg = resolveRemoteConfig({ dpadSensitivity: 2.2, okLongPressAction: 'radial', focusRing: false });
+  assert.equal(remoteCfg.dpadSensitivity, 2.2);
+  assert.equal(remoteCfg.okLongPressAction, 'radial');
+  assert.equal(remoteCfg.focusRing, false);
+  assert.equal(matchRemoteButtonFromCode('Enter'), 'ok');
+  assert.equal(matchRemoteButtonFromCode('ArrowUp'), 'up');
+});
+
+
+
+
+
 
 
 

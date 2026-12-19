@@ -94,6 +94,11 @@ import {
   SporeGeospatialMinimap,
 } from './SporeGeospatialMinimap';
 import { ToolIcon } from './ToolIcon';
+import {
+  buildExplicitButtonMarkerProps,
+  getToolButtonMarkerColors,
+  typesToMarkerColors,
+} from '../engine/buttonColorMarkers';
 
 interface SporeHudOverlayProps {
   engine: PlanetarySandboxEngine | null;
@@ -298,7 +303,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
           data-testid="spore-mobile-landscape-header"
           className="shrink-0 p-1.5 border-b border-cyan-500/30 bg-[#0b1120] space-y-1.5"
         >
-          <div className="flex items-center justify-between gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-1">
             <button
               type="button"
               tabIndex={-1}
@@ -314,7 +319,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               <span className="text-cyan-300 shrink-0">{Math.round(telemetry.fps)}FPS</span>
             </button>
 
-            <div className="grid grid-cols-6 gap-1 shrink-0">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 tabIndex={-1}
@@ -485,6 +490,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     title={mat.label}
                   >
                     <span
+                      data-btn-swatch="true"
                       className="w-3.5 h-3.5 rounded-xs"
                       style={{ backgroundColor: mat.swatch }}
                     />
@@ -1641,6 +1647,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                           aria-label={mat.label}
                         >
                           <span
+                            data-btn-swatch="true"
                             className="w-4 h-4 rounded-xs"
                             style={{ backgroundColor: mat.swatch }}
                           />
@@ -2028,7 +2035,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 {Math.round(telemetry.fps)} FPS
               </span>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-0 shrink-0">
               <button
                 type="button"
                 tabIndex={-1}
@@ -2037,6 +2044,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   e.currentTarget.blur();
                   onChangeUiLayoutMode('workstation');
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout']))}
                 title="切换回精密工程工作台布局 (F4)"
                 aria-label="切换至工作台"
                 className={`h-5 rounded-sm border border-sky-400/60 bg-sky-950/75 hover:bg-sky-900/80 text-[10px] text-sky-200 cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
@@ -2054,6 +2062,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   e.currentTarget.blur();
                   onChangeUiLayoutMode('studio_pro');
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'cosmos_scale']))}
                 title="切换至融合工坊（顶部菜单+办公Ribbon+多学科布局+快速操作）"
                 aria-label="切换至融合工坊"
                 className={`h-5 rounded-sm border border-amber-400/60 bg-amber-950/65 hover:bg-amber-900/75 text-[10px] text-amber-100 cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
@@ -2067,6 +2076,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 type="button"
                 tabIndex={-1}
                 onClick={() => setTopCollapsed((v) => !v)}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout']))}
                 aria-label={topCollapsed ? '展开星球摘要' : '折叠星球摘要'}
                 className="w-5 h-5 rounded-sm border border-slate-700/80 bg-[#080c15] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
               >
@@ -2080,7 +2090,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
           </div>
 
           {!topCollapsed && (
-            <div className="px-2.5 py-1.5 space-y-1 text-[10.5px]">
+            <div className="px-2.5 py-1.5 space-y-1 text-[10.5px] max-h-[calc(100vh-270px)] overflow-y-auto">
               <div className="flex items-center justify-between gap-2 font-mono-tabular">
                 <span className="text-slate-400">
                   {iconOnlyMode ? '' : '半径 '}
@@ -2122,7 +2132,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   {activeLocoMeta.controlsHint}
                 </p>
               )}
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center gap-0 pt-0.5">
                 <button
                   type="button"
                   tabIndex={-1}
@@ -2135,6 +2145,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       cameraMode: NEXT_CAMERA_MODE[config.cameraMode],
                     });
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera']))}
                   className={`h-5 rounded-sm border border-slate-700 bg-[#0c1322] hover:border-cyan-400 text-[10px] text-slate-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-6 px-0' : 'px-2'
                   }`}
@@ -2147,12 +2158,14 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   tabIndex={-1}
                   data-testid="spore-orbit-unlock-btn"
                   aria-pressed={Boolean(config.orbitCameraUnlocked)}
+                  data-active={config.orbitCameraUnlocked || undefined}
                   title={config.orbitCameraUnlocked ? '极点已解锁 (360°环绕) [O]' : '环绕极点解锁 [O]'}
                   aria-label="环绕极点解锁"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onUpdateConfig({ orbitCameraUnlocked: !config.orbitCameraUnlocked });
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'cosmos_scale']))}
                   className={`h-5 rounded-sm border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
                   } ${
@@ -2173,12 +2186,14 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   tabIndex={-1}
                   data-testid="spore-gyro-toggle-btn"
                   aria-pressed={config.showGyroscopeHud ?? true}
+                  data-active={(config.showGyroscopeHud ?? true) || undefined}
                   title="显示/隐藏陀螺仪姿态仪 [F7]"
                   aria-label="陀螺仪姿态仪"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onUpdateConfig({ showGyroscopeHud: !(config.showGyroscopeHud ?? true) });
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'camera']))}
                   className={`h-5 rounded-sm border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
                   } ${
@@ -2196,12 +2211,14 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   data-testid="spore-render-style-btn"
                   data-radial-group="render_style"
                   aria-expanded={renderStyleOpen}
+                  data-active={renderStyleOpen || undefined}
                   title="切换地形网格算法与流体渲染风格 (右键/长按展开圆环)"
                   aria-label="渲染风格"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     setRenderStyleOpen((v) => !v);
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'material']))}
                   className={`h-5 rounded-sm border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
                   } ${
@@ -2233,6 +2250,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       e.currentTarget.blur();
                       onLevelHorizon();
                     }}
+                    {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera']))}
                     className={`h-5 rounded-sm border border-slate-700 bg-[#0c1322] hover:border-emerald-400 text-[10px] text-emerald-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                       iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
                     }`}
@@ -2247,12 +2265,14 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     tabIndex={-1}
                     data-testid="spore-pointer-lock-btn"
                     aria-pressed={telemetry.pointerLocked}
+                    data-active={telemetry.pointerLocked || undefined}
                     title="锁定准星视角 (Esc 解锁)"
                     aria-label="锁准星视角"
                     onClick={(e) => {
                       e.currentTarget.blur();
                       onTogglePointerLock();
                     }}
+                    {...buildExplicitButtonMarkerProps(typesToMarkerColors(['pointer', 'camera']))}
                     className={`h-5 rounded-sm border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                       iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
                     } ${
@@ -2274,6 +2294,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     e.currentTarget.blur();
                     onOpenSeedModal();
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'cosmos_scale']))}
                   className={`h-5 rounded-sm border border-slate-700 bg-[#0c1322] hover:border-emerald-400 text-[10px] text-slate-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-6 px-0' : 'px-2'
                   }`}
@@ -2290,6 +2311,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     e.currentTarget.blur();
                     onPause();
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'sim']))}
                   className={`h-5 rounded-sm border border-slate-700 bg-[#0c1322] hover:border-slate-500 text-[10px] text-slate-200 flex items-center justify-center gap-1 cursor-pointer ml-auto ${
                     iconOnlyMode ? 'w-6 px-0' : 'px-2'
                   }`}
@@ -2330,17 +2352,19 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
 
         {/* Top-Right PWA Version/Update Strip + Companion Entry + Optional Floating Inspector Drawer */}
         <div className="flex flex-col items-end gap-2 ml-auto">
-          <div className="pointer-events-auto rounded-lg border border-slate-700/80 bg-[#070b14]/86 backdrop-blur-md px-2 py-1 shadow-lg flex flex-wrap items-center gap-1.5">
+          <div className="pointer-events-auto rounded-lg border border-slate-700/80 bg-[#070b14]/86 backdrop-blur-md p-0.5 shadow-lg flex flex-wrap items-center gap-0">
             {onToggleIconOnlyMode && (
               <button
                 type="button"
                 tabIndex={-1}
                 data-testid="spore-icon-only-btn"
                 aria-pressed={iconOnlyMode}
+                data-active={iconOnlyMode || undefined}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onToggleIconOnlyMode();
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout']))}
                 title={iconOnlyMode ? '关闭无字仅图标模式 [F8]' : '开启无字仅图标模式 [F8]'}
                 aria-label="无字仅图标模式"
                 className={`h-7 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
@@ -2361,10 +2385,12 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               type="button"
               tabIndex={-1}
               data-testid="spore-companion-btn"
+              data-active={rightTab === 'companion' || kidSafeGuard || undefined}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onSelectRightTab('companion');
               }}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['companion', 'system']))}
               title="打开亲子陪娃探索舱（护眼锁、绘本朗读、经纬寻宝、问答、勋章）[F6]"
               aria-label="亲子陪娃探索舱"
               className={`h-7 rounded-xs border text-[10.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
@@ -2389,6 +2415,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   e.currentTarget.blur();
                   onOpenShare();
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'cosmos_scale']))}
                 title="智能软件分享 / 复制种子或安装链接"
                 aria-label="智能分享"
                 className={`h-7 rounded-xs border border-sky-500/65 bg-sky-950/55 hover:bg-sky-900/65 text-[10.5px] text-sky-100 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
@@ -2404,10 +2431,12 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 type="button"
                 tabIndex={-1}
                 data-testid="spore-fullscreen-btn"
+                data-active={fullscreenMode !== 'off' || undefined}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onToggleFullscreen();
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'system']))}
                 title={
                   fullscreenMode !== 'off'
                     ? `退出全屏 (${fullscreenMode === 'software' ? '软件强制' : '原生'})`
@@ -2482,11 +2511,12 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 </select>
               </div>
 
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-0 shrink-0">
                 <button
                   type="button"
                   tabIndex={-1}
                   data-testid="spore-3d-grid-btn"
+                  data-active={config.showCoordGrid || undefined}
                   aria-label="3D经纬网格"
                   onClick={(e) => {
                     e.currentTarget.blur();
@@ -2494,6 +2524,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     onUpdateConfig({ showCoordGrid: next });
                     if (next) setShowMinimapGraticule(true);
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'render']))}
                   title="同步开启/关闭 3D 星球经纬坐标网格与极轴"
                   className={`h-5 rounded-sm border text-[9.5px] flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
@@ -2510,6 +2541,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   type="button"
                   tabIndex={-1}
                   data-testid="spore-map-grid-step-btn"
+                  data-active={showMinimapGraticule || undefined}
                   onClick={(e) => {
                     e.currentTarget.blur();
                     if (!showMinimapGraticule) {
@@ -2522,6 +2554,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       setShowMinimapGraticule(false);
                     }
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe']))}
                   title="切换小地图经纬网格密度 (30° → 15° → 45° → 关)"
                   className={`h-5 px-1.5 rounded-sm border text-[9.5px] font-mono-tabular cursor-pointer whitespace-nowrap ${
                     showMinimapGraticule
@@ -2547,7 +2580,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             />
 
             {/* Minimap Footer Geo Actions */}
-            <div className="flex items-center justify-between gap-1 text-[9.5px]">
+            <div className="flex items-center justify-between gap-0 text-[9.5px]">
               <button
                 type="button"
                 tabIndex={-1}
@@ -2558,6 +2591,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   e.currentTarget.blur();
                   onToggleMaps();
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'planet_scale']))}
                 className="flex-1 h-6 px-2 rounded-md border border-slate-700/90 bg-[#0c1322] hover:border-cyan-400 text-cyan-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <MapIcon className="w-3 h-3" />
@@ -2567,12 +2601,14 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 type="button"
                 tabIndex={-1}
                 data-testid="spore-open-survey-btn"
+                data-active={rightTab === 'survey' || undefined}
                 title="地质测绘与多坐标系工作站 [U]"
                 aria-label="地质测绘"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onSelectRightTab('survey');
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'layout']))}
                 className={`h-6 px-2 rounded-md border flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                   rightTab === 'survey'
                     ? 'border-teal-400 bg-teal-950/80 text-teal-200'
@@ -2650,7 +2686,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                           : '滞空'}
                 </span>
               </div>
-              <div data-radial-group="locomotion" className="grid grid-cols-3 gap-1">
+              <div data-radial-group="locomotion" className="grid grid-cols-3 gap-0">
                 {LOCOMOTION_MODES.map((m) => {
                   const active = telemetry.locomotionMode === m.id;
                   return (
@@ -2660,13 +2696,15 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       tabIndex={-1}
                       data-testid={`spore-loco-${m.id}`}
                       aria-pressed={active}
+                      data-active={active || undefined}
                       title={m.desc}
                       aria-label={m.label}
                       onClick={(e) => {
                         e.currentTarget.blur();
                         onChangeLocomotionMode(m.id);
                       }}
-                      className={`h-7 px-1 rounded-md border text-[9.5px] font-medium flex flex-col items-center justify-center leading-tight cursor-pointer transition-colors ${
+                      {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'camera']))}
+                      className={`h-7 px-0 rounded-md border text-[9.5px] font-medium flex flex-col items-center justify-center leading-tight cursor-pointer transition-colors ${
                         active
                           ? 'border-cyan-400 bg-cyan-950/85 text-white shadow-[0_0_10px_rgba(34,211,238,0.28)]'
                           : 'border-slate-700/80 bg-[#0b1120] text-slate-300 hover:border-slate-500 hover:text-white'
@@ -2685,7 +2723,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               {isOrtho ? (
                 <div
                   data-testid="spore-xyz-ortho-pad"
-                  className="rounded-md border border-amber-500/45 bg-amber-950/20 px-1.5 py-1 space-y-1"
+                  className="rounded-md border border-amber-500/45 bg-amber-950/20 px-1 py-1 space-y-1"
                 >
                   <div className="flex items-center justify-between text-[9px] font-mono-tabular text-amber-200">
                     <span>世界正交矢量 (m/s)</span>
@@ -2693,7 +2731,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       X:{telemetry.playerVelocity[0].toFixed(1)} Y:{telemetry.playerVelocity[1].toFixed(1)} Z:{telemetry.playerVelocity[2].toFixed(1)}
                     </span>
                   </div>
-                  <div className="grid grid-cols-6 gap-0.5 text-[9.5px] font-mono-tabular">
+                  <div className="grid grid-cols-6 gap-0 text-[9.5px] font-mono-tabular">
                     {(
                       [
                         { label: '-X', vec: [-1, 0, 0] },
@@ -2715,6 +2753,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                         }}
                         onPointerUp={() => pulseOrtho(0, 0, 0)}
                         onPointerLeave={() => pulseOrtho(0, 0, 0)}
+                        {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'camera']))}
                         className="h-5 rounded-xs border border-amber-400/50 bg-[#0d1424] active:bg-amber-700/80 text-amber-200 hover:text-white cursor-pointer"
                       >
                         {btn.label}
@@ -2758,7 +2797,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
         {/* BOTTOM-CENTER: Slim Spore Connecting Strip (History / Sim / Environment) */}
         <div
           data-testid="spore-center-bar"
-          className="pointer-events-auto hidden xl:flex items-center gap-1.5 rounded-xl border border-slate-700/85 bg-[#070b14]/88 backdrop-blur-md px-2.5 py-1.5 text-[10px] font-mono-tabular shadow-xl"
+          className="pointer-events-auto hidden xl:flex items-center gap-0 rounded-xl border border-slate-700/85 bg-[#070b14]/88 backdrop-blur-md px-1.5 py-1 text-[10px] font-mono-tabular shadow-xl"
         >
           <button
             type="button"
@@ -2768,6 +2807,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               e.currentTarget.blur();
               onUndo();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['history']))}
             title="撤销 (Ctrl+Z)"
             className={`h-6 px-1.5 rounded-sm border flex items-center gap-1 ${
               telemetry.canUndo
@@ -2786,6 +2826,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               e.currentTarget.blur();
               onRedo();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['history']))}
             title="重做 (Ctrl+Y)"
             className={`h-6 px-1.5 rounded-sm border flex items-center gap-1 ${
               telemetry.canRedo
@@ -2796,7 +2837,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             <Redo2 className="w-3 h-3" />
           </button>
 
-          <span className="text-slate-700">|</span>
+          <span className="text-slate-700 px-1">|</span>
 
           {(() => {
             const { enabled, total } = countEnabledSubsystems(config.simSubsystems);
@@ -2805,10 +2846,12 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               <button
                 type="button"
                 tabIndex={-1}
+                data-active={config.simPaused || partialPaused || undefined}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onUpdateConfig({ simPaused: !config.simPaused });
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['sim', 'play']))}
                 title={`冻结/恢复物理模拟 [K] · 当前活跃 ${enabled}/${total} 项`}
                 className={`h-6 px-2 rounded-sm border flex items-center gap-1 cursor-pointer ${
                   config.simPaused
@@ -2826,13 +2869,13 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
             );
           })()}
 
-          <span className="text-slate-300">
+          <span className="text-slate-300 px-1">
             T <span className="text-amber-300">{telemetry.localTempC.toFixed(1)}°C</span>
           </span>
-          <span className="text-slate-300">
+          <span className="text-slate-300 px-1">
             P <span className="text-sky-300">{telemetry.localPressureAtm.toFixed(2)}atm</span>
           </span>
-          <span className="text-slate-300">
+          <span className="text-slate-300 px-1">
             H₂O <span className="text-cyan-300">{Math.round(telemetry.waterParticles)}</span>
           </span>
 
@@ -2843,6 +2886,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               e.currentTarget.blur();
               onClearWater();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['danger', 'material']))}
             className="h-6 px-1.5 rounded-sm border border-slate-700 bg-[#0b1120] text-slate-300 hover:text-cyan-200 cursor-pointer"
           >
             排水
@@ -2854,6 +2898,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               e.currentTarget.blur();
               onResetPlanet();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['danger', 'cosmos_scale']))}
             title="重随星球地形与生态"
             className="h-6 px-1.5 rounded-sm border border-slate-700 bg-[#0b1120] text-slate-300 hover:text-amber-200 cursor-pointer"
           >
@@ -2864,11 +2909,11 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
         {/* BOTTOM-RIGHT: Spore Tabbed Toolbox Deck + Utility Mini-Radar */}
         <div
           data-testid="spore-toolbox-pod"
-          className="pointer-events-auto rounded-2xl border border-amber-500/40 bg-[#090d18]/92 backdrop-blur-md shadow-[0_10px_32px_rgba(0,0,0,0.68)] p-2 flex flex-col gap-1.5 max-w-full"
+          className="pointer-events-auto rounded-2xl border border-amber-500/40 bg-[#090d18]/92 backdrop-blur-md shadow-[0_10px_32px_rgba(0,0,0,0.68)] p-1.5 flex flex-col gap-1 max-w-full"
         >
           {/* Spore Top Category Tabs Strip */}
-            <div className="flex items-center justify-between gap-1.5 border-b border-slate-800/90 pb-1">
-            <div className="grid grid-cols-4 sm:grid-cols-7 gap-0.5">
+            <div className="flex items-center justify-between gap-0 border-b border-slate-800/90 pb-0.5">
+            <div className="grid grid-cols-4 sm:grid-cols-7 gap-0">
               {TOOLBOX_TABS.map((tab) => {
                 if (tab.id === 'custom' && customCount === 0) return null;
                 const active = toolFilter === tab.id;
@@ -2878,6 +2923,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     type="button"
                     tabIndex={-1}
                     data-testid={`spore-tool-tab-${tab.id}`}
+                    data-active={active || undefined}
                     title={tab.label}
                     aria-label={tab.label}
                     onClick={(e) => {
@@ -2885,6 +2931,23 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       setToolFilter(tab.id);
                       if (toolboxCollapsed) setToolboxCollapsed(false);
                     }}
+                    {...buildExplicitButtonMarkerProps(
+                      typesToMarkerColors(
+                        tab.id === 'pierce'
+                          ? ['destroy', 'planet_scale']
+                          : tab.id === 'cataclysm'
+                            ? ['destroy', 'cosmos_scale']
+                            : tab.id === 'sculpt'
+                              ? ['create', 'planet_scale']
+                              : tab.id === 'paint'
+                                ? ['material', 'create']
+                                : tab.id === 'inspect'
+                                  ? ['probe', 'camera']
+                                  : tab.id === 'custom'
+                                    ? ['create', 'layout']
+                                    : ['layout'],
+                      ),
+                    )}
                     className={`h-6 rounded-t-md border text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                       iconOnlyMode ? 'w-7 px-0' : 'px-2'
                     } ${
@@ -2900,14 +2963,16 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
               })}
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-0 shrink-0">
               <button
                 type="button"
                 tabIndex={-1}
+                data-active={rightTab === 'studio' || undefined}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onSelectRightTab('studio');
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['create', 'layout']))}
                 title="工具属性调节与自定义工坊"
                 aria-label="工具工坊"
                 className={`h-6 rounded-sm border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer ${
@@ -2925,6 +2990,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 type="button"
                 tabIndex={-1}
                 onClick={() => setToolboxCollapsed((v) => !v)}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout']))}
                 aria-label={toolboxCollapsed ? '展开工具箱' : '收起工具箱'}
                 className="w-6 h-6 rounded-sm border border-slate-700 bg-[#0d1322] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
               >
@@ -2938,12 +3004,12 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
           </div>
 
           {!toolboxCollapsed && (
-            <div className="flex flex-col sm:flex-row items-stretch gap-2">
+            <div className="flex flex-col sm:flex-row items-stretch gap-1">
               {/* Left 2-row Tool Tile Grid + Materials + Brush Tuning */}
-              <div className="flex flex-col gap-1.5 min-w-0">
+              <div className="flex flex-col gap-1 min-w-0">
                 <div
                   data-radial-group="tools"
-                  className={`grid gap-1 max-h-[84px] overflow-y-auto pr-0.5 ${
+                  className={`grid gap-0 max-h-[84px] overflow-y-auto ${
                     iconOnlyMode
                       ? 'grid-cols-6 sm:grid-cols-8'
                       : 'grid-cols-5 sm:grid-cols-6'
@@ -2958,14 +3024,16 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                         tabIndex={-1}
                         data-testid={`spore-tool-${tool.id}`}
                         aria-pressed={active}
+                        data-active={active || undefined}
                         aria-label={tool.name}
                         title={`${tool.name}${tool.keyHint ? ` [${tool.keyHint}]` : ''} · ${tool.desc}`}
                         onClick={(e) => {
                           e.currentTarget.blur();
                           onSelectTool(tool);
                         }}
+                        {...buildExplicitButtonMarkerProps(getToolButtonMarkerColors(tool))}
                         className={`relative rounded-md border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                          iconOnlyMode ? 'h-8 w-8 px-0' : 'h-9 w-[66px] px-1'
+                          iconOnlyMode ? 'h-8 w-8 px-0' : 'h-9 w-[66px] px-0'
                         } ${
                           active
                             ? 'border-amber-400 bg-amber-950/70 text-white shadow-[0_0_10px_rgba(245,158,11,0.28)]'
@@ -2984,7 +3052,10 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                           </span>
                         )}
                         {!iconOnlyMode && tool.keyHint && (
-                          <span className="absolute top-0.5 right-1 text-[7.5px] font-mono-tabular text-slate-500">
+                          <span
+                            data-btn-badge="true"
+                            className="absolute top-0.5 right-1 text-[7.5px] font-mono-tabular text-slate-500"
+                          >
                             {tool.keyHint}
                           </span>
                         )}
@@ -2994,8 +3065,8 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 </div>
 
                 {/* Material Swatches + Brush Radius / Strength */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/85">
-                  <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5 border-t border-slate-800/85">
+                  <div className="flex items-center gap-0">
                     {EDITOR_MATERIALS.map((mat) => {
                       const active = config.material === mat.id;
                       return (
@@ -3004,11 +3075,13 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                           type="button"
                           tabIndex={-1}
                           data-testid={`spore-mat-${mat.id}`}
+                          data-active={active || undefined}
                           title={`地质材质：${mat.label}`}
                           onClick={(e) => {
                             e.currentTarget.blur();
                             onUpdateConfig({ material: mat.id });
                           }}
+                          {...buildExplicitButtonMarkerProps([mat.swatch, '#FB923C'])}
                           className={`w-5 h-5 rounded-sm border flex items-center justify-center cursor-pointer ${
                             active
                               ? 'border-emerald-400 scale-110 bg-slate-800'
@@ -3016,6 +3089,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                           }`}
                         >
                           <span
+                            data-btn-swatch="true"
                             className="w-3 h-3 rounded-xs"
                             style={{ backgroundColor: mat.swatch }}
                           />
@@ -3024,7 +3098,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     })}
                   </div>
 
-                  <div className="flex items-center gap-2 text-[9.5px] text-slate-300">
+                  <div className="flex items-center gap-1.5 text-[9.5px] text-slate-300">
                     <label className="flex items-center gap-1">
                       <span className="text-slate-400">半径</span>
                       <SmartRangeSlider
@@ -3058,7 +3132,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
 
               {/* Far-Right Quick Systems / Science Sub-Dock */}
               <div
-                className={`border-t sm:border-t-0 sm:border-l border-slate-800/90 pt-1.5 sm:pt-0 sm:pl-2 grid gap-1 shrink-0 content-start ${
+                className={`border-t sm:border-t-0 sm:border-l border-slate-800/90 pt-1 sm:pt-0 sm:pl-1 grid gap-0 shrink-0 content-start ${
                   iconOnlyMode ? 'grid-cols-4' : 'grid-cols-4 sm:grid-cols-2'
                 }`}
               >
@@ -3066,6 +3140,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   type="button"
                   tabIndex={-1}
                   data-testid="spore-blocky-btn"
+                  data-active={config.terrainRenderMode === 'blocky' || undefined}
                   aria-label="方块化"
                   onClick={(e) => {
                     e.currentTarget.blur();
@@ -3074,6 +3149,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                         config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
                     });
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'planet_scale']))}
                   title="切换平滑地形与方块化体素 [V]"
                   className={`h-7 rounded-md border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
@@ -3093,6 +3169,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   type="button"
                   tabIndex={-1}
                   data-radial-group="overlay"
+                  data-active={config.terrainOverlay !== 'material' || undefined}
                   aria-label="体素着色场"
                   onClick={(e) => {
                     e.currentTarget.blur();
@@ -3100,6 +3177,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       terrainOverlay: NEXT_OVERLAY[config.terrainOverlay],
                     });
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'probe']))}
                   title={`切换体素着色场：${OVERLAY_LABEL[config.terrainOverlay]} [T]`}
                   className={`h-7 rounded-md border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
@@ -3116,11 +3194,13 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 <button
                   type="button"
                   tabIndex={-1}
+                  data-active={rightTab === 'atmos' || undefined}
                   aria-label="大气与温度场"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onSelectRightTab('atmos');
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['sim', 'planet_scale']))}
                   title="大气与温度场设置 [C]"
                   className={`h-7 rounded-md border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
@@ -3137,11 +3217,13 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 <button
                   type="button"
                   tabIndex={-1}
+                  data-active={rightTab === 'metabolism' || undefined}
                   aria-label="耗散代谢"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onSelectRightTab('metabolism');
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['sim', 'create']))}
                   title="耗散代谢与地质演化 [J]"
                   className={`h-7 rounded-md border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
@@ -3159,11 +3241,13 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   type="button"
                   tabIndex={-1}
                   data-testid="spore-open-observatory-btn"
+                  data-active={rightTab === 'observatory' || undefined}
                   aria-label="星球演化观测台"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onSelectRightTab('observatory');
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['cosmos_scale', 'sim', 'probe']))}
                   title="打开星球系统演化观测台（板块/流变/恒星宜居带）"
                   className={`h-7 rounded-xs border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
@@ -3180,11 +3264,13 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 <button
                   type="button"
                   tabIndex={-1}
+                  data-active={rightTab === 'system' || undefined}
                   aria-label="全局系统设置"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onSelectRightTab('system');
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system']))}
                   title="全局系统设置 [F2]"
                   className={`h-7 rounded-md border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
@@ -3201,11 +3287,13 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                 <button
                   type="button"
                   tabIndex={-1}
+                  data-active={rightTab === 'debug' || undefined}
                   aria-label="GPU性能与体素探针"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onSelectRightTab('debug');
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['pointer', 'probe']))}
                   title="GPU 性能与体素探针 [F3]"
                   className={`h-7 rounded-md border text-[9.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
@@ -3227,6 +3315,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                     e.currentTarget.blur();
                     onToggleDirector();
                   }}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['sim', 'camera']))}
                   title="高级导演录制系统 [F9]"
                   className={`h-7 rounded-md border border-slate-700 bg-[#0d1424] hover:border-rose-400 text-[9.5px] text-slate-300 hover:text-rose-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
@@ -3236,14 +3325,16 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   {!iconOnlyMode && <span>导演</span>}
                 </button>
 
-                <div className="flex items-center gap-0.5">
+                <div className="flex items-center gap-0">
                   <button
                     type="button"
                     tabIndex={-1}
+                    data-active={config.showGravityVectors || undefined}
                     onClick={(e) => {
                       e.currentTarget.blur();
                       onUpdateConfig({ showGravityVectors: !config.showGravityVectors });
                     }}
+                    {...buildExplicitButtonMarkerProps(typesToMarkerColors(['cosmos_scale', 'sim']))}
                     title="显示/隐藏牛顿引力场 [G]"
                     className={`flex-1 h-7 rounded-md border flex items-center justify-center cursor-pointer ${
                       config.showGravityVectors
@@ -3256,10 +3347,12 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   <button
                     type="button"
                     tabIndex={-1}
+                    data-active={touchEnabled || undefined}
                     onClick={(e) => {
                       e.currentTarget.blur();
                       onToggleTouch();
                     }}
+                    {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'layout']))}
                     title="开关触屏摇杆"
                     className={`flex-1 h-7 rounded-md border flex items-center justify-center cursor-pointer ${
                       touchEnabled
@@ -3276,6 +3369,7 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                       e.currentTarget.blur();
                       onQuickScreenshot();
                     }}
+                    {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'render']))}
                     title="纯净截屏 [F10]"
                     className="flex-1 h-7 rounded-md border border-slate-700 bg-[#0d1424] text-sky-300 hover:text-white flex items-center justify-center cursor-pointer"
                   >
@@ -3284,10 +3378,12 @@ export const SporeHudOverlay: React.FC<SporeHudOverlayProps> = ({
                   <button
                     type="button"
                     tabIndex={-1}
+                    data-active={config.muted || undefined}
                     onClick={(e) => {
                       e.currentTarget.blur();
                       onUpdateConfig({ muted: !config.muted });
                     }}
+                    {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system']))}
                     title="静音开关 [M]"
                     className="flex-1 h-7 rounded-md border border-slate-700 bg-[#0d1424] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
                   >

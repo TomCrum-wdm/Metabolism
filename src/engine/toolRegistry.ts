@@ -1209,3 +1209,139 @@ export const TOOL_GROUP_LABELS: Record<ToolGroup, string> = {
   paint: '喷涂流霜',
   custom: '自定义工坊',
 };
+
+export type ToolCategoryTag =
+  | 'destroy'
+  | 'create'
+  | 'play'
+  | 'cosmos_scale'
+  | 'planet_scale'
+  | 'probe';
+
+export interface ToolCategoryTagMeta {
+  readonly id: ToolCategoryTag;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly colorHex: string;
+  readonly desc: string;
+}
+
+export const TOOL_CATEGORY_TAGS: ReadonlyArray<ToolCategoryTagMeta> = [
+  {
+    id: 'destroy',
+    label: '破坏类',
+    shortLabel: '破坏',
+    colorHex: '#F43F5E',
+    desc: '挖掘切削、贯穿激光、核爆轰击、天灾破坏与重力瓦解',
+  },
+  {
+    id: 'create',
+    label: '创生类',
+    shortLabel: '创生',
+    colorHex: '#10B981',
+    desc: '体素增材、造山隆起、生态绿化、流霜注入与天体诞生',
+  },
+  {
+    id: 'play',
+    label: '游玩类',
+    shortLabel: '游玩',
+    colorHex: '#F59E0B',
+    desc: '高交互物理玩具、牵引操纵、发射星体与趣味奇点',
+  },
+  {
+    id: 'cosmos_scale',
+    label: '星空尺度类',
+    shortLabel: '星空',
+    colorHex: '#A855F7',
+    desc: '恒星/行星/卫星/彗星轨道动力学、吸积云与天基轰击',
+  },
+  {
+    id: 'planet_scale',
+    label: '单星球尺度类',
+    shortLabel: '单星',
+    colorHex: '#38BDF8',
+    desc: '地表地形雕刻、SPH流体热力、岩石涂装与局部测绘',
+  },
+  {
+    id: 'probe',
+    label: '探测类',
+    shortLabel: '探测',
+    colorHex: '#2DD4BF',
+    desc: '体素取样、震波雷达、测地剖面、钻孔岩芯与天体读数',
+  },
+];
+
+export const TOOL_CATEGORY_TAG_MAP: Record<ToolCategoryTag, ToolCategoryTagMeta> = {
+  destroy: TOOL_CATEGORY_TAGS[0],
+  create: TOOL_CATEGORY_TAGS[1],
+  play: TOOL_CATEGORY_TAGS[2],
+  cosmos_scale: TOOL_CATEGORY_TAGS[3],
+  planet_scale: TOOL_CATEGORY_TAGS[4],
+  probe: TOOL_CATEGORY_TAGS[5],
+};
+
+const TOOL_BEHAVIOR_TAGS: Record<ToolBehavior, ReadonlyArray<ToolCategoryTag>> = {
+  probe: ['probe', 'planet_scale'],
+  seismicProbe: ['probe', 'planet_scale', 'play'],
+  surveyPin: ['probe', 'planet_scale'],
+  surveyTransect: ['probe', 'planet_scale'],
+  surveyBorehole: ['probe', 'planet_scale'],
+  surveyClinometer: ['probe', 'planet_scale'],
+  carve: ['destroy', 'planet_scale'],
+  pierce: ['destroy', 'planet_scale'],
+  continuousLaser: ['destroy', 'play', 'planet_scale'],
+  megaLaser: ['destroy', 'play', 'cosmos_scale', 'planet_scale'],
+  bore: ['destroy', 'probe', 'planet_scale'],
+  explosion: ['destroy', 'play', 'planet_scale'],
+  nuke: ['destroy', 'play', 'planet_scale'],
+  burn: ['destroy', 'planet_scale'],
+  magma: ['destroy', 'create', 'play', 'planet_scale'],
+  lightning: ['destroy', 'play', 'planet_scale'],
+  meteor: ['destroy', 'play', 'cosmos_scale', 'planet_scale'],
+  worm: ['destroy', 'play', 'planet_scale'],
+  orbitalStrike: ['destroy', 'play', 'cosmos_scale', 'planet_scale'],
+  blackHole: ['destroy', 'play', 'cosmos_scale', 'planet_scale'],
+  tornado: ['destroy', 'play', 'planet_scale'],
+  build: ['create', 'planet_scale'],
+  extrude: ['create', 'planet_scale'],
+  tractorBeam: ['play', 'planet_scale', 'probe'],
+  volcano: ['create', 'destroy', 'play', 'planet_scale'],
+  crystalGrow: ['create', 'play', 'planet_scale'],
+  quake: ['destroy', 'planet_scale'],
+  smooth: ['create', 'planet_scale'],
+  flatten: ['create', 'planet_scale'],
+  terraform: ['create', 'planet_scale'],
+  paint: ['create', 'planet_scale'],
+  freezeBeam: ['create', 'destroy', 'planet_scale'],
+  water: ['create', 'play', 'planet_scale'],
+  geyser: ['create', 'play', 'planet_scale'],
+  drain: ['destroy', 'planet_scale'],
+  launchMoon: ['create', 'play', 'cosmos_scale'],
+  launchComet: ['create', 'destroy', 'play', 'cosmos_scale'],
+  launchPlanet: ['create', 'play', 'cosmos_scale'],
+  launchStar: ['create', 'play', 'cosmos_scale'],
+  manipulateBody: ['play', 'cosmos_scale', 'probe'],
+  accretionSwarm: ['create', 'play', 'cosmos_scale'],
+  repulsorWell: ['destroy', 'play', 'cosmos_scale'],
+};
+
+export function getToolCategoryTags(tool: PlanetToolDef): ReadonlyArray<ToolCategoryTag> {
+  return TOOL_BEHAVIOR_TAGS[tool.attributes.behavior] ?? ['planet_scale', 'play'];
+}
+
+export function filterToolsByCategoryTags(
+  tools: ReadonlyArray<PlanetToolDef>,
+  selectedTags: ReadonlyArray<ToolCategoryTag>,
+  matchMode: 'all' | 'any' = 'all',
+): PlanetToolDef[] {
+  if (selectedTags.length === 0) {
+    return [...tools];
+  }
+  return tools.filter((tool) => {
+    const toolTags = getToolCategoryTags(tool);
+    if (matchMode === 'all') {
+      return selectedTags.every((tag) => toolTags.includes(tag));
+    }
+    return selectedTags.some((tag) => toolTags.includes(tag));
+  });
+}

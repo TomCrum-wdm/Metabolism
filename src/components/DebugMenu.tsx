@@ -25,6 +25,8 @@ interface DebugMenuProps {
   telemetry: SandboxTelemetry;
   config: SandboxConfig;
   voxelStats: VoxelFormatStats;
+  pointerDebugActive?: boolean;
+  onActivateDebugPointer?: () => void;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onStepOnce?: () => void;
   onClose: () => void;
@@ -46,6 +48,8 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
   telemetry,
   config,
   voxelStats,
+  pointerDebugActive = false,
+  onActivateDebugPointer,
   onUpdateConfig,
   onStepOnce,
   onClose,
@@ -75,14 +79,31 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
             [F3]
           </span>
         </div>
-        <button
-          type="button"
-          tabIndex={-1}
-          onClick={onClose}
-          className="px-2 py-0.5 rounded-xs border border-slate-700 hover:border-slate-500 text-[11px] text-slate-300 hover:text-white cursor-pointer"
-        >
-          关闭
-        </button>
+        <div className="flex items-center gap-1.5">
+          {onActivateDebugPointer && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="debug-menu-launch-pointer-btn"
+              onClick={onActivateDebugPointer}
+              className={`px-2 py-0.5 rounded-xs border text-[10.5px] cursor-pointer whitespace-nowrap transition-colors ${
+                pointerDebugActive
+                  ? 'border-[#E879F9] bg-[#E879F9]/25 text-[#F5D0FE] font-semibold'
+                  : 'border-[#E879F9]/55 bg-[#0e1020] text-[#E879F9] hover:bg-[#E879F9]/20'
+              }`}
+            >
+              UI/GPU 调试指针
+            </button>
+          )}
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={onClose}
+            className="px-2 py-0.5 rounded-xs border border-slate-700 hover:border-slate-500 text-[11px] text-slate-300 hover:text-white cursor-pointer"
+          >
+            关闭
+          </button>
+        </div>
       </div>
 
       {/* Tab Switcher */}

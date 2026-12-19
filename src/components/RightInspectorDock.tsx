@@ -12,6 +12,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import { SandboxConfig } from '../engine/webgpuScene';
+import {
+  buildExplicitButtonMarkerProps,
+  ButtonSemanticType,
+  typesToMarkerColors,
+} from '../engine/buttonColorMarkers';
 
 export type RightInspectorTab =
   | 'observatory'
@@ -40,69 +45,79 @@ const RAIL_ITEMS: ReadonlyArray<{
   label: string;
   hint: string;
   activeAccent: string;
+  markerTypes: ReadonlyArray<ButtonSemanticType>;
   icon: React.ReactNode;
 }> = [
   {
     id: 'observatory',
     label: '观测',
     hint: '星球系统演化观测台：板块碰撞热图、因果通量网络、深时曲线',
-    activeAccent: 'border-cyan-400 bg-cyan-950/75 text-cyan-200',
+    activeAccent: 'bg-cyan-950/75 text-cyan-200',
+    markerTypes: ['probe', 'cosmos_scale', 'sim'],
     icon: <Activity className="w-4 h-4 shrink-0" />,
   },
   {
     id: 'gravity',
     label: '引力',
     hint: '行星引力沙盘：等势线、拉格朗日点/洛希圈、潮汐解体、吸积成星与 E↔L 物理分界',
-    activeAccent: 'border-cyan-400 bg-cyan-950/75 text-cyan-200',
+    activeAccent: 'bg-cyan-950/75 text-cyan-200',
+    markerTypes: ['cosmos_scale', 'sim', 'camera'],
     icon: <Orbit className="w-4 h-4 shrink-0" />,
   },
   {
     id: 'system',
     label: '系统',
     hint: '全局系统设置与多尺度参数',
-    activeAccent: 'border-sky-400 bg-sky-950/75 text-sky-200',
+    activeAccent: 'bg-sky-950/75 text-sky-200',
+    markerTypes: ['system', 'layout', 'camera'],
     icon: <SlidersHorizontal className="w-4 h-4 shrink-0" />,
   },
   {
     id: 'debug',
     label: '性能',
     hint: '性能监测、LOD 与体素探针 [F3]',
-    activeAccent: 'border-emerald-400 bg-emerald-950/70 text-emerald-200',
+    activeAccent: 'bg-emerald-950/70 text-emerald-200',
+    markerTypes: ['pointer', 'probe', 'render'],
     icon: <Terminal className="w-4 h-4 shrink-0" />,
   },
   {
     id: 'metabolism',
     label: '代谢',
     hint: '欧拉耗散代谢与地质演化 [J]',
-    activeAccent: 'border-emerald-400 bg-emerald-950/70 text-emerald-200',
+    activeAccent: 'bg-emerald-950/70 text-emerald-200',
+    markerTypes: ['sim', 'create', 'material'],
     icon: <FlaskConical className="w-4 h-4 shrink-0" />,
   },
   {
     id: 'atmos',
     label: '大气',
     hint: '大气散射、积云与三维温度场 [C]',
-    activeAccent: 'border-sky-400 bg-sky-950/75 text-sky-200',
+    activeAccent: 'bg-sky-950/75 text-sky-200',
+    markerTypes: ['sim', 'render', 'planet_scale'],
     icon: <Cloud className="w-4 h-4 shrink-0" />,
   },
   {
     id: 'survey',
     label: '测绘',
     hint: '地质测绘与多坐标系工作站 [U]',
-    activeAccent: 'border-teal-400 bg-teal-950/70 text-teal-200',
+    activeAccent: 'bg-teal-950/70 text-teal-200',
+    markerTypes: ['probe', 'planet_scale', 'camera'],
     icon: <Compass className="w-4 h-4 shrink-0" />,
   },
   {
     id: 'studio',
     label: '工坊',
     hint: '工具属性调校与自定义工具工坊',
-    activeAccent: 'border-amber-400 bg-amber-950/70 text-amber-200',
+    activeAccent: 'bg-amber-950/70 text-amber-200',
+    markerTypes: ['create', 'destroy', 'play'],
     icon: <Wrench className="w-4 h-4 shrink-0" />,
   },
   {
     id: 'companion',
     label: '陪娃',
     hint: '亲子陪娃探索舱：儿童安全锁、绘本、寻宝、变身与勋章 [F6]',
-    activeAccent: 'border-amber-400 bg-amber-950/75 text-amber-200',
+    activeAccent: 'bg-amber-950/75 text-amber-200',
+    markerTypes: ['companion', 'create', 'system'],
     icon: <BookOpen className="w-4 h-4 shrink-0" />,
   },
 ];
@@ -181,7 +196,7 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
         data-testid="right-activity-rail"
         className={`${
           iconOnlyMode ? 'w-9' : 'w-11'
-        } shrink-0 h-full border-l border-slate-800 bg-[#070b14] py-1.5 px-1 flex flex-col items-center gap-1 select-none`}
+        } shrink-0 h-full border-l border-slate-800 bg-[#070b14] py-0 px-0 flex flex-col items-stretch gap-0 select-none`}
       >
         {RAIL_ITEMS.map((item) => {
           const active = activeTab === item.id;
@@ -192,18 +207,20 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
               tabIndex={-1}
               data-testid={`rail-tab-${item.id}`}
               aria-pressed={active}
+              data-active={active}
               aria-label={item.label}
               title={item.hint}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(item.markerTypes))}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onSelectTab(item.id);
               }}
-              className={`relative rounded-xs border flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0 ${
-                iconOnlyMode ? 'w-7 h-7 py-0' : 'w-9 py-1.5 gap-0.5'
+              className={`relative w-full rounded-xs flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                iconOnlyMode ? 'h-8' : 'h-10 gap-0.5'
               } ${
                 active
                   ? item.activeAccent
-                  : 'border-transparent bg-transparent text-slate-400 hover:text-white hover:bg-[#0d1322] hover:border-slate-800'
+                  : 'bg-[#080c15] text-slate-400 hover:text-white hover:bg-[#0d1322]'
               }`}
             >
               {item.icon}
@@ -214,9 +231,10 @@ export const RightInspectorDock: React.FC<RightInspectorDockProps> = ({
               )}
               {item.id === 'survey' && surveyBenchmarkCount > 0 && (
                 <span
+                  data-btn-badge="true"
                   className={
                     iconOnlyMode
-                      ? 'absolute -top-1 -right-1 px-1 rounded-xs bg-teal-900 border border-teal-400/70 text-[8px] font-mono-tabular text-teal-200 leading-tight'
+                      ? 'absolute top-0 right-0 px-0.5 rounded-xs bg-teal-900 border border-teal-400/70 text-[8px] font-mono-tabular text-teal-200 leading-tight'
                       : 'text-[8.5px] font-mono-tabular text-teal-300 leading-none'
                   }
                 >

@@ -4,7 +4,7 @@ export interface AppVersionInfo {
   buildTime: string;
 }
 
-export const DEFAULT_APP_VERSION = '0.1.2';
+export const DEFAULT_APP_VERSION = '0.1.4';
 
 export const APP_VERSION: string =
   typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : DEFAULT_APP_VERSION;
@@ -26,7 +26,7 @@ export const CURRENT_VERSION_INFO: AppVersionInfo = {
 };
 
 /**
- * Computes the next sequential release version (e.g. "0.1.0" -> "0.1.1" -> "0.1.2").
+ * Computes the next sequential release version (e.g. "0.1.0" -> "0.1.1" -> "0.1.2" -> "0.1.3").
  */
 export function getNextSequentialVersion(currentVersion: string): string {
   const parts = currentVersion

@@ -99,6 +99,27 @@ import {
   StellarAstrophysicsParams,
 } from './stellarAstrophysics';
 import {
+  PointerPresetId,
+  resolvePointerInteractionRole,
+} from './pointerSystem';
+import {
+  applyMouseWheelAdaptation,
+  DEFAULT_GAMEPAD_CONFIG,
+  DEFAULT_KEY_BINDINGS,
+  DEFAULT_MOUSE_CONFIG,
+  DEFAULT_REMOTE_CONFIG,
+  DEFAULT_TOUCH_CONFIG,
+  GamepadAdaptationConfig,
+  matchesActionKey,
+  matchesSingleKeyEvent,
+  MouseAdaptationConfig,
+  readPrimaryGamepadSnapshot,
+  RemoteAdaptationConfig,
+  resolveGamepadConfig,
+  resolveMouseConfig,
+  TouchAdaptationConfig,
+} from './inputDevices';
+import {
   BlockyRenderAlgorithm,
   clampDdaDensityThreshold,
   clampDdaMaxSteps,
@@ -205,9 +226,12 @@ import {
   EulerianImpactOp,
   GalaxyGenerationOptions,
   GalaxyStyle,
+  GravityFieldSample,
   GravitySandboxEngine,
   GravitySandboxSnapshot,
   GravityScenarioId,
+  HohmannTransferPlan,
+  KeplerianElements,
   LagrangianBody,
   LaunchBodyOptions,
   PlanetArchetype,
@@ -553,6 +577,7 @@ export interface SandboxConfig {
   wireframe: boolean;
   showChunkBounds: boolean;
   debugProbeEnabled: boolean;
+  pointerMode?: PointerPresetId;
   terrainRenderMode: TerrainRenderMode;
   smoothMeshAlgorithm: SmoothMeshAlgorithm;
   blockyRenderAlgorithm: BlockyRenderAlgorithm;
@@ -605,6 +630,7 @@ export interface SandboxConfig {
   showOrbitTrails?: boolean;
   showKeplerOrbits?: boolean;
   gravityTimeScale?: number;
+  gravitySubsteps?: number;
   gravityLaunchSpeedMult?: number;
   gravityLaunchComposition?: BodyComposition;
   gravityLaunchSpectral?: SpectralClass;
@@ -617,6 +643,13 @@ export interface SandboxConfig {
   celestialVoxelMode?: 'all_voxels' | 'solid_voxels' | 'smooth';
   celestialVoxelResolution?: number;
   galaxyGenStyle?: GalaxyStyle;
+  language?: 'zh_CN' | 'en_US' | 'zh_TW' | 'ja_JP' | 'es_ES';
+  keyBindings?: Record<string, string>;
+  gamepadConfig?: GamepadAdaptationConfig;
+  mouseConfig?: MouseAdaptationConfig;
+  touchOverlayConfig?: TouchAdaptationConfig;
+  stylusConfig?: { pressureSensitivity: number; palmRejection: boolean };
+  remoteConfig?: RemoteAdaptationConfig;
 }
 
 function detectSoftwareRenderer(): boolean {
@@ -1371,6 +1404,12 @@ export class PlanetarySandboxEngine {
   private virtualDown = false;
   private activeTouches = new Map<number, { x: number; y: number }>();
   private prevPinchDist = 0;
+  private gamepadMoveX = 0;
+  private gamepadMoveY = 0;
+  private gamepadAscend = false;
+  private gamepadDescend = false;
+  private gamepadSprint = false;
+  private prevGamepadJumpDown = false;
 
   // Biological Multi-Viewpoint Compound Eye Atlas & Optical Composite
   private compoundEyeMicroCamera: THREE.PerspectiveCamera | null = null;
@@ -1424,6 +1463,7 @@ export class PlanetarySandboxEngine {
     wireframe: false,
     showChunkBounds: false,
     debugProbeEnabled: false,
+    pointerMode: 'auto_tool',
     terrainRenderMode: 'smooth',
     smoothMeshAlgorithm: 'marching_cubes',
     blockyRenderAlgorithm: 'triangles',
@@ -1475,6 +1515,7 @@ export class PlanetarySandboxEngine {
     showOrbitTrails: true,
     showKeplerOrbits: true,
     gravityTimeScale: 1.0,
+    gravitySubsteps: 2,
     gravityLaunchSpeedMult: 1.0,
     gravityLaunchComposition: 'silicate',
     gravityLaunchSpectral: 'G',
@@ -1487,6 +1528,13 @@ export class PlanetarySandboxEngine {
     celestialVoxelMode: 'all_voxels',
     celestialVoxelResolution: 14,
     galaxyGenStyle: 'random',
+    language: 'zh_CN',
+    keyBindings: { ...DEFAULT_KEY_BINDINGS },
+    gamepadConfig: { ...DEFAULT_GAMEPAD_CONFIG },
+    mouseConfig: { ...DEFAULT_MOUSE_CONFIG },
+    touchOverlayConfig: { ...DEFAULT_TOUCH_CONFIG },
+    stylusConfig: { pressureSensitivity: 1.0, palmRejection: true },
+    remoteConfig: { ...DEFAULT_REMOTE_CONFIG },
   };
 
   private lastTime = 0;
@@ -6752,15 +6800,17 @@ export class PlanetarySandboxEngine {
     this.prevCorotFrameId = basis.bodyId && basis.corotating ? basis.bodyId : null;
     this.prevCorotAxisAngle = Math.atan2(basis.axisU[2], basis.axisU[0]);
     if (basis.bodyId !== null) {
-      this.gravitySandbox.selectedBodyId = basis.bodyId;
       const body = this.gravitySandbox.bodies.find((b) => b.id === basis.bodyId);
+      if (this.config.cameraMode !== 'orbit') {
+        this.config.cameraMode = 'orbit';
+      }
       if (body) {
-        if (this.config.cameraMode !== 'orbit') {
-          this.config.cameraMode = 'orbit';
-        }
+        this.gravitySandbox.selectedBodyId = basis.bodyId;
         const preferredMin = Math.max(body.radius * 4.5, this.planet.baseRadius * 1.9);
         const preferredMax = Math.max(body.radius * 18, this.planet.baseRadius * 8.5);
         this.orbitDistance = clamp(this.orbitDistance, preferredMin, preferredMax);
+      } else {
+        this.orbitDistance = clamp(this.orbitDistance, this.planet.baseRadius * 1.8, this.planet.baseRadius * 24);
       }
     } else if (this.config.cameraMode === 'orbit') {
       this.orbitDistance = Math.max(this.orbitDistance, this.planet.baseRadius * 2.6);
@@ -6797,6 +6847,84 @@ export class PlanetarySandboxEngine {
     this.refreshGravityVisualizer();
     this.telemetryTimer = 1;
     this.emitTelemetrySnapshot();
+  }
+
+  public applyGravityRTNImpulse(
+    id: string,
+    dvTransverse: number,
+    dvNormal = 0,
+    dvRadial = 0,
+  ): boolean {
+    if (!this.gravitySandbox.applyRTNImpulse(id, dvTransverse, dvNormal, dvRadial)) return false;
+    this.syncGravitySandboxVisuals();
+    this.refreshGravityVisualizer();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+    return true;
+  }
+
+  public computeGravityKeplerian(id: string): KeplerianElements | null {
+    return this.gravitySandbox.computeKeplerianElements(id);
+  }
+
+  public applyGravityKeplerianElements(
+    id: string,
+    patch: Partial<Pick<KeplerianElements, 'a' | 'e' | 'incDeg' | 'omegaBigDeg' | 'omegaSmallDeg' | 'nuDeg'>>,
+  ): boolean {
+    if (!this.gravitySandbox.applyKeplerianElements(id, patch)) return false;
+    this.syncGravitySandboxVisuals();
+    this.refreshGravityVisualizer();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+    return true;
+  }
+
+  public computeGravityHohmann(
+    srcId: string,
+    targetIdOrRadius: string | number,
+  ): HohmannTransferPlan {
+    return this.gravitySandbox.computeHohmannTransfer(srcId, targetIdOrRadius);
+  }
+
+  public executeGravityHohmannBurn(
+    srcId: string,
+    targetIdOrRadius: string | number,
+  ): boolean {
+    if (!this.gravitySandbox.executeHohmannBurn(srcId, targetIdOrRadius)) return false;
+    this.syncGravitySandboxVisuals();
+    this.refreshGravityVisualizer();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+    return true;
+  }
+
+  public triggerGravityBodyShatter(
+    id: string,
+    intensityMult = 1.6,
+    yieldCount = 26,
+  ): boolean {
+    const b = this.gravitySandbox.bodies.find((item) => item.id === id);
+    const sx = b?.x ?? 0;
+    const sy = b?.y ?? 0;
+    const sz = b?.z ?? 0;
+    const sr = b?.radius ?? this.planet.baseRadius * 0.4;
+    if (!this.gravitySandbox.triggerBodyShatterImpact(id, intensityMult, yieldCount)) return false;
+    this.spawnShockwave(sx, sy, sz, 0, 1, 0, Math.max(sr * 3.5, this.planet.baseRadius * 0.8), true, false);
+    this.sound.playExplosion(true);
+    this.syncGravitySandboxVisuals();
+    this.refreshGravityVisualizer();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+    return true;
+  }
+
+  public sampleGravityFieldAt(
+    x: number,
+    y: number,
+    z: number,
+    excludeBodyId?: string,
+  ): GravityFieldSample {
+    return this.gravitySandbox.evaluateEulerianField(x, y, z, excludeBodyId);
   }
 
   public generateGravityGalaxy(opts?: GalaxyGenerationOptions): {
@@ -6964,6 +7092,21 @@ export class PlanetarySandboxEngine {
     this.gravitySandbox.updateSynodicAnalysis();
     this.syncGravitySandboxVisuals();
     this.refreshGravityVisualizer();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+  }
+
+  public debugRebuildSceneAndShaders(): void {
+    this.rebuildAllChunks();
+    if (this.renderer && this.scene && this.camera) {
+      const maybeCompile = (this.renderer as unknown as {
+        compileAsync?: (s: THREE.Scene, c: THREE.Camera) => Promise<void>;
+      }).compileAsync;
+      if (typeof maybeCompile === 'function') {
+        void maybeCompile.call(this.renderer, this.scene, this.camera).catch(() => {});
+      }
+    }
+    this.applyEffectivePixelRatio(true);
     this.telemetryTimer = 1;
     this.emitTelemetrySnapshot();
   }
@@ -11475,6 +11618,24 @@ export class PlanetarySandboxEngine {
     }
   };
 
+  /**
+   * Re-binds the live WebGPU/WebGL canvas and ResizeObserver to a container element
+   * without tearing down or rebuilding the planetary scene (e.g. across Director Mode transitions).
+   */
+  public reattachContainer(nextContainer: HTMLElement | null): void {
+    if (!nextContainer || this.isDisposed) return;
+    this.container = nextContainer;
+    const dom = this.renderer?.domElement;
+    if (dom && dom.parentElement !== nextContainer) {
+      nextContainer.appendChild(dom);
+    }
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver.observe(nextContainer);
+    }
+    this.handleResize();
+  }
+
   public getDirectorHardwareCaps(): {
     maxGpuTextureDim: number;
     webCodecsAvailable: boolean;
@@ -13452,6 +13613,10 @@ export class PlanetarySandboxEngine {
       if (this.sunLight) {
         this.sunLight.intensity = 3.25;
       }
+      if (this.hasWorld) {
+        this.setPlanetRigVisible(true);
+        this.syncGpuVoxelMeshVisibility();
+      }
       this.syncEnvironmentUniforms();
     }
   }
@@ -14695,7 +14860,7 @@ export class PlanetarySandboxEngine {
 
     const code = e.code;
     this.keys.add(code);
-    if (code === 'Space' && !e.repeat) {
+    if (matchesSingleKeyEvent(code, this.config.keyBindings, 'jump') && !e.repeat) {
       if (this.config.cameraMode === 'explorer' || this.config.cameraMode === 'firstPerson') {
         if (this.config.locomotionMode === 'walk_jetpack') {
           this.jumpQueued = true;
@@ -14709,6 +14874,62 @@ export class PlanetarySandboxEngine {
   private handleKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
   };
+
+  private pollGamepadInputs(dt: number): void {
+    if (this.phase !== 'playing' || this.isDomViewportBlocked()) {
+      this.gamepadMoveX = 0;
+      this.gamepadMoveY = 0;
+      this.gamepadAscend = false;
+      this.gamepadDescend = false;
+      this.gamepadSprint = false;
+      this.prevGamepadJumpDown = false;
+      return;
+    }
+    const gCfg = resolveGamepadConfig(this.config.gamepadConfig);
+    const snap = readPrimaryGamepadSnapshot(gCfg);
+    if (!snap.connected) {
+      this.gamepadMoveX = 0;
+      this.gamepadMoveY = 0;
+      this.gamepadAscend = false;
+      this.gamepadDescend = false;
+      this.gamepadSprint = false;
+      this.prevGamepadJumpDown = false;
+      return;
+    }
+
+    const dpadX = (snap.buttons.DPadRight ? 1 : 0) - (snap.buttons.DPadLeft ? 1 : 0);
+    const dpadY = (snap.buttons.DPadUp ? 1 : 0) - (snap.buttons.DPadDown ? 1 : 0);
+    this.gamepadMoveX = clamp(snap.leftStick.x + dpadX, -1, 1);
+    this.gamepadMoveY = clamp(-snap.leftStick.y + dpadY, -1, 1);
+    this.gamepadAscend = Boolean(snap.buttons.A || snap.buttons.RB);
+    this.gamepadDescend = Boolean(snap.buttons.B);
+    this.gamepadSprint = Boolean(snap.buttons.LS || snap.rightTrigger > 0.45);
+
+    const lookScale = 440 * gCfg.sensitivity * dt;
+    if (Math.abs(snap.rightStick.x) > 1e-3 || Math.abs(snap.rightStick.y) > 1e-3) {
+      const rx = snap.rightStick.x * lookScale;
+      const ry = snap.rightStick.y * lookScale * (gCfg.invertY ? -1 : 1);
+      this.nudgeCameraLook(rx, ry);
+    }
+
+    if (snap.leftTrigger > 0.2 && snap.rightTrigger < 0.2) {
+      this.applyZoomDelta(snap.leftTrigger * 8 * dt);
+    } else if (snap.rightTrigger > 0.2 && snap.leftTrigger < 0.2) {
+      this.applyZoomDelta(-snap.rightTrigger * 8 * dt);
+    }
+
+    const jumpDown = Boolean(snap.buttons.A);
+    if (jumpDown && !this.prevGamepadJumpDown) {
+      if (this.config.cameraMode === 'explorer' || this.config.cameraMode === 'firstPerson') {
+        if (this.config.locomotionMode === 'walk_jetpack') {
+          this.jumpQueued = true;
+        }
+      } else if (this.config.cameraMode === 'landing' && this.landingStage === 'landed') {
+        this.landingJumpQueued = true;
+      }
+    }
+    this.prevGamepadJumpDown = jumpDown;
+  }
 
   private handleWindowBlur = (): void => {
     this.keys.clear();
@@ -15173,7 +15394,12 @@ export class PlanetarySandboxEngine {
     if (this.phase !== 'playing') return;
     if (Math.abs(dxPx) < 1e-5 && Math.abs(dyPx) < 1e-5) return;
     this.lastManualLookMs = performance.now();
-    const sens = clamp(this.config.mouseSensitivity ?? 1.0, 0.15, 4.0);
+    const effMouse = resolveMouseConfig({
+      ...(this.config.mouseConfig ?? DEFAULT_MOUSE_CONFIG),
+      sensitivity: this.config.mouseConfig?.sensitivity ?? this.config.mouseSensitivity ?? 1.0,
+    });
+    const sens = clamp(effMouse.sensitivity, 0.15, 4.0);
+    const effDyPx = effMouse.invertY ? -dyPx : dyPx;
     const unlocked = Boolean(this.config.orbitCameraUnlocked);
 
     if (this.config.cameraMode === 'explorer') {
@@ -15189,7 +15415,7 @@ export class PlanetarySandboxEngine {
           ? -0.45
           : -1.28;
       const maxPitch = unlocked ? 1.5 : 1.32;
-      this.camPitch = clamp(this.camPitch + dyPx * 0.005 * sens, minPitch, maxPitch);
+      this.camPitch = clamp(this.camPitch + effDyPx * 0.005 * sens, minPitch, maxPitch);
     } else if (this.config.cameraMode === 'firstPerson') {
       const rot = transportCameraForwardOnSphere(
         [this.playerUp.x, this.playerUp.y, this.playerUp.z],
@@ -15199,14 +15425,14 @@ export class PlanetarySandboxEngine {
       this.explorerCamFwd.set(rot.forward[0], rot.forward[1], rot.forward[2]);
       const minP = unlocked ? -1.54 : -1.42;
       const maxP = unlocked ? 1.54 : 1.48;
-      this.firstPersonPitch = clamp(this.firstPersonPitch - dyPx * 0.0046 * sens, minP, maxP);
+      this.firstPersonPitch = clamp(this.firstPersonPitch - effDyPx * 0.0046 * sens, minP, maxP);
     } else if (this.config.cameraMode === 'orbit') {
       if (unlocked) {
         const res = stepSphericalTrackballBasis(
           [this.orbitDir.x, this.orbitDir.y, this.orbitDir.z],
           [this.orbitUpVec.x, this.orbitUpVec.y, this.orbitUpVec.z],
           dxPx * 0.0055 * sens,
-          dyPx * 0.005 * sens,
+          effDyPx * 0.005 * sens,
         );
         this.orbitDir.set(res.radial[0], res.radial[1], res.radial[2]);
         this.orbitUpVec.set(res.up[0], res.up[1], res.up[2]);
@@ -15214,7 +15440,7 @@ export class PlanetarySandboxEngine {
         this.orbitPitch = Math.asin(clamp(this.orbitDir.y, -1, 1));
       } else {
         this.orbitYaw -= dxPx * 0.0055 * sens;
-        this.orbitPitch = clamp(this.orbitPitch + dyPx * 0.005 * sens, -1.35, 1.35);
+        this.orbitPitch = clamp(this.orbitPitch + effDyPx * 0.005 * sens, -1.35, 1.35);
       }
     } else if (this.config.cameraMode === 'detail') {
       const rot = transportCameraForwardOnSphere(
@@ -15223,7 +15449,7 @@ export class PlanetarySandboxEngine {
         -dxPx * 0.0052 * sens,
       );
       this.detailBasisFwd.set(rot.forward[0], rot.forward[1], rot.forward[2]);
-      this.detailPitch = clamp(this.detailPitch + dyPx * 0.0048 * sens, 0.1, 1.46);
+      this.detailPitch = clamp(this.detailPitch + effDyPx * 0.0048 * sens, 0.1, 1.46);
     } else if (
       this.config.cameraMode === 'perspective' ||
       this.config.cameraMode === 'compoundEye'
@@ -15233,7 +15459,7 @@ export class PlanetarySandboxEngine {
           [this.perspDir.x, this.perspDir.y, this.perspDir.z],
           [this.perspUpVec.x, this.perspUpVec.y, this.perspUpVec.z],
           -dxPx * 0.0055 * sens,
-          dyPx * 0.005 * sens,
+          effDyPx * 0.005 * sens,
         );
         this.perspDir.set(res.radial[0], res.radial[1], res.radial[2]);
         this.perspUpVec.set(res.up[0], res.up[1], res.up[2]);
@@ -15241,7 +15467,7 @@ export class PlanetarySandboxEngine {
         this.perspPitch = Math.asin(clamp(this.perspDir.y, -1, 1));
       } else {
         this.perspYaw += dxPx * 0.0055 * sens;
-        this.perspPitch = clamp(this.perspPitch + dyPx * 0.005 * sens, -1.42, 1.42);
+        this.perspPitch = clamp(this.perspPitch + effDyPx * 0.005 * sens, -1.42, 1.42);
       }
     } else if (this.config.cameraMode === 'landing') {
       if (this.landingStage === 'selecting') {
@@ -15250,7 +15476,7 @@ export class PlanetarySandboxEngine {
             [this.landingOrbitDir.x, this.landingOrbitDir.y, this.landingOrbitDir.z],
             [this.landingOrbitUpVec.x, this.landingOrbitUpVec.y, this.landingOrbitUpVec.z],
             dxPx * 0.0055 * sens,
-            dyPx * 0.005 * sens,
+            effDyPx * 0.005 * sens,
           );
           this.landingOrbitDir.set(res.radial[0], res.radial[1], res.radial[2]);
           this.landingOrbitUpVec.set(res.up[0], res.up[1], res.up[2]);
@@ -15259,7 +15485,7 @@ export class PlanetarySandboxEngine {
         } else {
           this.landingOrbitYaw -= dxPx * 0.0055 * sens;
           this.landingOrbitPitch = clamp(
-            this.landingOrbitPitch + dyPx * 0.005 * sens,
+            this.landingOrbitPitch + effDyPx * 0.005 * sens,
             -1.35,
             1.35,
           );
@@ -15267,7 +15493,7 @@ export class PlanetarySandboxEngine {
       } else if (this.landingStage === 'landed') {
         this.landingFwd.applyAxisAngle(this.landingUp, -dxPx * 0.0042 * sens).normalize();
         const lim = unlocked ? 1.52 : 1.36;
-        this.landingPitch = clamp(this.landingPitch - dyPx * 0.0042 * sens, -lim, lim);
+        this.landingPitch = clamp(this.landingPitch - effDyPx * 0.0042 * sens, -lim, lim);
       }
     } else if (this.config.cameraMode === 'fps') {
       if (unlocked) {
@@ -15275,7 +15501,7 @@ export class PlanetarySandboxEngine {
           [this.fpsFwdVec.x, this.fpsFwdVec.y, this.fpsFwdVec.z],
           [this.fpsUpVec.x, this.fpsUpVec.y, this.fpsUpVec.z],
           -dxPx * 0.0045 * sens,
-          -dyPx * 0.0045 * sens,
+          -effDyPx * 0.0045 * sens,
         );
         this.fpsFwdVec.set(res.forward[0], res.forward[1], res.forward[2]);
         this.fpsUpVec.set(res.up[0], res.up[1], res.up[2]);
@@ -15283,7 +15509,7 @@ export class PlanetarySandboxEngine {
         this.fpsPitch = Math.asin(clamp(this.fpsFwdVec.y, -1, 1));
       } else {
         this.fpsYaw -= dxPx * 0.0045 * sens;
-        this.fpsPitch = clamp(this.fpsPitch - dyPx * 0.0045 * sens, -1.48, 1.48);
+        this.fpsPitch = clamp(this.fpsPitch - effDyPx * 0.0045 * sens, -1.48, 1.48);
       }
     }
   }
@@ -15308,6 +15534,11 @@ export class PlanetarySandboxEngine {
       this.pointerDownPaneId = this.multiViewportPanes.length > 1 ? this.pointerHoverPaneId : null;
     }
 
+    const ptrRole = resolvePointerInteractionRole(this.config.pointerMode);
+    if (ptrRole === 'ui') {
+      return;
+    }
+
     if (this.multiViewportPanes.length > 1 && this.pointerDownPaneId) {
       const targetPane = this.multiViewportPanes.find((p) => p.id === this.pointerDownPaneId);
       if (targetPane && targetPane.viewPreset !== 'active') {
@@ -15315,6 +15546,30 @@ export class PlanetarySandboxEngine {
         this.isDraggingOrbit = true;
         return;
       }
+    }
+
+    if (ptrRole === 'camera') {
+      if (
+        (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') &&
+        (e.button === 1 || (e.button === 0 && e.shiftKey))
+      ) {
+        this.isPanningCamera = true;
+      } else {
+        this.isDraggingOrbit = true;
+      }
+      return;
+    }
+
+    if (ptrRole === 'debug' && (e.button === 0 || e.pointerType === 'touch')) {
+      const probeHit = this.raycastFromPointer(false);
+      if (probeHit.hit) {
+        this.lastHoveredWorldPos = [probeHit.x, probeHit.y, probeHit.z];
+        this.lastProbe = this.planet.probeVoxelCell(probeHit.x, probeHit.y, probeHit.z);
+        this.lastHoveredAttitude = this.sampleAttitudeAt(probeHit.x, probeHit.y, probeHit.z);
+        this.telemetryTimer = 1;
+        this.emitTelemetrySnapshot();
+      }
+      return;
     }
 
     const bhv = this.getActiveToolAttrs().behavior;
@@ -15681,11 +15936,15 @@ export class PlanetarySandboxEngine {
 
   private handleWheel = (e: WheelEvent): void => {
     if (this.phase !== 'playing') return;
+    if (resolvePointerInteractionRole(this.config.pointerMode) === 'ui') {
+      return;
+    }
     if (shouldBlockViewportStartOrWheel(this.isCanvasInputTarget(e.target), this.isDomViewportBlocked())) {
       return;
     }
     e.preventDefault();
     this.updatePointerNDC(e.clientX, e.clientY);
+    const wheelAdjusted = applyMouseWheelAdaptation(e.deltaY, this.config.mouseConfig);
     if (this.multiViewportPanes.length > 1 && this.pointerHoverPaneId) {
       const hoveredPane = this.multiViewportPanes.find(
         (p) => p.id === this.pointerHoverPaneId,
@@ -15695,7 +15954,7 @@ export class PlanetarySandboxEngine {
           this.multiViewportOrthoZoomOverrides.get(hoveredPane.id) ??
           hoveredPane.orthoZoom ??
           1.0;
-        const nextZoom = clamp(curZoom * Math.exp(-e.deltaY * 0.0014), 0.15, 24.0);
+        const nextZoom = clamp(curZoom * Math.exp(-wheelAdjusted * 0.0014), 0.15, 24.0);
         this.multiViewportOrthoZoomOverrides.set(hoveredPane.id, nextZoom);
         this.onPaneAdjustedCb?.(hoveredPane.id, { orthoZoom: Number(nextZoom.toFixed(2)) });
         return;
@@ -15706,13 +15965,13 @@ export class PlanetarySandboxEngine {
       const minDepth = Math.max(this.planet.nativeVoxelSize * 8, 1.5 * scale);
       const maxDepth = Math.max(this.planet.baseRadius * 8.0, 110.0 * scale);
       this.tractorDragDepthDist = clamp(
-        this.tractorDragDepthDist * Math.exp(e.deltaY * 0.0014),
+        this.tractorDragDepthDist * Math.exp(wheelAdjusted * 0.0014),
         minDepth,
         maxDepth,
       );
       return;
     }
-    this.applyZoomDelta(e.deltaY * 0.012);
+    this.applyZoomDelta(wheelAdjusted * 0.012);
   };
 
   private beginTractorBeamDrag(): boolean {
@@ -17192,22 +17451,26 @@ export class PlanetarySandboxEngine {
     this._v1.copy(this.explorerCamFwd);
     this._v2.set(camBasis.right[0], camBasis.right[1], camBasis.right[2]);
 
-    let moveF = this.virtualMoveY;
-    let moveR = this.virtualMoveX;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveF += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveF -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveR += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveR -= 1;
+    let moveF = this.virtualMoveY + this.gamepadMoveY;
+    let moveR = this.virtualMoveX + this.gamepadMoveX;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'forward', ['ArrowUp'])) moveF += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'backward', ['ArrowDown'])) moveF -= 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'right', ['ArrowRight'])) moveR += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'left', ['ArrowLeft'])) moveR -= 1;
     moveF = clamp(moveF, -1, 1);
     moveR = clamp(moveR, -1, 1);
 
     const descendHeld =
-      this.keys.has('ControlLeft') ||
-      this.keys.has('ControlRight') ||
-      this.keys.has('KeyZ') ||
-      this.virtualDown;
-    const ascendHeld = this.keys.has('Space') || this.virtualUp;
-    const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+      matchesActionKey(this.keys, this.config.keyBindings, 'descend', ['ControlRight', 'KeyZ']) ||
+      this.virtualDown ||
+      this.gamepadDescend;
+    const ascendHeld =
+      matchesActionKey(this.keys, this.config.keyBindings, 'jump') ||
+      this.virtualUp ||
+      this.gamepadAscend;
+    const shiftHeld =
+      matchesActionKey(this.keys, this.config.keyBindings, 'sprint', ['ShiftRight']) ||
+      this.gamepadSprint;
 
     this.jetpackActive = false;
 
@@ -17468,17 +17731,25 @@ export class PlanetarySandboxEngine {
       this._v4.set(0, 1, 0);
     }
 
-    let mf = this.virtualMoveY;
-    let mr = this.virtualMoveX;
-    let mu = (this.virtualUp ? 1 : 0) - (this.virtualDown ? 1 : 0);
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) mf += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) mf -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mr += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mr -= 1;
-    if (this.keys.has('Space') || this.keys.has('KeyE')) mu += 1;
-    if (this.keys.has('KeyC') || this.keys.has('KeyQ') || this.keys.has('ControlLeft')) mu -= 1;
+    let mf = this.virtualMoveY + this.gamepadMoveY;
+    let mr = this.virtualMoveX + this.gamepadMoveX;
+    let mu =
+      (this.virtualUp || this.gamepadAscend ? 1 : 0) -
+      (this.virtualDown || this.gamepadDescend ? 1 : 0);
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'forward', ['ArrowUp'])) mf += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'backward', ['ArrowDown'])) mf -= 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'right', ['ArrowRight'])) mr += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'left', ['ArrowLeft'])) mr -= 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'jump', ['KeyE'])) mu += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'descend', ['KeyC', 'KeyQ'])) mu -= 1;
+    mf = clamp(mf, -1, 1);
+    mr = clamp(mr, -1, 1);
 
-    const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 2.2 : 1.0;
+    const boost =
+      matchesActionKey(this.keys, this.config.keyBindings, 'sprint', ['ShiftRight']) ||
+      this.gamepadSprint
+        ? 2.2
+        : 1.0;
     const spd = this.fpsSpeed * boost * clamp(this.config.fpsSpeedMult ?? 1.0, 0.05, 10.0);
 
     this._v3
@@ -17523,12 +17794,14 @@ export class PlanetarySandboxEngine {
   private updateDetailCamera(dt: number): void {
     const scale = this.getPlanetScale();
 
-    let moveF = this.virtualMoveY;
-    let moveR = this.virtualMoveX;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveF += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveF -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveR += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveR -= 1;
+    let moveF = clamp(this.virtualMoveY + this.gamepadMoveY, -1, 1);
+    let moveR = clamp(this.virtualMoveX + this.gamepadMoveX, -1, 1);
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'forward', ['ArrowUp'])) moveF += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'backward', ['ArrowDown'])) moveF -= 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'right', ['ArrowRight'])) moveR += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'left', ['ArrowLeft'])) moveR -= 1;
+    moveF = clamp(moveF, -1, 1);
+    moveR = clamp(moveR, -1, 1);
 
     let keyYaw = 0;
     if (this.keys.has('KeyQ')) keyYaw += 1.6 * dt;
@@ -17636,12 +17909,14 @@ export class PlanetarySandboxEngine {
     this.lastLandingPhysicsMs = 0;
 
     if (this.landingStage === 'selecting') {
-      let yawDelta = this.virtualMoveX;
-      let pitchDelta = this.virtualMoveY;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) yawDelta -= 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) yawDelta += 1;
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) pitchDelta += 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) pitchDelta -= 1;
+      let yawDelta = this.virtualMoveX + this.gamepadMoveX;
+      let pitchDelta = this.virtualMoveY + this.gamepadMoveY;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'left', ['ArrowLeft'])) yawDelta -= 1;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'right', ['ArrowRight'])) yawDelta += 1;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'forward', ['ArrowUp'])) pitchDelta += 1;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'backward', ['ArrowDown'])) pitchDelta -= 1;
+      yawDelta = clamp(yawDelta, -1, 1);
+      pitchDelta = clamp(pitchDelta, -1, 1);
 
       let rx: number;
       let ry: number;
@@ -17752,12 +18027,12 @@ export class PlanetarySandboxEngine {
 
     if (allowPlayerPhysics) {
       const lpT0 = performance.now();
-      let mf = this.virtualMoveY;
-      let mr = this.virtualMoveX;
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) mf += 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) mf -= 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mr += 1;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mr -= 1;
+      let mf = this.virtualMoveY + this.gamepadMoveY;
+      let mr = this.virtualMoveX + this.gamepadMoveX;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'forward', ['ArrowUp'])) mf += 1;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'backward', ['ArrowDown'])) mf -= 1;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'right', ['ArrowRight'])) mr += 1;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'left', ['ArrowLeft'])) mr -= 1;
       mf = clamp(mf, -1, 1);
       mr = clamp(mr, -1, 1);
 
@@ -17767,7 +18042,11 @@ export class PlanetarySandboxEngine {
         .addScaledVector(rightVec, mr);
       if (wish.lengthSq() > 1) wish.normalize();
 
-      const sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1.85 : 1.0;
+      const sprint =
+        matchesActionKey(this.keys, this.config.keyBindings, 'sprint', ['ShiftRight']) ||
+        this.gamepadSprint
+          ? 1.85
+          : 1.0;
       const walkSpd = Math.min(this.fpsSpeed, 14 * scale) * sprint;
 
       const params = this.getGravityParams();
@@ -17867,15 +18146,19 @@ export class PlanetarySandboxEngine {
           .normalize();
     const targetUp = unlocked ? this.perspUpVec : this._v4.set(0, 1, 0);
 
-    let mf = this.virtualMoveY;
-    let mr = this.virtualMoveX;
-    let mu = (this.virtualUp ? 1 : 0) - (this.virtualDown ? 1 : 0);
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) mf += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) mf -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mr += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mr -= 1;
-    if (this.keys.has('Space') || this.keys.has('KeyE')) mu += 1;
-    if (this.keys.has('KeyC') || this.keys.has('KeyQ')) mu -= 1;
+    let mf = this.virtualMoveY + this.gamepadMoveY;
+    let mr = this.virtualMoveX + this.gamepadMoveX;
+    let mu =
+      (this.virtualUp || this.gamepadAscend ? 1 : 0) -
+      (this.virtualDown || this.gamepadDescend ? 1 : 0);
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'forward', ['ArrowUp'])) mf += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'backward', ['ArrowDown'])) mf -= 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'right', ['ArrowRight'])) mr += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'left', ['ArrowLeft'])) mr -= 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'jump', ['KeyE'])) mu += 1;
+    if (matchesActionKey(this.keys, this.config.keyBindings, 'descend', ['KeyC', 'KeyQ'])) mu -= 1;
+    mf = clamp(mf, -1, 1);
+    mr = clamp(mr, -1, 1);
 
     if (Math.abs(mf) > 0.02 || Math.abs(mr) > 0.02 || Math.abs(mu) > 0.02) {
       const fwdHoriz = this._v2
@@ -17985,12 +18268,14 @@ export class PlanetarySandboxEngine {
     }
 
     if (this.config.cameraMode === 'orbit') {
-      let yawDelta = this.virtualMoveX;
-      let pitchDelta = this.virtualMoveY;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) yawDelta -= 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) yawDelta += 1;
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) pitchDelta += 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) pitchDelta -= 1;
+      let yawDelta = this.virtualMoveX + this.gamepadMoveX;
+      let pitchDelta = this.virtualMoveY + this.gamepadMoveY;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'left', ['ArrowLeft'])) yawDelta -= 1;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'right', ['ArrowRight'])) yawDelta += 1;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'forward', ['ArrowUp'])) pitchDelta += 1;
+      if (matchesActionKey(this.keys, this.config.keyBindings, 'backward', ['ArrowDown'])) pitchDelta -= 1;
+      yawDelta = clamp(yawDelta, -1, 1);
+      pitchDelta = clamp(pitchDelta, -1, 1);
 
       let rx: number;
       let ry: number;
@@ -18019,18 +18304,24 @@ export class PlanetarySandboxEngine {
         this.orbitUpVec.set(0, 1, 0);
       }
 
-      const focusId = this.config.lockedFrameBodyId ?? this.config.gravityFocusBodyId;
+      const lockedBasis = this.config.lockedFrameBodyId
+        ? this.gravitySandbox.getLockedFrameBasis()
+        : null;
+      const hasVirtualLock = Boolean(lockedBasis && lockedBasis.bodyId !== null);
+      const focusId = hasVirtualLock ? lockedBasis!.bodyId : this.config.gravityFocusBodyId;
       const focusBody = focusId
         ? this.gravitySandbox.bodies.find((b) => b.id === focusId)
         : undefined;
-      if (!focusBody) {
+
+      if (this.config.lockedFrameBodyId && !hasVirtualLock) {
+        this.config.lockedFrameBodyId = null;
+      }
+      if (!hasVirtualLock && !focusBody) {
         if (this.config.gravityFocusBodyId) this.config.gravityFocusBodyId = null;
-        if (this.config.lockedFrameBodyId) this.config.lockedFrameBodyId = null;
         this.prevCorotFrameId = null;
-      } else if (this.config.lockedFrameBodyId && this.config.frameLockCorotating) {
-        const frameBasis = this.gravitySandbox.getLockedFrameBasis();
-        const curAng = Math.atan2(frameBasis.axisU[2], frameBasis.axisU[0]);
-        if (this.prevCorotFrameId === frameBasis.bodyId) {
+      } else if (hasVirtualLock && this.config.frameLockCorotating && lockedBasis) {
+        const curAng = Math.atan2(lockedBasis.axisU[2], lockedBasis.axisU[0]);
+        if (this.prevCorotFrameId === lockedBasis.bodyId) {
           let dAng = curAng - this.prevCorotAxisAngle;
           while (dAng > Math.PI) dAng -= Math.PI * 2;
           while (dAng < -Math.PI) dAng += Math.PI * 2;
@@ -18042,13 +18333,27 @@ export class PlanetarySandboxEngine {
             rz = cosP * Math.sin(this.orbitYaw);
           }
         }
-        this.prevCorotFrameId = frameBasis.bodyId;
+        this.prevCorotFrameId = lockedBasis.bodyId;
         this.prevCorotAxisAngle = curAng;
       } else {
         this.prevCorotFrameId = null;
       }
 
-      if (focusBody) {
+      if (hasVirtualLock && lockedBasis) {
+        const minOrbitR = focusBody
+          ? Math.max(focusBody.radius * 1.65, 0.35 * scale)
+          : Math.max(0.5 * scale, this.planet.baseRadius * 0.45);
+        if (this.orbitDistance < minOrbitR) {
+          this.orbitDistance = minOrbitR;
+        }
+        const [ox, oy, oz] = lockedBasis.origin;
+        this._v2.set(ox, oy, oz);
+        this._v1.set(
+          ox + this.orbitDistance * rx,
+          oy + this.orbitDistance * ry,
+          oz + this.orbitDistance * rz,
+        );
+      } else if (focusBody) {
         const minOrbitR = Math.max(focusBody.radius * 1.65, 0.35 * scale);
         if (this.orbitDistance < minOrbitR) {
           this.orbitDistance = minOrbitR;
@@ -18504,7 +18809,14 @@ export class PlanetarySandboxEngine {
           } else {
             this.hasGravityAimPreview = false;
           }
-        } else if (this.gravityManipState || this.isTractorDragging || this.isDraggingOrbit) {
+        } else if (
+          this.gravityManipState ||
+          this.isTractorDragging ||
+          this.isDraggingOrbit ||
+          resolvePointerInteractionRole(this.config.pointerMode) === 'ui' ||
+          resolvePointerInteractionRole(this.config.pointerMode) === 'camera' ||
+          resolvePointerInteractionRole(this.config.pointerMode) === 'debug'
+        ) {
           this.brushPreview.visible = false;
           if (!this.gravityManipState) {
             this.hasGravityAimPreview = false;
@@ -18783,18 +19095,29 @@ export class PlanetarySandboxEngine {
       if (this.hasWorld && (this.gravitySandbox.bodies.length > 0 || this.gravitySandbox.fragments.length > 0 || this.gravityMassGridDirty || this.config.showEquipotentials)) {
         const effAtmoG = this.getEffectiveAtmosphere();
         const gravScaleH = this.planet.baseRadius * effAtmoG.scaleHeightRatio;
-        const gDt = simDt * clamp(this.config.gravityTimeScale ?? 1.0, 0.05, 4.0);
-        const elTransfer = this.gravitySandbox.step(
-          gDt,
-          this.planet,
-          effAtmoG.surfacePressureAtm,
-          gravScaleH,
-        );
-        if (elTransfer.impactOps.length > 0 || elTransfer.ablationOps.length > 0 || elTransfer.terrainNeedsMassRefresh) {
+        const gDt = simDt * clamp(this.config.gravityTimeScale ?? 1.0, 0.05, 10.0);
+        const requestedSubsteps = clamp(Math.round(this.config.gravitySubsteps ?? 2), 1, 16);
+        const effectiveSubsteps = Math.max(requestedSubsteps, Math.ceil(gDt / 0.08));
+        const subDt = gDt / effectiveSubsteps;
+        const allImpactOps: EulerianImpactOp[] = [];
+        const allAblationOps: EulerianAblationOp[] = [];
+        let anyMassRefresh = false;
+        for (let gs = 0; gs < effectiveSubsteps; gs++) {
+          const elTransfer = this.gravitySandbox.step(
+            subDt,
+            this.planet,
+            effAtmoG.surfacePressureAtm,
+            gravScaleH,
+          );
+          if (elTransfer.impactOps.length > 0) allImpactOps.push(...elTransfer.impactOps);
+          if (elTransfer.ablationOps.length > 0) allAblationOps.push(...elTransfer.ablationOps);
+          if (elTransfer.terrainNeedsMassRefresh) anyMassRefresh = true;
+        }
+        if (allImpactOps.length > 0 || allAblationOps.length > 0 || anyMassRefresh) {
           this.applyGravityEulerianTransfers(
-            elTransfer.impactOps,
-            elTransfer.ablationOps,
-            elTransfer.terrainNeedsMassRefresh,
+            allImpactOps,
+            allAblationOps,
+            anyMassRefresh,
           );
         }
         if (this.gravityMassGridDirty) {
@@ -18971,17 +19294,18 @@ export class PlanetarySandboxEngine {
       if (hoveredHit && hoveredHit.hit) {
         this.lastHoveredWorldPos = [hoveredHit.x, hoveredHit.y, hoveredHit.z];
         const curBhv = this.getActiveToolAttrs().behavior;
-        if (
+        const ptrRoleHover = resolvePointerInteractionRole(this.config.pointerMode);
+        const liveProbeMode =
           this.config.debugProbeEnabled ||
-          curBhv === 'surveyClinometer' ||
-          curBhv === 'surveyPin'
-        ) {
+          ptrRoleHover === 'debug' ||
+          this.config.pointerMode === 'survey_probe' ||
+          curBhv === 'probe' ||
+          curBhv.startsWith('survey');
+        if (liveProbeMode) {
           this.lastHoveredAttitude = this.sampleAttitudeAt(hoveredHit.x, hoveredHit.y, hoveredHit.z);
+          this.lastProbe = this.planet.probeVoxelCell(hoveredHit.x, hoveredHit.y, hoveredHit.z);
         } else {
           this.lastHoveredAttitude = null;
-        }
-        if (this.config.debugProbeEnabled) {
-          this.lastProbe = this.planet.probeVoxelCell(hoveredHit.x, hoveredHit.y, hoveredHit.z);
         }
         if (this.hoveredVoxVisual) {
           const showHoveredBox =
@@ -19025,7 +19349,8 @@ export class PlanetarySandboxEngine {
 
     this.simStepMsSmooth = this.simStepMsSmooth * 0.85 + simStepMsThisFrame * 0.15;
 
-    // Update Camera & Procedural Visual Markers
+    // Poll hardware gamepad sticks/triggers & update Camera
+    this.pollGamepadInputs(dt);
     this.updateCamera(dt, runPlayerPhys);
     if (runPlayerPhys && this.config.cameraMode === 'landing' && this.landingStage === 'landed') {
       subActive.playerPhysics = true;

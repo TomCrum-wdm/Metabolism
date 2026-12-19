@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
 import {
   Activity,
   ArrowUpFromLine,
@@ -38,9 +38,17 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
+import {
+  getCurrentUiIconStyle,
+  subscribeUiIconStyle,
+  UiIconStyle,
+} from '../engine/persistence';
 import { ToolIconName } from '../engine/toolRegistry';
 
-export const TOOL_ICON_MAP: Record<ToolIconName, React.FC<{ className?: string }>> = {
+export const TOOL_ICON_MAP: Record<
+  ToolIconName,
+  React.FC<React.SVGProps<SVGSVGElement>>
+> = {
   pipette: Pipette,
   radar: Radar,
   pickaxe: Pickaxe,
@@ -114,7 +122,50 @@ export const TOOL_ICON_OPTIONS: ReadonlyArray<{
 export const ToolIcon: React.FC<{
   iconName: ToolIconName;
   className?: string;
-}> = ({ iconName, className }) => {
+  style?: React.CSSProperties;
+  iconStyleOverride?: UiIconStyle;
+}> = ({ iconName, className, style, iconStyleOverride }) => {
+  const globalIconStyle = useSyncExternalStore(
+    subscribeUiIconStyle,
+    getCurrentUiIconStyle,
+    getCurrentUiIconStyle,
+  );
+  const resolvedStyle = iconStyleOverride ?? globalIconStyle;
   const IconComp = TOOL_ICON_MAP[iconName] ?? Wand2;
-  return <IconComp className={className} />;
+
+  if (resolvedStyle === 'square_solid') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        preserveAspectRatio="none"
+        data-tool-solid-svg="true"
+        style={style}
+        className={className}
+        aria-hidden="true"
+      >
+        <rect x="0" y="0" width="24" height="24" rx="0" fill="currentColor" />
+        <rect
+          x="0.5"
+          y="0.5"
+          width="23"
+          height="23"
+          rx="0"
+          fill="none"
+          stroke="rgba(255, 255, 255, 0.24)"
+          strokeWidth="0.75"
+        />
+        <IconComp
+          x={1.8}
+          y={1.8}
+          width={20.4}
+          height={20.4}
+          stroke="#050810"
+          strokeWidth={2.4}
+          fill="rgba(5, 8, 16, 0.22)"
+        />
+      </svg>
+    );
+  }
+
+  return <IconComp className={className} style={style} />;
 };

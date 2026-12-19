@@ -16,7 +16,6 @@ import {
   Droplets,
   ExternalLink,
   Eye,
-  EyeOff,
   FlaskConical,
   Footprints,
   Globe2,
@@ -94,6 +93,16 @@ import { SmartRangeSlider } from './SmartRangeSlider';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppUpdateControl } from './AppUpdateControl';
+import {
+  nextUiButtonDisplayMode,
+  UiButtonDisplayMode,
+  UiIconStyle,
+} from '../engine/persistence';
+import { ButtonDisplayModeControl } from './ButtonDisplayModeControl';
+import {
+  buildExplicitButtonMarkerProps,
+  typesToMarkerColors,
+} from '../engine/buttonColorMarkers';
 import { CompoundEyeControls } from './CompoundEyeControls';
 
 const CAMERA_LABEL: Record<CameraMode, string> = {
@@ -182,6 +191,10 @@ export interface TopCommandBarProps {
   touchEnabled: boolean;
   uiLayoutMode: UiLayoutMode;
   iconOnlyMode?: boolean;
+  buttonDisplayMode?: UiButtonDisplayMode;
+  onChangeButtonDisplayMode?: (mode: UiButtonDisplayMode) => void;
+  iconStyle?: UiIconStyle;
+  onChangeIconStyle?: (style: UiIconStyle) => void;
   newTabUrl: string;
   fullscreenMode?: FullscreenRuntimeMode;
   onToggleFullscreen?: () => void;
@@ -226,6 +239,10 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   touchEnabled,
   uiLayoutMode,
   iconOnlyMode = false,
+  buttonDisplayMode,
+  onChangeButtonDisplayMode,
+  iconStyle,
+  onChangeIconStyle,
   newTabUrl,
   fullscreenMode = 'off',
   onToggleFullscreen,
@@ -255,6 +272,12 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
 }) => {
   const [camMenuOpen, setCamMenuOpen] = useState(false);
   const [renderStyleMenuOpen, setRenderStyleMenuOpen] = useState(false);
+  const displayMode: UiButtonDisplayMode =
+    buttonDisplayMode ?? (iconOnlyMode ? 'icon_only' : 'both');
+  const showBtnIcon = displayMode !== 'text_only';
+  const showBtnText = displayMode !== 'icon_only';
+  const isTextOnly = displayMode === 'text_only';
+  const isIconOnly = displayMode === 'icon_only';
   const backendInfo = telemetry.backendInfo;
   const isDowngraded = backendInfo.isDowngraded || telemetry.backend === 'WebGL2';
   const showBackendAlert = isDowngraded || backendInfo.downgradeSeverity !== 'none';
@@ -484,10 +507,10 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
       </div>
 
       {/* Right: Docked Engineering Command Strip */}
-      <div className="flex flex-wrap items-center gap-1">
-        <OfflineIndicator iconOnly={iconOnlyMode} />
-        <AppUpdateControl compact iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
-        <PWAInstallButton compact iconOnly={iconOnlyMode} launchUrl={newTabUrl} />
+      <div className="flex flex-wrap items-center gap-0">
+        <OfflineIndicator iconOnly={isIconOnly} />
+        <AppUpdateControl compact iconOnly={isIconOnly} launchUrl={newTabUrl} />
+        <PWAInstallButton compact iconOnly={isIconOnly} launchUrl={newTabUrl} />
 
         {onOpenShare && (
           <button
@@ -500,12 +523,13 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onOpenShare();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'companion']))}
             className={`h-7 rounded-xs border border-cyan-500/60 bg-cyan-950/50 hover:bg-cyan-900/70 text-[11px] font-medium text-cyan-100 transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              isIconOnly ? 'w-7 px-0' : 'px-2'
             }`}
           >
-            <Share2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-            {!iconOnlyMode && <span className="hidden xl:inline">分享</span>}
+            {showBtnIcon && <Share2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+            {showBtnText && <span className={isTextOnly ? '' : 'hidden xl:inline'}>分享</span>}
           </button>
         )}
 
@@ -527,52 +551,46 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onToggleFullscreen();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'camera']))}
             className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              isIconOnly ? 'w-7 px-0' : 'px-2'
             } ${
               fullscreenMode !== 'off'
                 ? 'border-emerald-400 bg-emerald-950/75 text-emerald-100'
                 : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-emerald-400/70'
             }`}
           >
-            {fullscreenMode !== 'off' ? (
-              <Minimize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-            )}
-            {!iconOnlyMode && (
-              <span className="hidden xl:inline">
+            {showBtnIcon &&
+              (fullscreenMode !== 'off' ? (
+                <Minimize2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+              ))}
+            {showBtnText && (
+              <span className={isTextOnly ? '' : 'hidden xl:inline'}>
                 {fullscreenMode !== 'off' ? '退出全屏' : '全屏'}
               </span>
             )}
           </button>
         )}
 
-        {onToggleIconOnlyMode && (
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="icon-only-toggle-btn"
-            aria-pressed={iconOnlyMode}
-            title={iconOnlyMode ? '关闭无字仅图标模式 · 恢复文字标签 [F8]' : '开启无字仅图标模式 · 极限节省空间 [F8]'}
-            aria-label="切换无字仅图标模式"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleIconOnlyMode();
+        {(onChangeButtonDisplayMode || onToggleIconOnlyMode) && (
+          <ButtonDisplayModeControl
+            mode={displayMode}
+            onChangeMode={(next) => {
+              if (onChangeButtonDisplayMode) {
+                onChangeButtonDisplayMode(next);
+              } else if (onToggleIconOnlyMode && next !== displayMode) {
+                onToggleIconOnlyMode();
+                if (next === nextUiButtonDisplayMode(nextUiButtonDisplayMode(displayMode))) {
+                  onToggleIconOnlyMode();
+                }
+              }
             }}
-            className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode
-                ? 'w-7 px-0 border-cyan-400 bg-cyan-950/75 text-cyan-200'
-                : 'px-2 border-slate-700/80 bg-[#0d1322] text-slate-300 hover:border-cyan-400/80 hover:text-white'
-            }`}
-          >
-            {iconOnlyMode ? (
-              <Eye className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-            ) : (
-              <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            )}
-            {!iconOnlyMode && <span>无字模式 [F8]</span>}
-          </button>
+            iconStyle={iconStyle}
+            onChangeIconStyle={onChangeIconStyle}
+            testIdPrefix="icon-only-toggle"
+          />
         )}
 
         <div className="relative flex items-center" data-radial-group="camera">
@@ -588,12 +606,13 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
                 cameraMode: NEXT_CAMERA_MODE[config.cameraMode],
               });
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'layout']))}
             className={`h-7 rounded-l-xs border border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              isIconOnly ? 'w-7 px-0' : 'px-2'
             }`}
           >
-            <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            {!iconOnlyMode && <span>{CAMERA_LABEL[config.cameraMode]} [Tab]</span>}
+            {showBtnIcon && <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+            {showBtnText && <span>{CAMERA_LABEL[config.cameraMode]} [Tab]</span>}
           </button>
           <button
             type="button"
@@ -605,6 +624,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               setCamMenuOpen((v) => !v);
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'system']))}
             className="h-7 px-1 rounded-r-xs border border-l-0 border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-slate-300 hover:text-white transition-colors cursor-pointer flex items-center justify-center shrink-0"
           >
             <ChevronDown className="w-3 h-3" />
@@ -613,7 +633,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           {camMenuOpen && (
             <div
               data-testid="camera-mode-menu"
-              className="absolute right-0 top-8 z-30 w-60 rounded-sm border border-slate-700 bg-[#090d18] p-1 shadow-xl flex flex-col gap-0.5"
+              className="absolute right-0 top-8 z-30 w-60 rounded-sm border border-slate-700 bg-[#090d18] p-0 shadow-xl flex flex-col gap-0"
             >
               {CAMERA_MODES.map((m) => {
                 const active = config.cameraMode === m.id;
@@ -652,7 +672,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex items-center gap-0 shrink-0">
           <button
             type="button"
             tabIndex={-1}
@@ -663,16 +683,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onChangeUiLayoutMode(NEXT_UI_LAYOUT_MODE[uiLayoutMode]);
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'render']))}
             className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              isIconOnly ? 'w-7 px-0' : 'px-2'
             } ${
               uiLayoutMode === 'spore'
                 ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
                 : 'border-slate-700/80 bg-[#0d1322] text-cyan-200 hover:border-cyan-400/80'
             }`}
           >
-            <LayoutGrid className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            {!iconOnlyMode && (
+            {showBtnIcon && <LayoutGrid className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+            {showBtnText && (
               <span>{uiLayoutMode === 'spore' ? '融合工坊 [F4]' : 'Spore [F4]'}</span>
             )}
           </button>
@@ -686,16 +707,19 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onChangeUiLayoutMode('studio_pro');
             }}
+            {...buildExplicitButtonMarkerProps(
+              typesToMarkerColors(['layout', 'render', 'cosmos_scale']),
+            )}
             className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              isIconOnly ? 'w-7 px-0' : 'px-2'
             } border-sky-500/60 bg-sky-950/60 hover:bg-sky-900/70 text-sky-100`}
           >
-            <Layers className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-            {!iconOnlyMode && <span>融合工坊</span>}
+            {showBtnIcon && <Layers className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+            {showBtnText && <span>融合工坊</span>}
           </button>
         </div>
 
-        <div className="flex items-center">
+        <div className="flex items-center gap-0">
           <button
             type="button"
             tabIndex={-1}
@@ -711,16 +735,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onUndo();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['history', 'planet_scale']))}
             className={`h-7 rounded-l-xs border text-[11px] font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'px-1.5 min-w-7' : 'px-2'
+              isIconOnly ? 'px-1.5 min-w-7' : 'px-2'
             } ${
               telemetry.canUndo
                 ? 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-sky-400/80 hover:text-white cursor-pointer'
                 : 'border-slate-800/80 bg-[#090d18] text-slate-600 cursor-not-allowed'
             }`}
           >
-            <Undo2 className="w-3.5 h-3.5 shrink-0" />
-            {!iconOnlyMode && <span className="hidden sm:inline">撤销</span>}
+            {showBtnIcon && <Undo2 className="w-3.5 h-3.5 shrink-0" />}
+            {showBtnText && <span className={isTextOnly ? '' : 'hidden sm:inline'}>撤销</span>}
             {telemetry.undoCount > 0 && (
               <span className="font-mono-tabular text-[10px] text-sky-300">
                 {telemetry.undoCount}
@@ -742,16 +767,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onRedo();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['history', 'create']))}
             className={`h-7 rounded-r-xs border border-l-0 text-[11px] font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'px-1.5 min-w-7' : 'px-2'
+              isIconOnly ? 'px-1.5 min-w-7' : 'px-2'
             } ${
               telemetry.canRedo
                 ? 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-emerald-400/80 hover:text-white cursor-pointer'
                 : 'border-slate-800/80 bg-[#090d18] text-slate-600 cursor-not-allowed'
             }`}
           >
-            <Redo2 className="w-3.5 h-3.5 shrink-0" />
-            {!iconOnlyMode && <span className="hidden sm:inline">重做</span>}
+            {showBtnIcon && <Redo2 className="w-3.5 h-3.5 shrink-0" />}
+            {showBtnText && <span className={isTextOnly ? '' : 'hidden sm:inline'}>重做</span>}
             {telemetry.redoCount > 0 && (
               <span className="font-mono-tabular text-[10px] text-emerald-300">
                 {telemetry.redoCount}
@@ -774,8 +800,10 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
                 e.currentTarget.blur();
                 onUpdateConfig({ simPaused: !config.simPaused });
               }}
+              data-active={config.simPaused || partialPaused || undefined}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['sim', 'play']))}
               className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                iconOnlyMode ? 'w-7 px-0' : 'px-2'
+                isIconOnly ? 'w-7 px-0' : 'px-2'
               } ${
                 config.simPaused
                   ? 'border-amber-400 bg-amber-950/60 text-amber-200'
@@ -786,13 +814,13 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             >
               {config.simPaused ? (
                 <>
-                  <Play className="w-3 h-3 shrink-0" />
-                  {!iconOnlyMode && <span>恢复 [K]</span>}
+                  {showBtnIcon && <Play className="w-3 h-3 shrink-0" />}
+                  {showBtnText && <span>恢复 [K]</span>}
                 </>
               ) : (
                 <>
-                  <Pause className="w-3 h-3 shrink-0" />
-                  {!iconOnlyMode && (
+                  {showBtnIcon && <Pause className="w-3 h-3 shrink-0" />}
+                  {showBtnText && (
                     <span>{partialPaused ? `局部 ${enabled}/${total}` : '冻结 [K]'}</span>
                   )}
                 </>
@@ -815,16 +843,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
                 config.terrainRenderMode === 'blocky' ? 'smooth' : 'blocky',
             });
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'planet_scale']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             config.terrainRenderMode === 'blocky'
               ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
-          <Box className="w-3.5 h-3.5 shrink-0" />
-          {!iconOnlyMode && (
+          {showBtnIcon && <Box className="w-3.5 h-3.5 shrink-0" />}
+          {showBtnText && (
             <span>
               {config.terrainRenderMode === 'blocky' ? '方块 [V]' : '方块化 [V]'}
             </span>
@@ -846,16 +875,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               setCamMenuOpen(false);
               setRenderStyleMenuOpen((v) => !v);
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'material']))}
             className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              isIconOnly ? 'w-7 px-0' : 'px-2'
             } ${
               renderStyleMenuOpen
                 ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
                 : 'border-cyan-500/45 bg-[#0d1526] text-cyan-200 hover:border-cyan-400'
             }`}
           >
-            <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            {!iconOnlyMode && (
+            {showBtnIcon && <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+            {showBtnText && (
               <span className="truncate max-w-[168px]">
                 {formatRenderStyleSummary({
                   terrainRenderMode: config.terrainRenderMode,
@@ -865,7 +895,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
                 })}
               </span>
             )}
-            {!iconOnlyMode && <ChevronDown className="w-3 h-3 shrink-0" />}
+            {showBtnText && showBtnIcon && <ChevronDown className="w-3 h-3 shrink-0" />}
           </button>
 
           {renderStyleMenuOpen && (
@@ -907,16 +937,18 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               terrainOverlay: NEXT_OVERLAY[config.terrainOverlay],
             });
           }}
+          data-active={config.terrainOverlay !== 'material' || undefined}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'probe', 'sim']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             config.terrainOverlay !== 'material'
               ? 'border-amber-400 bg-amber-950/70 text-amber-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
-          <Thermometer className="w-3.5 h-3.5 shrink-0" />
-          {!iconOnlyMode && <span>{OVERLAY_LABEL[config.terrainOverlay]} [T]</span>}
+          {showBtnIcon && <Thermometer className="w-3.5 h-3.5 shrink-0" />}
+          {showBtnText && <span>{OVERLAY_LABEL[config.terrainOverlay]} [T]</span>}
         </button>
 
         <button
@@ -930,16 +962,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onToggleSystem();
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'layout']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             systemOpen
               ? 'border-sky-400 bg-sky-950/75 text-sky-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-sky-400/70'
           }`}
         >
-          <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          {!iconOnlyMode && <span>系统设置</span>}
+          {showBtnIcon && <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+          {showBtnText && <span>系统设置</span>}
         </button>
 
         <button
@@ -953,16 +986,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onToggleAtmosPanel();
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['sim', 'render', 'planet_scale']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             atmosPanelOpen
               ? 'border-sky-400 bg-sky-950/70 text-sky-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
-          <Cloud className="w-3.5 h-3.5 shrink-0" />
-          {!iconOnlyMode && <span>大气/云温 [C]</span>}
+          {showBtnIcon && <Cloud className="w-3.5 h-3.5 shrink-0" />}
+          {showBtnText && <span>大气/云温 [C]</span>}
         </button>
 
         <button
@@ -976,16 +1010,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onToggleMetabolism();
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['sim', 'create', 'probe']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             metabolismOpen
               ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-emerald-400/70'
           }`}
         >
-          <FlaskConical className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          {!iconOnlyMode && <span>耗散代谢 [J]</span>}
+          {showBtnIcon && <FlaskConical className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+          {showBtnText && <span>耗散代谢 [J]</span>}
         </button>
 
         <button
@@ -999,16 +1034,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onToggleCompanion();
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['companion', 'play']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             companionOpen || kidSafeGuard
               ? 'border-amber-400 bg-amber-950/70 text-amber-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-amber-400/70'
           }`}
         >
-          <BookOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          {!iconOnlyMode && (
+          {showBtnIcon && <BookOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+          {showBtnText && (
             <span>{kidSafeGuard ? '陪娃·安全锁 [F6]' : '陪娃 [F6]'}</span>
           )}
         </button>
@@ -1024,16 +1060,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onToggleMaps();
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'planet_scale']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             mapsOpen
               ? 'border-cyan-400 bg-cyan-950/70 text-cyan-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
-          <MapIcon className="w-3.5 h-3.5 shrink-0" />
-          {!iconOnlyMode && <span>地图/剖面 [N]</span>}
+          {showBtnIcon && <MapIcon className="w-3.5 h-3.5 shrink-0" />}
+          {showBtnText && <span>地图/剖面 [N]</span>}
         </button>
 
         <button
@@ -1047,21 +1084,24 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onToggleSurvey();
           }}
+          {...buildExplicitButtonMarkerProps(
+            typesToMarkerColors(['probe', 'planet_scale', 'system']),
+          )}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'px-1.5 min-w-7' : 'px-2'
+            isIconOnly ? 'px-1.5 min-w-7' : 'px-2'
           } ${
             surveyOpen
               ? 'border-teal-400 bg-teal-950/70 text-teal-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-teal-400/70'
           }`}
         >
-          <Compass className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-          {!iconOnlyMode && (
+          {showBtnIcon && <Compass className="w-3.5 h-3.5 text-teal-400 shrink-0" />}
+          {showBtnText && (
             <span>
               地质测绘 [U]{surveyBenchmarkCount > 0 ? ` (${surveyBenchmarkCount})` : ''}
             </span>
           )}
-          {iconOnlyMode && surveyBenchmarkCount > 0 && (
+          {isIconOnly && surveyBenchmarkCount > 0 && (
             <span className="font-mono-tabular text-[10px] text-teal-300">
               {surveyBenchmarkCount}
             </span>
@@ -1080,16 +1120,18 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               showGravityVectors: !config.showGravityVectors,
             });
           }}
+          data-active={config.showGravityVectors || undefined}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['cosmos_scale', 'probe']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             config.showGravityVectors
               ? 'border-sky-400 bg-sky-950/60 text-sky-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-300 hover:text-white'
           }`}
         >
-          <Magnet className="w-3.5 h-3.5 shrink-0" />
-          {!iconOnlyMode && <span className="hidden xl:inline">引力场</span>}
+          {showBtnIcon && <Magnet className="w-3.5 h-3.5 shrink-0" />}
+          {showBtnText && <span className={isTextOnly ? '' : 'hidden xl:inline'}>引力场</span>}
         </button>
 
         {onToggleGravity && (
@@ -1104,16 +1146,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onToggleGravity();
             }}
+            {...buildExplicitButtonMarkerProps(typesToMarkerColors(['cosmos_scale', 'sim', 'play']))}
             className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              isIconOnly ? 'w-7 px-0' : 'px-2'
             } ${
               gravityOpen || telemetry.gravitySandbox.bodies.length > 0 || telemetry.gravitySandbox.fragmentCount > 0
                 ? 'border-cyan-400 bg-cyan-950/65 text-cyan-200'
                 : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-cyan-400/70'
             }`}
           >
-            <Orbit className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            {!iconOnlyMode && (
+            {showBtnIcon && <Orbit className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+            {showBtnText && (
               <span>
                 引力沙盘
                 {telemetry.gravitySandbox.bodies.length > 0
@@ -1135,16 +1178,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onToggleTouch();
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'system']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             touchEnabled
               ? 'border-cyan-400 bg-cyan-950/70 text-cyan-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-300 hover:border-slate-500'
           }`}
         >
-          <Hand className="w-3.5 h-3.5 shrink-0" />
-          {!iconOnlyMode && <span>触屏:{touchEnabled ? '开' : '关'}</span>}
+          {showBtnIcon && <Hand className="w-3.5 h-3.5 shrink-0" />}
+          {showBtnText && <span>触屏:{touchEnabled ? '开' : '关'}</span>}
         </button>
 
         <a
@@ -1157,11 +1201,11 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           onClick={onPrepareNewTab}
           title="在新标签页中打开当前星球种子与实时地形/水体状态"
           className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           }`}
         >
-          <ExternalLink className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          {!iconOnlyMode && <span className="hidden lg:inline">新标签页</span>}
+          {showBtnIcon && <ExternalLink className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+          {showBtnText && <span className={isTextOnly ? '' : 'hidden lg:inline'}>新标签页</span>}
         </a>
 
         <button
@@ -1174,12 +1218,15 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onOpenSeedModal();
           }}
+          {...buildExplicitButtonMarkerProps(
+            typesToMarkerColors(['history', 'planet_scale', 'system']),
+          )}
           className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-emerald-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           }`}
         >
-          <Sliders className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          {!iconOnlyMode && <span>种子/存档 [B]</span>}
+          {showBtnIcon && <Sliders className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+          {showBtnText && <span>种子/存档 [B]</span>}
         </button>
 
         <button
@@ -1192,12 +1239,13 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onQuickScreenshot();
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'render']))}
           className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] hover:border-sky-400/80 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           }`}
         >
-          <Aperture className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          {!iconOnlyMode && <span className="hidden xl:inline">截屏 [F10]</span>}
+          {showBtnIcon && <Aperture className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+          {showBtnText && <span className={isTextOnly ? '' : 'hidden xl:inline'}>截屏 [F10]</span>}
         </button>
 
         <button
@@ -1211,16 +1259,17 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onToggleDirector();
           }}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'render', 'play']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             directorOpen
               ? 'border-rose-400 bg-rose-950/70 text-rose-100'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-rose-400/70'
           }`}
         >
-          <Clapperboard className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-          {!iconOnlyMode && <span>导演录制 [F9]</span>}
+          {showBtnIcon && <Clapperboard className="w-3.5 h-3.5 text-rose-400 shrink-0" />}
+          {showBtnText && <span>导演录制 [F9]</span>}
         </button>
 
         <button
@@ -1233,16 +1282,18 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onToggleDebug();
           }}
+          data-active={debugOpen || undefined}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'system', 'render']))}
           className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            isIconOnly ? 'w-7 px-0' : 'px-2'
           } ${
             debugOpen
               ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
               : 'border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500'
           }`}
         >
-          <Terminal className="w-3.5 h-3.5 shrink-0" />
-          {!iconOnlyMode && <span>性能/体素 [F3]</span>}
+          {showBtnIcon && <Terminal className="w-3.5 h-3.5 shrink-0" />}
+          {showBtnText && <span>性能/体素 [F3]</span>}
         </button>
 
         {onToggleArchitecture && (
@@ -1257,16 +1308,19 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               e.currentTarget.blur();
               onToggleArchitecture();
             }}
+            {...buildExplicitButtonMarkerProps(
+              typesToMarkerColors(['system', 'probe', 'cosmos_scale']),
+            )}
             className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+              isIconOnly ? 'w-7 px-0' : 'px-2'
             } ${
               architectureOpen
                 ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
                 : 'border-cyan-500/45 bg-[#0d1526] text-cyan-200 hover:border-cyan-300'
             }`}
           >
-            <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-            {!iconOnlyMode && <span>系统架构</span>}
+            {showBtnIcon && <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+            {showBtnText && <span>系统架构</span>}
           </button>
         )}
 
@@ -1279,13 +1333,19 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onUpdateConfig({ muted: !config.muted });
           }}
-          className="w-7 h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500 transition-colors cursor-pointer flex items-center justify-center shrink-0"
+          data-active={config.muted || undefined}
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'system']))}
+          className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500 transition-colors cursor-pointer flex items-center justify-center shrink-0 text-[11px] ${
+            isTextOnly ? 'px-2' : 'w-7'
+          }`}
         >
-          {config.muted ? (
-            <VolumeX className="w-3.5 h-3.5" />
-          ) : (
-            <Volume2 className="w-3.5 h-3.5" />
-          )}
+          {showBtnIcon &&
+            (config.muted ? (
+              <VolumeX className="w-3.5 h-3.5" />
+            ) : (
+              <Volume2 className="w-3.5 h-3.5" />
+            ))}
+          {isTextOnly && <span>{config.muted ? '静音' : '音量'}</span>}
         </button>
 
         <button
@@ -1298,9 +1358,13 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             e.currentTarget.blur();
             onPause();
           }}
-          className="w-7 h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500 transition-colors cursor-pointer flex items-center justify-center shrink-0"
+          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'sim']))}
+          className={`h-7 rounded-xs border border-slate-700/80 bg-[#0d1322] text-slate-200 hover:border-slate-500 transition-colors cursor-pointer flex items-center justify-center shrink-0 text-[11px] ${
+            isTextOnly ? 'px-2' : 'w-7'
+          }`}
         >
-          <Pause className="w-3.5 h-3.5" />
+          {showBtnIcon && <Pause className="w-3.5 h-3.5" />}
+          {isTextOnly && <span>菜单</span>}
         </button>
       </div>
     </header>
@@ -1314,6 +1378,7 @@ export interface ViewportContextStripProps {
   debugOpen: boolean;
   directorPreviewing: boolean;
   iconOnlyMode?: boolean;
+  buttonDisplayMode?: UiButtonDisplayMode;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
   onVirtualOrthoChange: (x: number, y: number, z: number) => void;
@@ -1340,6 +1405,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
   debugOpen,
   directorPreviewing,
   iconOnlyMode = false,
+  buttonDisplayMode,
   onUpdateConfig,
   onChangeLocomotionMode,
   onVirtualOrthoChange,
@@ -1354,6 +1420,11 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
   onJumpLifecycleEpoch,
   onSetLifecycleParams,
 }) => {
+  const displayMode: UiButtonDisplayMode =
+    buttonDisplayMode ?? (iconOnlyMode ? 'icon_only' : 'both');
+  const showBtnIcon = displayMode !== 'text_only';
+  const showBtnText = displayMode !== 'icon_only';
+  const isIconOnly = displayMode === 'icon_only';
   const [downgradeBannerDismissed, setDowngradeBannerDismissed] = useState(false);
   const [compoundEyePanelOpen, setCompoundEyePanelOpen] = useState(true);
   const backendInfo = telemetry.backendInfo;
@@ -1452,8 +1523,10 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 e.currentTarget.blur();
                 onUpdateConfig({ showCoordGrid: !config.showCoordGrid });
               }}
+              data-active={config.showCoordGrid || undefined}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'planet_scale']))}
               className={`ml-1 h-5 rounded-xs border text-[10px] cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                isIconOnly ? 'w-6 px-0' : 'px-1.5'
               } ${
                 config.showCoordGrid
                   ? 'border-cyan-400 bg-cyan-950/70 text-cyan-200'
@@ -1461,8 +1534,8 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
               }`}
               title="显示/隐藏星球三维经纬坐标网格与极轴"
             >
-              <Grid className="w-2.5 h-2.5 shrink-0" />
-              {!iconOnlyMode && <span>三维经纬网</span>}
+              {showBtnIcon && <Grid className="w-2.5 h-2.5 shrink-0" />}
+              {showBtnText && <span>三维经纬网</span>}
             </button>
 
             <button
@@ -1480,20 +1553,22 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 e.currentTarget.blur();
                 onUpdateConfig({ orbitCameraUnlocked: !config.orbitCameraUnlocked });
               }}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'cosmos_scale']))}
               className={`h-5 rounded-xs border text-[10px] cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                isIconOnly ? 'w-6 px-0' : 'px-1.5'
               } ${
                 config.orbitCameraUnlocked
                   ? 'border-cyan-400 bg-cyan-950/80 text-cyan-100'
                   : 'border-slate-700/80 bg-slate-900/80 text-slate-300 hover:text-white'
               }`}
             >
-              {config.orbitCameraUnlocked ? (
-                <Unlock className="w-2.5 h-2.5 text-cyan-300 shrink-0" />
-              ) : (
-                <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
-              )}
-              {!iconOnlyMode && (
+              {showBtnIcon &&
+                (config.orbitCameraUnlocked ? (
+                  <Unlock className="w-2.5 h-2.5 text-cyan-300 shrink-0" />
+                ) : (
+                  <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                ))}
+              {showBtnText && (
                 <span>{config.orbitCameraUnlocked ? '极点已解锁' : '环绕解锁'}</span>
               )}
             </button>
@@ -1509,16 +1584,17 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 e.currentTarget.blur();
                 onUpdateConfig({ smartCameraEnabled: !(config.smartCameraEnabled ?? true) });
               }}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'play']))}
               className={`h-5 rounded-xs border text-[10px] cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                isIconOnly ? 'w-6 px-0' : 'px-1.5'
               } ${
                 (config.smartCameraEnabled ?? true)
                   ? 'border-sky-400/80 bg-sky-950/70 text-sky-100'
                   : 'border-slate-700/80 bg-slate-900/80 text-slate-400 hover:text-white'
               }`}
             >
-              <Globe2 className="w-2.5 h-2.5 shrink-0" />
-              {!iconOnlyMode && <span>智能相机</span>}
+              {showBtnIcon && <Globe2 className="w-2.5 h-2.5 shrink-0" />}
+              {showBtnText && <span>智能相机</span>}
             </button>
 
             <button
@@ -1532,16 +1608,17 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 e.currentTarget.blur();
                 onUpdateConfig({ showGyroscopeHud: !(config.showGyroscopeHud ?? true) });
               }}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'probe']))}
               className={`h-5 rounded-xs border text-[10px] cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                isIconOnly ? 'w-6 px-0' : 'px-1.5'
               } ${
                 (config.showGyroscopeHud ?? true)
                   ? 'border-emerald-400/80 bg-emerald-950/65 text-emerald-100'
                   : 'border-slate-700/80 bg-slate-900/80 text-slate-400 hover:text-white'
               }`}
             >
-              <Compass className="w-2.5 h-2.5 shrink-0" />
-              {!iconOnlyMode && <span>陀螺仪</span>}
+              {showBtnIcon && <Compass className="w-2.5 h-2.5 shrink-0" />}
+              {showBtnText && <span>陀螺仪</span>}
             </button>
 
             {onLevelHorizon && (
@@ -1555,12 +1632,13 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                   e.currentTarget.blur();
                   onLevelHorizon();
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['camera', 'history']))}
                 className={`h-5 rounded-xs border border-slate-700/80 bg-slate-900/80 hover:border-emerald-400 text-[10px] text-emerald-200 cursor-pointer transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                  iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                  isIconOnly ? 'w-6 px-0' : 'px-1.5'
                 }`}
               >
-                <RotateCcw className="w-2.5 h-2.5 shrink-0" />
-                {!iconOnlyMode && <span>平视</span>}
+                {showBtnIcon && <RotateCcw className="w-2.5 h-2.5 shrink-0" />}
+                {showBtnText && <span>平视</span>}
               </button>
             )}
 
@@ -1568,7 +1646,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
             <div
               data-testid="hud-locomotion-switcher"
               data-radial-group="locomotion"
-              className="flex items-center gap-0.5 border-l border-slate-800 pl-2"
+              className="flex items-center gap-0 border-l border-slate-800 pl-1"
             >
               {LOCOMOTION_MODES.map((m) => {
                 const active = (config.locomotionMode ?? 'walk_jetpack') === m.id;
@@ -1585,22 +1663,24 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                       e.currentTarget.blur();
                       onChangeLocomotionMode(m.id);
                     }}
+                    {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'camera']))}
                     className={`h-5 rounded-xs border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                      iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                      isIconOnly ? 'w-6 px-0' : 'px-1.5'
                     } ${
                       active
                         ? 'border-cyan-400 bg-cyan-950/80 text-white'
                         : 'border-slate-800 bg-slate-900/75 text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {m.id === 'walk_jetpack' ? (
-                      <Footprints className="w-2.5 h-2.5 shrink-0" />
-                    ) : m.id === 'vector_flight' ? (
-                      <Wind className="w-2.5 h-2.5 shrink-0" />
-                    ) : (
-                      <Axis3d className="w-2.5 h-2.5 shrink-0" />
-                    )}
-                    {!iconOnlyMode && <span>{m.shortLabel}</span>}
+                    {showBtnIcon &&
+                      (m.id === 'walk_jetpack' ? (
+                        <Footprints className="w-2.5 h-2.5 shrink-0" />
+                      ) : m.id === 'vector_flight' ? (
+                        <Wind className="w-2.5 h-2.5 shrink-0" />
+                      ) : (
+                        <Axis3d className="w-2.5 h-2.5 shrink-0" />
+                      ))}
+                    {showBtnText && <span>{m.shortLabel}</span>}
                   </button>
                 );
               })}
@@ -1608,7 +1688,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 {formatSpeedMetric(telemetry.playerSpeedMs)}
               </span>
               {(config.locomotionMode ?? 'walk_jetpack') === 'xyz_ortho' && (
-                <div className="hidden xl:flex items-center gap-0.5 pl-1">
+                <div className="hidden xl:flex items-center gap-0 pl-1">
                   {(
                     [
                       { label: '-X', v: [-1, 0, 0] },
@@ -1928,7 +2008,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
             {isDowngraded ? '警告：WebGPU 已降级为 WebGL2 后端' : '警告：WebGPU 运行在受限/软光栅模式'}
           </span>
           <span className="text-[10px] opacity-90">{backendInfo.downgradeReason}</span>
-          <div className="flex items-center gap-1 ml-auto">
+          <div className="flex items-center gap-0 ml-auto">
             <button
               type="button"
               tabIndex={-1}
@@ -2012,6 +2092,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                     key={ep.id}
                     type="button"
                     tabIndex={-1}
+                    data-btn-raw="true"
                     onClick={() => onJumpLifecycleEpoch?.(ep.id)}
                     title={ep.label}
                     className={`w-3 h-2 rounded-[1px] border cursor-pointer transition-colors ${
@@ -2044,7 +2125,7 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
               );
             })()}
 
-            <div className="flex items-center gap-0.5" title="地质时钟演化倍速 (Ga/s)">
+            <div className="flex items-center gap-0" title="地质时钟演化倍速 (Ga/s)">
               {[
                 { label: '暂停', rate: 0 },
                 { label: '0.05Ga/s', rate: 0.05 },
@@ -2200,6 +2281,7 @@ export interface BottomParameterBenchProps {
   studioOpen: boolean;
   dockOpen: boolean;
   iconOnlyMode?: boolean;
+  buttonDisplayMode?: UiButtonDisplayMode;
   onToggleDock: () => void;
   onToggleStudio: () => void;
   onToggleSystem: () => void;
@@ -2215,6 +2297,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
   studioOpen,
   dockOpen,
   iconOnlyMode = false,
+  buttonDisplayMode,
   onToggleDock,
   onToggleStudio,
   onToggleSystem,
@@ -2222,6 +2305,12 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
   onClearWater,
   onResetPlanet,
 }) => {
+  const displayMode: UiButtonDisplayMode =
+    buttonDisplayMode ?? (iconOnlyMode ? 'icon_only' : 'both');
+  const isIconOnly = displayMode === 'icon_only';
+  const showBtnIcon = displayMode !== 'text_only';
+  const showBtnText = displayMode !== 'icon_only';
+
   return (
     <footer
       data-testid="bottom-parameter-bench"
@@ -2230,22 +2319,22 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
       {/* Compact Slim Bench Toggle Bar */}
       <div className="h-6 px-2.5 border-b border-slate-800/80 bg-[#0b101d] flex items-center justify-between gap-2 text-[10px] font-mono-tabular">
         <div className="flex items-center gap-2 min-w-0 truncate text-slate-400">
-          {!iconOnlyMode && (
+          {!isIconOnly && (
             <>
               <span className="text-slate-200 font-medium truncate">{activeTool.name}</span>
               <span aria-hidden="true">·</span>
             </>
           )}
           <span className="truncate">
-            {iconOnlyMode ? 'R ' : '半径 '}
+            {isIconOnly ? 'R ' : '半径 '}
             {(config.brushRadius * activeTool.attributes.radiusMult).toPrecision(3)}m
           </span>
           <span aria-hidden="true">·</span>
           <span className="text-cyan-300 whitespace-nowrap">
-            {iconOnlyMode ? '' : '角色 '}
+            {isIconOnly ? '' : '角色 '}
             {formatPlayerScaleLabel(config.playerScale)}×
           </span>
-          {!iconOnlyMode && telemetry.activePipelines && (
+          {!isIconOnly && telemetry.activePipelines && (
             <span
               data-testid="hud-active-pipelines-summary"
               className="hidden lg:inline text-slate-500 truncate"
@@ -2268,18 +2357,18 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
             onToggleDock();
           }}
           className={`h-5 rounded-xs border border-slate-700/80 bg-[#080c15] text-[10px] text-slate-300 hover:text-white hover:border-slate-500 transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-            iconOnlyMode ? 'w-6 px-0' : 'px-2'
+            isIconOnly ? 'w-6 px-0' : 'px-2'
           }`}
         >
           {dockOpen ? (
             <>
-              <ChevronDown className="w-3 h-3" />
-              {!iconOnlyMode && <span>收起参数台</span>}
+              {showBtnIcon && <ChevronDown className="w-3 h-3" />}
+              {showBtnText && <span>收起参数台</span>}
             </>
           ) : (
             <>
-              <ChevronUp className="w-3 h-3" />
-              {!iconOnlyMode && <span>展开参数台</span>}
+              {showBtnIcon && <ChevronUp className="w-3 h-3" />}
+              {showBtnText && <span>展开参数台</span>}
             </>
           )}
         </button>
@@ -2293,24 +2382,26 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
           {/* Row 1: Active Tool Context & Quick Materials */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[11px] min-w-0">
-              <span
-                className="w-4 h-4 flex items-center justify-center shrink-0"
-                style={{ color: activeTool.attributes.colorHex }}
-                title={activeTool.name}
-              >
-                <ToolIcon iconName={activeTool.iconName} className="w-3.5 h-3.5" />
-              </span>
-              {!iconOnlyMode && (
+              {showBtnIcon && (
+                <span
+                  className="w-4 h-4 flex items-center justify-center shrink-0"
+                  style={{ color: activeTool.attributes.colorHex }}
+                  title={activeTool.name}
+                >
+                  <ToolIcon iconName={activeTool.iconName} className="w-3.5 h-3.5" />
+                </span>
+              )}
+              {showBtnText && (
                 <span className="font-display font-semibold text-white whitespace-nowrap">
                   {activeTool.name}
                 </span>
               )}
-              {!iconOnlyMode && activeTool.keyHint && (
+              {showBtnText && activeTool.keyHint && (
                 <span className="font-mono-tabular text-[10px] text-slate-400 whitespace-nowrap">
                   [{activeTool.keyHint}]
                 </span>
               )}
-              {!iconOnlyMode && (
+              {showBtnText && (
                 <span className="hidden md:inline font-mono-tabular text-[10px] text-slate-400 whitespace-nowrap">
                   {activeTool.attributes.radiusMult.toFixed(1)}×半径 · {activeTool.attributes.strengthMult.toFixed(1)}×强度
                   {activeTool.attributes.thermalDeltaC !== 0 &&
@@ -2327,20 +2418,22 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   e.currentTarget.blur();
                   onToggleStudio();
                 }}
+                data-active={studioOpen || undefined}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'create']))}
                 className={`h-5 rounded-xs border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                  iconOnlyMode ? 'w-6 px-0' : 'px-1.5'
+                  isIconOnly ? 'w-6 px-0' : 'px-1.5'
                 } ${
                   studioOpen
                     ? 'border-sky-400 bg-sky-950/70 text-sky-200'
                     : 'border-slate-700 bg-[#0d1322] text-slate-300 hover:border-sky-400/70 hover:text-white'
                 }`}
               >
-                <SlidersHorizontal className="w-2.5 h-2.5" />
-                {!iconOnlyMode && <span>属性/自定义</span>}
+                {showBtnIcon && <SlidersHorizontal className="w-2.5 h-2.5" />}
+                {showBtnText && <span>属性/自定义</span>}
               </button>
             </div>
 
-            <div className="grid grid-cols-7 gap-1">
+            <div className="grid grid-cols-7 gap-0">
               {EDITOR_MATERIALS.map((mat) => {
                 const active = config.material === mat.id;
                 return (
@@ -2354,19 +2447,24 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                       e.currentTarget.blur();
                       onUpdateConfig({ material: mat.id });
                     }}
+                    data-active={active || undefined}
+                    {...buildExplicitButtonMarkerProps([mat.swatch, '#FB923C'])}
                     className={`h-6 rounded-xs border text-[11px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                      iconOnlyMode ? 'w-6 px-0' : 'px-2'
+                      isIconOnly ? 'w-6 px-0' : 'px-2'
                     } ${
                       active
                         ? 'border-emerald-400 text-white bg-slate-800'
                         : 'border-slate-800 text-slate-400 hover:text-slate-200 bg-[#0d1322]'
                     }`}
                   >
-                    <span
-                      className="w-2.5 h-2.5 rounded-xs shrink-0"
-                      style={{ backgroundColor: mat.swatch }}
-                    />
-                    {!iconOnlyMode && <span>{mat.label}</span>}
+                    {showBtnIcon && (
+                      <span
+                        data-btn-swatch="true"
+                        className="w-2.5 h-2.5 rounded-xs shrink-0"
+                        style={{ backgroundColor: mat.swatch }}
+                      />
+                    )}
+                    {showBtnText && <span>{mat.label}</span>}
                   </button>
                 );
               })}
@@ -2380,7 +2478,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                 className="flex items-center gap-1.5 whitespace-nowrap"
                 title="笔刷半径 (m)"
               >
-                {iconOnlyMode ? (
+                {isIconOnly ? (
                   <Maximize2 className="w-3 h-3 text-slate-400 shrink-0" />
                 ) : (
                   <span className="text-slate-400">笔刷半径</span>
@@ -2413,7 +2511,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                 className="flex items-center gap-1.5 whitespace-nowrap"
                 title="笔刷强度"
               >
-                {iconOnlyMode ? (
+                {isIconOnly ? (
                   <Zap className="w-3 h-3 text-slate-400 shrink-0" />
                 ) : (
                   <span className="text-slate-400">笔刷强度</span>
@@ -2442,7 +2540,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                 className="flex items-center gap-1.5 whitespace-nowrap"
                 title="引力系数 (g)"
               >
-                {iconOnlyMode ? (
+                {isIconOnly ? (
                   <Magnet className="w-3 h-3 text-slate-400 shrink-0" />
                 ) : (
                   <span className="text-slate-400">引力系数</span>
@@ -2471,7 +2569,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                 className="flex items-center gap-1.5 whitespace-nowrap"
                 title="太阳高度角 (°)"
               >
-                {iconOnlyMode ? (
+                {isIconOnly ? (
                   <Sun className="w-3 h-3 text-slate-400 shrink-0" />
                 ) : (
                   <span className="text-slate-400">太阳高度</span>
@@ -2503,7 +2601,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                 className="flex items-center gap-1.5 whitespace-nowrap"
                 title="角色尺度倍率 (×)"
               >
-                {iconOnlyMode ? (
+                {isIconOnly ? (
                   <Footprints className="w-3 h-3 text-slate-400 shrink-0" />
                 ) : (
                   <span className="text-slate-400">角色大小</span>
@@ -2522,7 +2620,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   className="w-24"
                   onChangeValue={(v) => onUpdateConfig({ playerScale: v })}
                 />
-                <div className="hidden xl:grid grid-cols-6 gap-0.5 pl-0.5">
+                <div className="hidden xl:grid grid-cols-6 gap-0 pl-0.5">
                   {QUICK_SCALE_CHIPS.map((chip) => {
                     const isActive =
                       Math.abs(
@@ -2538,6 +2636,10 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                           e.currentTarget.blur();
                           onUpdateConfig({ playerScale: chip.value });
                         }}
+                        data-active={isActive || undefined}
+                        {...buildExplicitButtonMarkerProps(
+                          typesToMarkerColors(['play', 'planet_scale', 'cosmos_scale']),
+                        )}
                         className={`h-5 px-1 rounded-xs border text-[9px] font-mono-tabular cursor-pointer whitespace-nowrap ${
                           isActive
                             ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
@@ -2552,7 +2654,7 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 ml-auto">
+            <div className="flex items-center gap-0 ml-auto">
               <button
                 type="button"
                 tabIndex={-1}
@@ -2562,12 +2664,13 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   e.currentTarget.blur();
                   onToggleSystem();
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['system', 'layout']))}
                 className={`h-7 rounded-xs border border-slate-700 hover:border-sky-400/80 bg-[#0d1322] text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 transition-colors ${
-                  iconOnlyMode ? 'w-7 px-0' : 'px-2.5'
+                  isIconOnly ? 'w-7 px-0' : 'px-2.5'
                 }`}
               >
-                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                {!iconOnlyMode && <span>全局设置</span>}
+                {showBtnIcon && <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />}
+                {showBtnText && <span>全局设置</span>}
               </button>
               <button
                 type="button"
@@ -2578,12 +2681,13 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   e.currentTarget.blur();
                   onClearWater();
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['material', 'danger']))}
                 className={`h-7 rounded-xs border border-slate-700 hover:border-cyan-400/80 bg-[#0d1322] text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 transition-colors ${
-                  iconOnlyMode ? 'w-7 px-0' : 'px-2.5'
+                  isIconOnly ? 'w-7 px-0' : 'px-2.5'
                 }`}
               >
-                <Droplets className="w-3.5 h-3.5 shrink-0" />
-                {!iconOnlyMode && <span>排空水体</span>}
+                {showBtnIcon && <Droplets className="w-3.5 h-3.5 shrink-0" />}
+                {showBtnText && <span>排空水体</span>}
               </button>
               <button
                 type="button"
@@ -2594,12 +2698,13 @@ export const BottomParameterBench: React.FC<BottomParameterBenchProps> = ({
                   e.currentTarget.blur();
                   onResetPlanet();
                 }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['danger', 'planet_scale']))}
                 className={`h-7 rounded-xs border border-slate-700 hover:border-amber-400/80 bg-[#0d1322] text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 transition-colors ${
-                  iconOnlyMode ? 'w-7 px-0' : 'px-2.5'
+                  isIconOnly ? 'w-7 px-0' : 'px-2.5'
                 }`}
               >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                {!iconOnlyMode && <span>随机重置</span>}
+                {showBtnIcon && <RotateCcw className="w-3.5 h-3.5 shrink-0" />}
+                {showBtnText && <span>随机重置</span>}
               </button>
             </div>
           </div>

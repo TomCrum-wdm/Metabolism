@@ -1467,3 +1467,76 @@ export function saveStudioProPrefs(prefs: StoredStudioProPrefs): void {
     // Ignore storage quota errors
   }
 }
+
+export function computeOverflowSplitIndex(
+  itemWidths: ReadonlyArray<number>,
+  availableWidth: number,
+  overflowBtnWidth: number,
+  gapPx = 2,
+): number {
+  const n = itemWidths.length;
+  if (n === 0 || availableWidth <= 0) return 0;
+  let totalAll = 0;
+  for (let i = 0; i < n; i++) {
+    totalAll += itemWidths[i] + (i > 0 ? gapPx : 0);
+  }
+  if (totalAll <= availableWidth) return n;
+
+  const budget = Math.max(0, availableWidth - overflowBtnWidth - gapPx);
+  let acc = 0;
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const next = acc + itemWidths[i] + (i > 0 ? gapPx : 0);
+    if (next <= budget) {
+      acc = next;
+      count++;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+
+export function partitionOverflowWithActive<T>(
+  items: ReadonlyArray<T>,
+  itemWidths: ReadonlyArray<number>,
+  availableWidth: number,
+  overflowBtnWidth: number,
+  activeIndex: number,
+  gapPx = 2,
+): { visible: T[]; overflow: T[] } {
+  const count = computeOverflowSplitIndex(itemWidths, availableWidth, overflowBtnWidth, gapPx);
+  if (count >= items.length) {
+    return { visible: [...items], overflow: [] };
+  }
+  if (activeIndex < 0 || activeIndex >= items.length || activeIndex < count) {
+    return {
+      visible: items.slice(0, count),
+      overflow: items.slice(count),
+    };
+  }
+  const budget = Math.max(0, availableWidth - overflowBtnWidth - gapPx);
+  const activeW = itemWidths[activeIndex] ?? 0;
+  const remBudget = Math.max(0, budget - activeW - gapPx);
+  let acc = 0;
+  const visibleIdx: number[] = [];
+  for (let i = 0; i < items.length; i++) {
+    if (i === activeIndex) continue;
+    const next = acc + (itemWidths[i] ?? 0) + (visibleIdx.length > 0 ? gapPx : 0);
+    if (next <= remBudget) {
+      acc = next;
+      visibleIdx.push(i);
+    } else {
+      break;
+    }
+  }
+  if (activeW <= budget) {
+    visibleIdx.push(activeIndex);
+  }
+  const visibleSet = new Set(visibleIdx);
+  return {
+    visible: items.filter((_, i) => visibleSet.has(i)),
+    overflow: items.filter((_, i) => !visibleSet.has(i)),
+  };
+}
+

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Minimize2 } from 'lucide-react';
 import {
   DEFAULT_BROWSER_ADAPT_CONFIG,
@@ -45,6 +45,19 @@ import {
   SandboxTelemetry,
 } from './engine/webgpuScene';
 import {
+  DEFAULT_GAMEPAD_CONFIG,
+  DEFAULT_KEY_BINDINGS,
+  DEFAULT_MOUSE_CONFIG,
+  DEFAULT_REMOTE_CONFIG,
+  DEFAULT_TOUCH_CONFIG,
+  matchesSingleKeyEvent,
+  resolveGamepadConfig,
+  resolveKeyBindings,
+  resolveMouseConfig,
+  resolveRemoteConfig,
+  resolveTouchConfig,
+} from './engine/inputDevices';
+import {
   AUTOSAVE_SLOT_ID,
   buildNewTabLaunchUrl,
   clearStoredPrefs,
@@ -55,9 +68,17 @@ import {
   listPlanetSavesFromDb,
   loadPlanetFromDb,
   loadStoredPrefs,
+  nextUiButtonDisplayMode,
   PlanetSaveSummary,
+  resolveUiButtonDisplayMode,
+  resolveUiIconStyle,
   savePlanetToDb,
   saveStoredPrefs,
+  setCurrentUiIconStyle,
+  UI_BUTTON_DISPLAY_MODES,
+  UI_ICON_STYLES,
+  UiButtonDisplayMode,
+  UiIconStyle,
   upsertSaveSummaryInList,
 } from './engine/persistence';
 import {
@@ -198,6 +219,27 @@ import {
   setMobileUiActive,
 } from './engine/smartSlider';
 import { shouldBootTitle3DEngine } from './engine/seedTiles';
+import {
+  applyUiElementOverridesToDom,
+  clearAllUiElementOverridesFromDom,
+  createEmptyUiOverride,
+  deriveUiDebugTargetInfo,
+  isUiOverrideModified,
+  loadPointerPrefs,
+  loadUiElementOverrides,
+  pickInspectableUiElement,
+  POINTER_PRESET_MAP,
+  PointerPrefs,
+  PointerPresetDef,
+  resolveEffectivePointerVisual,
+  savePointerPrefs,
+  saveUiElementOverrides,
+  UiDebugTargetInfo,
+  UiElementOverride,
+} from './engine/pointerSystem';
+import { PointerIndicatorOverlay } from './components/PointerIndicatorOverlay';
+import { PointerDebugInspector } from './components/PointerDebugInspector';
+import { installGlobalButtonMarkerObserver } from './engine/buttonColorMarkers';
 
 const NEXT_CAMERA: Record<CameraMode, CameraMode> = {
   explorer: 'firstPerson',
@@ -332,6 +374,16 @@ function buildInitialConfig(initialRadius?: number): SandboxConfig {
     gravityTimeScale: 1.0,
     gravityLaunchSpeedMult: 1.0,
     gravityLaunchComposition: 'silicate',
+    pointerMode: loadPointerPrefs().presetId,
+    keyBindings: resolveKeyBindings(prefs.keyBindings),
+    gamepadConfig: resolveGamepadConfig(prefs.gamepadConfig),
+    mouseConfig: resolveMouseConfig({
+      ...(prefs.mouseConfig ?? DEFAULT_MOUSE_CONFIG),
+      sensitivity: prefs.mouseConfig?.sensitivity ?? prefs.mouseSensitivity ?? 1.0,
+    }),
+    touchOverlayConfig: resolveTouchConfig(prefs.touchOverlayConfig),
+    stylusConfig: prefs.stylusConfig ?? { pressureSensitivity: 1.0, palmRejection: true },
+    remoteConfig: resolveRemoteConfig(prefs.remoteConfig),
   };
 }
 
@@ -522,9 +574,18 @@ export default function App() {
   const [uiLayoutMode, setUiLayoutMode] = useState<UiLayoutMode>(
     () => loadStoredPrefs().uiLayoutMode ?? 'workstation',
   );
-  const [iconOnlyMode, setIconOnlyMode] = useState<boolean>(
-    () => loadStoredPrefs().iconOnlyMode ?? false,
+  const [buttonDisplayMode, setButtonDisplayMode] = useState<UiButtonDisplayMode>(() => {
+    const stored = loadStoredPrefs();
+    return resolveUiButtonDisplayMode(stored.buttonDisplayMode, stored.iconOnlyMode);
+  });
+  const [iconStyle, setIconStyle] = useState<UiIconStyle>(() =>
+    resolveUiIconStyle(loadStoredPrefs().iconStyle),
   );
+  const iconOnlyMode = buttonDisplayMode === 'icon_only';
+
+  useLayoutEffect(() => {
+    setCurrentUiIconStyle(iconStyle);
+  }, [iconStyle]);
   const [gyroMinimalMode, setGyroMinimalMode] = useState<boolean>(
     () => loadStoredPrefs().gyroMinimalMode ?? false,
   );
@@ -567,6 +628,13 @@ export default function App() {
   const [companionProgress, setCompanionProgress] = useState<CompanionProgress>(
     () => loadCompanionProgress(),
   );
+  const [pointerPrefs, setPointerPrefs] = useState<PointerPrefs>(() => loadPointerPrefs());
+  const [debugInspectorOpen, setDebugInspectorOpen] = useState(false);
+  const [debugPickModeActive, setDebugPickModeActive] = useState(true);
+  const [selectedDebugTarget, setSelectedDebugTarget] = useState<UiDebugTargetInfo | null>(null);
+  const [uiOverrides, setUiOverrides] = useState<Record<string, UiElementOverride>>(() =>
+    loadUiElementOverrides(),
+  );
 
   const notifyPrecisionToast = useCallback((msg: string) => {
     setShotToast(msg);
@@ -577,6 +645,18 @@ export default function App() {
     config.browserAdapt,
     notifyPrecisionToast,
   );
+
+  // Guarantee the live WebGPU canvas stays attached & properly sized across Director Mode transitions
+  const directorPinnedLayout =
+    phase === 'playing' && directorOpen && Boolean(directorProgramRect);
+  useLayoutEffect(() => {
+    if (!engineBootRequested) return;
+    const engine = engineRef.current;
+    const container = mountRef.current;
+    if (engine && container) {
+      engine.reattachContainer(container);
+    }
+  }, [engineBootRequested, directorOpen, directorPinnedLayout, directorProgramRect]);
 
   // Responsive viewport & strict 1:1 square stage tracking
   const mainRef = useRef<HTMLElement | null>(null);
@@ -625,6 +705,13 @@ export default function App() {
     };
   }, []);
 
+  // Automatically equip every UI button with typed semantic multi-color outer contours
+  useEffect(() => {
+    const target = mainRef.current ?? document.getElementById('root');
+    if (!target) return;
+    return installGlobalButtonMarkerObserver(target);
+  }, []);
+
   const layoutPlan = useMemo(
     () =>
       computeResponsiveWorkspaceLayout({
@@ -663,6 +750,14 @@ export default function App() {
     iconOnlyMode,
     mobileIconOnlyOverride,
   );
+  const effectiveButtonDisplayMode: UiButtonDisplayMode =
+    isMobileUi && mobileIconOnlyOverride !== null
+      ? mobileIconOnlyOverride
+        ? 'icon_only'
+        : buttonDisplayMode === 'text_only'
+          ? 'text_only'
+          : 'both'
+      : buttonDisplayMode;
 
   useEffect(() => {
     const stageEl = stageBoxRef.current;
@@ -960,6 +1055,8 @@ export default function App() {
       uiLayoutMode,
       locomotionMode: config.locomotionMode,
       iconOnlyMode,
+      buttonDisplayMode,
+      iconStyle,
       orbitCameraUnlocked: config.orbitCameraUnlocked ?? false,
       smartCameraEnabled: config.smartCameraEnabled ?? true,
       showGyroscopeHud: config.showGyroscopeHud ?? true,
@@ -983,6 +1080,12 @@ export default function App() {
       ssfrBlurRadius: config.ssfrBlurRadius,
       metaballIsoLevel: config.metaballIsoLevel,
       compoundEye: clampCompoundEyeConfig(config.compoundEye),
+      keyBindings: resolveKeyBindings(config.keyBindings),
+      gamepadConfig: resolveGamepadConfig(config.gamepadConfig),
+      mouseConfig: resolveMouseConfig(config.mouseConfig),
+      touchOverlayConfig: resolveTouchConfig(config.touchOverlayConfig),
+      stylusConfig: config.stylusConfig,
+      remoteConfig: resolveRemoteConfig(config.remoteConfig),
     });
   }, [
     autoSaveEnabled,
@@ -994,6 +1097,8 @@ export default function App() {
     workspaceDensity,
     uiLayoutMode,
     iconOnlyMode,
+    buttonDisplayMode,
+    iconStyle,
     gyroMinimalMode,
     gyroHudOffset,
     config.gravityScale,
@@ -1035,6 +1140,12 @@ export default function App() {
     config.isoSurfaceLevel,
     config.ssfrBlurRadius,
     config.metaballIsoLevel,
+    config.keyBindings,
+    config.gamepadConfig,
+    config.mouseConfig,
+    config.touchOverlayConfig,
+    config.stylusConfig,
+    config.remoteConfig,
     browserAdapt.adaptConfig,
   ]);
 
@@ -1204,11 +1315,27 @@ export default function App() {
 
 
   const handleUpdateConfig = useCallback((partial: Partial<SandboxConfig>) => {
-    const next = { ...configRef.current, ...partial };
+    const prev = configRef.current;
+    const next: SandboxConfig = { ...prev, ...partial };
+    if (partial.mouseConfig && partial.mouseSensitivity === undefined) {
+      next.mouseSensitivity = partial.mouseConfig.sensitivity;
+    } else if (partial.mouseSensitivity !== undefined && !partial.mouseConfig) {
+      next.mouseConfig = {
+        ...resolveMouseConfig(prev.mouseConfig),
+        sensitivity: partial.mouseSensitivity,
+      };
+    }
     configRef.current = next;
     setConfig(next);
     engineRef.current?.updateConfig(next);
   }, []);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.dataset.tsRemoteFocus =
+        (config.remoteConfig?.focusRing ?? true) ? 'true' : 'false';
+    }
+  }, [config.remoteConfig?.focusRing]);
 
   const handleSelectTool = useCallback(
     (toolDef: PlanetToolDef) => {
@@ -1237,6 +1364,146 @@ export default function App() {
     },
     [customTools, handleSelectTool, toolOverrides],
   );
+
+  const handleUpdatePointerPrefs = useCallback(
+    (partial: Partial<PointerPrefs>) => {
+      setPointerPrefs((prev) => {
+        const next: PointerPrefs = { ...prev, ...partial };
+        savePointerPrefs(next);
+        return next;
+      });
+      if (partial.presetId) {
+        handleUpdateConfig({ pointerMode: partial.presetId });
+      }
+    },
+    [handleUpdateConfig],
+  );
+
+  const handleSelectPointerPreset = useCallback(
+    (preset: PointerPresetDef) => {
+      setPointerPrefs((prev) => {
+        const next: PointerPrefs = { ...prev, enabled: true, presetId: preset.id };
+        savePointerPrefs(next);
+        return next;
+      });
+      handleUpdateConfig({
+        pointerMode: preset.id,
+        ...(preset.id === 'debug_inspector' || preset.id === 'survey_probe'
+          ? { debugProbeEnabled: true }
+          : {}),
+      });
+      if (preset.suggestedToolId) {
+        handleSelectToolById(preset.suggestedToolId);
+      }
+      if (preset.id === 'debug_inspector') {
+        setDebugPickModeActive(true);
+        setDebugInspectorOpen(true);
+      } else {
+        setDebugPickModeActive(false);
+      }
+      notifyPrecisionToast(`已切换指针：${preset.label}`);
+    },
+    [handleSelectToolById, handleUpdateConfig, notifyPrecisionToast],
+  );
+
+  const handleUpdateUiOverride = useCallback(
+    (selectorKey: string, label: string, partial: Partial<UiElementOverride>) => {
+      setUiOverrides((prev) => {
+        const cur = prev[selectorKey] ?? createEmptyUiOverride(selectorKey, label);
+        const updated: UiElementOverride = {
+          ...cur,
+          ...partial,
+          label: label || cur.label,
+        };
+        const next = { ...prev };
+        if (isUiOverrideModified(updated)) {
+          next[selectorKey] = updated;
+        } else {
+          delete next[selectorKey];
+        }
+        saveUiElementOverrides(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleResetUiOverride = useCallback((selectorKey: string) => {
+    setUiOverrides((prev) => {
+      const next = { ...prev };
+      delete next[selectorKey];
+      saveUiElementOverrides(next);
+      return next;
+    });
+  }, []);
+
+  const handleClearAllUiOverrides = useCallback(() => {
+    setUiOverrides({});
+    saveUiElementOverrides({});
+    clearAllUiElementOverridesFromDom();
+    notifyPrecisionToast('已恢复全部被修改/隐藏的 UI 界面元素');
+  }, [notifyPrecisionToast]);
+
+  // Apply persistent UI overrides across layout / phase / tab switches
+  useEffect(() => {
+    applyUiElementOverridesToDom(uiOverrides);
+  }, [
+    uiOverrides,
+    phase,
+    uiLayoutMode,
+    rightTab,
+    leftDockOpen,
+    paletteExpanded,
+    dockOpen,
+    directorOpen,
+    mapsOpen,
+    seedModalOpen,
+    architectureOpen,
+  ]);
+
+  // Intercept UI clicks in capture phase when Debug Pointer / UI Pick Mode is active
+  useEffect(() => {
+    const isDebugPicking =
+      phase === 'playing' &&
+      pointerPrefs.enabled &&
+      (resolveEffectivePointerVisual(pointerPrefs.presetId, activeTool).interactionRole === 'debug' ||
+        (debugInspectorOpen && debugPickModeActive));
+
+    if (!isDebugPicking) return;
+
+    const onCapturePointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const picked = pickInspectableUiElement(e.target);
+      if (!picked) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    const onCaptureClick = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      const picked = pickInspectableUiElement(e.target);
+      if (!picked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const info = deriveUiDebugTargetInfo(picked);
+      setSelectedDebugTarget(info);
+      setDebugInspectorOpen(true);
+    };
+
+    window.addEventListener('pointerdown', onCapturePointerDown, true);
+    window.addEventListener('click', onCaptureClick, true);
+    return () => {
+      window.removeEventListener('pointerdown', onCapturePointerDown, true);
+      window.removeEventListener('click', onCaptureClick, true);
+    };
+  }, [
+    activeTool,
+    debugInspectorOpen,
+    debugPickModeActive,
+    phase,
+    pointerPrefs.enabled,
+    pointerPrefs.presetId,
+  ]);
 
   const handleUpdateActiveAttributes = useCallback(
     (partial: Partial<ToolAttributes>) => {
@@ -1339,11 +1606,53 @@ export default function App() {
     setDockOpen(true);
     setWorkspaceDensity('standard');
     setUiLayoutMode('workstation');
-    setIconOnlyMode(false);
+    setButtonDisplayMode('both');
+    setIconStyle('outline');
+    setCurrentUiIconStyle('outline');
     setMobileIconOnlyOverride(null);
     setMobileWidgetRackOpen(true);
+    const defaultPtr = loadPointerPrefs();
+    savePointerPrefs({
+      ...defaultPtr,
+      enabled: true,
+      presetId: 'auto_tool',
+      hideOsCursorOnCanvas: true,
+      autoSwitchUiOnHover: true,
+      uiCursorStyle: 'aerospace_prism',
+      accentColor: '#38BDF8',
+      clickRipple: true,
+      showReadout: true,
+      showTagArcs: true,
+      scale: 1,
+      opacity: 0.96,
+    });
+    setPointerPrefs(loadPointerPrefs());
+    setUiOverrides({});
+    saveUiElementOverrides({});
+    clearAllUiElementOverridesFromDom();
+    setSelectedDebugTarget(null);
+    setDebugInspectorOpen(false);
     setShotToast('已恢复全局默认系统设置');
     window.setTimeout(() => setShotToast(null), 2200);
+  }, []);
+
+  const handleChangeIconStyle = useCallback((nextStyle: UiIconStyle) => {
+    setIconStyle(nextStyle);
+    setCurrentUiIconStyle(nextStyle);
+    const meta = UI_ICON_STYLES.find((s) => s.id === nextStyle) ?? UI_ICON_STYLES[0];
+    setShotToast(`图标风格：${meta.label}`);
+    window.setTimeout(() => setShotToast(null), 1900);
+  }, []);
+
+  const handleChangeButtonDisplayMode = useCallback((nextMode: UiButtonDisplayMode) => {
+    setButtonDisplayMode(nextMode);
+    if (isMobileUiRef.current) {
+      setMobileIconOnlyOverride(nextMode === 'icon_only');
+    }
+    const meta =
+      UI_BUTTON_DISPLAY_MODES.find((m) => m.id === nextMode) ?? UI_BUTTON_DISPLAY_MODES[2];
+    setShotToast(`按钮显示模式：${meta.label} [F8]`);
+    window.setTimeout(() => setShotToast(null), 1900);
   }, []);
 
   const handleToggleIconOnlyMode = useCallback(() => {
@@ -1351,15 +1660,17 @@ export default function App() {
       setMobileIconOnlyOverride((prev) => {
         const curEffective = prev ?? true;
         const next = !curEffective;
-        setShotToast(next ? '已开启移动端无字模式 [F8]' : '已显示移动端文字标签 [F8]');
+        setButtonDisplayMode(next ? 'icon_only' : 'both');
+        setShotToast(next ? '已开启移动端仅图标模式 [F8]' : '已显示移动端文字标签 [F8]');
         window.setTimeout(() => setShotToast(null), 1900);
         return next;
       });
       return;
     }
-    setIconOnlyMode((prev) => {
-      const next = !prev;
-      setShotToast(next ? '已开启无字仅图标模式 [F8]' : '已关闭无字仅图标模式 [F8]');
+    setButtonDisplayMode((prev) => {
+      const next = nextUiButtonDisplayMode(prev);
+      const meta = UI_BUTTON_DISPLAY_MODES.find((m) => m.id === next) ?? UI_BUTTON_DISPLAY_MODES[2];
+      setShotToast(`按钮显示模式：${meta.label} [F8]`);
       window.setTimeout(() => setShotToast(null), 1900);
       return next;
     });
@@ -1843,6 +2154,7 @@ export default function App() {
       }
 
       if (e.code === 'F9') {
+        if (e.defaultPrevented) return;
         e.preventDefault();
         setDirectorOpen((prev) => {
           const next = !prev;
@@ -1852,8 +2164,13 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (directorOpen && e.code === 'KeyP') return;
+      const isCustomPauseKey = matchesSingleKeyEvent(
+        e.code,
+        configRef.current.keyBindings,
+        'pause',
+      );
+      if (e.code === 'Escape' || isCustomPauseKey) {
+        if (directorOpen && e.code !== 'Escape') return;
         e.preventDefault();
         if (directorPreviewing && e.code === 'Escape') {
           handleStopDirectorPreview();
@@ -1983,12 +2300,16 @@ export default function App() {
         handleSelectToolById('drain');
       } else if (e.code === 'KeyY') {
         handleSelectToolById('tractorBeam');
-      } else if (e.code === 'Tab') {
+      } else if (
+        matchesSingleKeyEvent(e.code, configRef.current.keyBindings, 'cameraMode')
+      ) {
         e.preventDefault();
         handleUpdateConfig({
           cameraMode: NEXT_CAMERA[configRef.current.cameraMode],
         });
-      } else if (e.code === 'KeyF') {
+      } else if (
+        matchesSingleKeyEvent(e.code, configRef.current.keyBindings, 'focus')
+      ) {
         if (
           configRef.current.cameraMode === 'detail' ||
           configRef.current.cameraMode === 'perspective' ||
@@ -2035,10 +2356,14 @@ export default function App() {
             : '已恢复常规极点俯仰限位 [O]',
         );
         window.setTimeout(() => setShotToast(null), 2100);
-      } else if (e.code === 'Backslash' && !e.ctrlKey && !e.metaKey) {
+      } else if (
+        matchesSingleKeyEvent(e.code, configRef.current.keyBindings, 'levelHorizon') &&
+        !e.ctrlKey &&
+        !e.metaKey
+      ) {
         e.preventDefault();
         engineRef.current?.levelCameraHorizon();
-        setShotToast('已一键平视归正地平线 [\\]');
+        setShotToast('已一键平视归正地平线');
         window.setTimeout(() => setShotToast(null), 1700);
       } else if (e.code === 'F7') {
         e.preventDefault();
@@ -2171,6 +2496,10 @@ export default function App() {
       workspaceDensity={workspaceDensity}
       uiLayoutMode={uiLayoutMode}
       iconOnlyMode={effectiveIconOnlyMode}
+      buttonDisplayMode={effectiveButtonDisplayMode}
+      onChangeButtonDisplayMode={handleChangeButtonDisplayMode}
+      iconStyle={iconStyle}
+      onChangeIconStyle={handleChangeIconStyle}
       newTabUrl={newTabUrl}
       browserCaps={browserAdapt.capabilities}
       fullscreenMode={browserAdapt.fullscreenMode}
@@ -2187,11 +2516,61 @@ export default function App() {
       onResetAllDefaults={handleResetAllDefaults}
       onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
       onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
+      pointerPrefs={pointerPrefs}
+      onUpdatePointerPrefs={handleUpdatePointerPrefs}
+      onSelectPointerPreset={handleSelectPointerPreset}
       onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
       onToggleZenViewport={() => void browserAdapt.toggleZenViewport()}
       onOpenShareModal={() => setShareModalOpen(true)}
       onOpenCompanion={() => selectRightTab('companion')}
       onClose={onCloseCallback}
+    />
+  );
+
+  const renderGravityInspector = (): React.ReactNode => (
+    <GravitySandboxPanel
+      snapshot={
+        telemetry.gravitySandbox ?? engineRef.current?.getGravitySnapshot() ?? INITIAL_TELEMETRY.gravitySandbox
+      }
+      telemetry={telemetry}
+      config={config}
+      onUpdateConfig={handleUpdateConfig}
+      onLoadScenario={(sc) => engineRef.current?.loadGravityScenario(sc)}
+      onGenerateGalaxy={(opts) => engineRef.current?.generateGravityGalaxy(opts)}
+      onUpdateBodyState={(id, patch) => engineRef.current?.updateGravityBodyState(id, patch)}
+      onLaunchBody={(opts) => engineRef.current?.launchGravityBody(opts)}
+      onSpawnSwarm={(x, y, z, count, spread, comp, boost) =>
+        engineRef.current?.spawnGravityAccretionSwarm(x, y, z, count, spread, comp, boost)
+      }
+      onClearSandbox={() => engineRef.current?.clearGravitySandbox()}
+      onSelectBody={(id) => engineRef.current?.selectGravityBody(id)}
+      onFocusBody={(id) => engineRef.current?.focusGravityBody(id)}
+      onEvolveBody={(id) => engineRef.current?.evolveGravityBody(id)}
+      onRemoveBody={(id) => engineRef.current?.removeGravityBody(id)}
+      onCircularizeBody={(id) => engineRef.current?.circularizeGravityBody(id)}
+      onLockFrame={(id, corot) => engineRef.current?.lockGravityFrame(id, corot)}
+      onRebuildMassGrid={() => engineRef.current?.rebuildEulerianMassGrid()}
+      onSelectLaunchTool={(toolId) => {
+        const found = resolveToolDefinition(toolId, customTools, toolOverrides);
+        handleSelectTool(found);
+      }}
+      onApplyRTNImpulse={(id, dvT, dvN, dvR) =>
+        engineRef.current?.applyGravityRTNImpulse(id, dvT, dvN, dvR)
+      }
+      onComputeKeplerian={(id) => engineRef.current?.computeGravityKeplerian(id) ?? null}
+      onApplyKeplerian={(id, patch) => engineRef.current?.applyGravityKeplerianElements(id, patch)}
+      onComputeHohmann={
+        engineRef.current
+          ? (srcId, target) => engineRef.current!.computeGravityHohmann(srcId, target)
+          : undefined
+      }
+      onExecuteHohmann={(srcId, target) =>
+        engineRef.current?.executeGravityHohmannBurn(srcId, target)
+      }
+      onTriggerShatter={(id, intensity, yieldCount) =>
+        engineRef.current?.triggerGravityBodyShatter(id, intensity, yieldCount)
+      }
+      onClose={() => setRightTab(null)}
     />
   );
 
@@ -2217,36 +2596,7 @@ export default function App() {
     }
 
     if (rightTab === 'gravity') {
-      return (
-        <GravitySandboxPanel
-          snapshot={
-            telemetry.gravitySandbox ?? engineRef.current?.getGravitySnapshot() ?? INITIAL_TELEMETRY.gravitySandbox
-          }
-          telemetry={telemetry}
-          config={config}
-          onUpdateConfig={handleUpdateConfig}
-          onLoadScenario={(sc) => engineRef.current?.loadGravityScenario(sc)}
-          onGenerateGalaxy={(opts) => engineRef.current?.generateGravityGalaxy(opts)}
-          onUpdateBodyState={(id, patch) => engineRef.current?.updateGravityBodyState(id, patch)}
-          onLaunchBody={(opts) => engineRef.current?.launchGravityBody(opts)}
-          onSpawnSwarm={(x, y, z, count, spread, comp, boost) =>
-            engineRef.current?.spawnGravityAccretionSwarm(x, y, z, count, spread, comp, boost)
-          }
-          onClearSandbox={() => engineRef.current?.clearGravitySandbox()}
-          onSelectBody={(id) => engineRef.current?.selectGravityBody(id)}
-          onFocusBody={(id) => engineRef.current?.focusGravityBody(id)}
-          onEvolveBody={(id) => engineRef.current?.evolveGravityBody(id)}
-          onRemoveBody={(id) => engineRef.current?.removeGravityBody(id)}
-          onCircularizeBody={(id) => engineRef.current?.circularizeGravityBody(id)}
-          onLockFrame={(id, corot) => engineRef.current?.lockGravityFrame(id, corot)}
-          onRebuildMassGrid={() => engineRef.current?.rebuildEulerianMassGrid()}
-          onSelectLaunchTool={(toolId) => {
-            const found = resolveToolDefinition(toolId, customTools, toolOverrides);
-            handleSelectTool(found);
-          }}
-          onClose={() => setRightTab(null)}
-        />
-      );
+      return renderGravityInspector();
     }
 
     if (rightTab === 'system') {
@@ -2259,6 +2609,10 @@ export default function App() {
           telemetry={telemetry}
           config={config}
           voxelStats={voxelStats}
+          pointerDebugActive={pointerPrefs.presetId === 'debug_inspector'}
+          onActivateDebugPointer={() => {
+            handleSelectPointerPreset(POINTER_PRESET_MAP.debug_inspector);
+          }}
           onUpdateConfig={handleUpdateConfig}
           onStepOnce={() => engineRef.current?.stepSimulationOnce()}
           onClose={handleToggleDebug}
@@ -2545,6 +2899,23 @@ export default function App() {
     onLoadGravityScenario: (scenario) => engineRef.current?.loadGravityScenario(scenario),
     onRebuildMassGrid: () => engineRef.current?.rebuildEulerianMassGrid(),
     onClearGravitySandbox: () => engineRef.current?.clearGravitySandbox(),
+    onUpdateGravityBodyState: (id, patch) => engineRef.current?.updateGravityBodyState(id, patch),
+    onApplyGravityRTNImpulse: (id, dvT, dvN, dvR) =>
+      engineRef.current?.applyGravityRTNImpulse(id, dvT, dvN, dvR),
+    onCircularizeGravityBody: (id) => engineRef.current?.circularizeGravityBody(id),
+    onTriggerGravityBodyShatter: (id, intensity, yieldCount) =>
+      engineRef.current?.triggerGravityBodyShatter(id, intensity, yieldCount),
+    pointerPrefs,
+    onUpdatePointerPrefs: handleUpdatePointerPrefs,
+    onSelectPointerPreset: handleSelectPointerPreset,
+    onOpenDebugInspector: () => {
+      setDebugPickModeActive(true);
+      setDebugInspectorOpen(true);
+    },
+    buttonDisplayMode: effectiveButtonDisplayMode,
+    onChangeButtonDisplayMode: handleChangeButtonDisplayMode,
+    iconStyle,
+    onChangeIconStyle: handleChangeIconStyle,
   });
 
   const startViewportFrameDrag = useCallback(
@@ -2696,6 +3067,10 @@ export default function App() {
           touchEnabled={touchEnabled}
           uiLayoutMode={uiLayoutMode}
           iconOnlyMode={iconOnlyMode}
+          buttonDisplayMode={effectiveButtonDisplayMode}
+          onChangeButtonDisplayMode={handleChangeButtonDisplayMode}
+          iconStyle={iconStyle}
+          onChangeIconStyle={handleChangeIconStyle}
           newTabUrl={newTabUrl}
           fullscreenMode={browserAdapt.fullscreenMode}
           onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
@@ -2755,31 +3130,6 @@ export default function App() {
         />
       )}
 
-      {showHud &&
-        isMobileUi &&
-        !isMobileLandscape &&
-        !mapsOpen && (
-          <MobileControlWidgetRack
-            telemetry={telemetry}
-            config={config}
-            iconOnlyMode={effectiveIconOnlyMode}
-            widgetRackOpen={mobileWidgetRackOpen}
-            onToggleWidgetRack={() => setMobileWidgetRackOpen((v) => !v)}
-            onUpdateConfig={handleUpdateConfig}
-            onChangeLocomotionMode={handleChangeLocomotionMode}
-            onClearWater={handleClearWater}
-            onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
-            onResetPlanet={handleResetPlanet}
-            onChangeCameraZoomNorm={(norm) =>
-              engineRef.current?.setCameraZoomNorm(norm)
-            }
-            onNudgeCameraZoom={(delta) =>
-              engineRef.current?.nudgeCameraZoom(delta)
-            }
-            onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
-          />
-        )}
-
       {/* Main Docked Middle Workstation Area (Canvas stays continuously mounted) */}
       <div
         key="main-middle-stage-row"
@@ -2795,6 +3145,7 @@ export default function App() {
             widthPx={leftPaletteWidthPx}
             studioOpen={studioOpen}
             iconOnlyMode={iconOnlyMode}
+            buttonDisplayMode={effectiveButtonDisplayMode}
             canUndo={telemetry.canUndo}
             canRedo={telemetry.canRedo}
             onToggleExpanded={() => setPaletteExpanded((v) => !v)}
@@ -2808,6 +3159,12 @@ export default function App() {
             onUpdateConfig={handleUpdateConfig}
             onUndo={handleUndo}
             onRedo={handleRedo}
+            pointerPrefs={pointerPrefs}
+            onSelectPointerPreset={handleSelectPointerPreset}
+            onOpenDebugInspector={() => {
+              setDebugPickModeActive(true);
+              setDebugInspectorOpen(true);
+            }}
           />
         )}
 
@@ -2898,6 +3255,7 @@ export default function App() {
               debugOpen={debugOpen}
               directorPreviewing={directorPreviewing}
               iconOnlyMode={iconOnlyMode}
+              buttonDisplayMode={effectiveButtonDisplayMode}
               onUpdateConfig={handleUpdateConfig}
               onChangeLocomotionMode={handleChangeLocomotionMode}
               onVirtualOrthoChange={(x, y, z) =>
@@ -2918,6 +3276,31 @@ export default function App() {
 
           {showStudioProChrome && <StudioProViewportHeader ctrl={studioCtrl} />}
 
+          {showHud &&
+            isMobileUi &&
+            !isMobileLandscape &&
+            !mapsOpen && (
+              <MobileControlWidgetRack
+                telemetry={telemetry}
+                config={config}
+                iconOnlyMode={effectiveIconOnlyMode}
+                widgetRackOpen={mobileWidgetRackOpen}
+                onToggleWidgetRack={() => setMobileWidgetRackOpen((v) => !v)}
+                onUpdateConfig={handleUpdateConfig}
+                onChangeLocomotionMode={handleChangeLocomotionMode}
+                onClearWater={handleClearWater}
+                onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
+                onResetPlanet={handleResetPlanet}
+                onChangeCameraZoomNorm={(norm) =>
+                  engineRef.current?.setCameraZoomNorm(norm)
+                }
+                onNudgeCameraZoom={(delta) =>
+                  engineRef.current?.nudgeCameraZoom(delta)
+                }
+                onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
+              />
+            )}
+
           {/* Unobstructed Centered / Landscape Right-Docked 1:1 Square 3D Canvas Stage (only mounted when 3D requested) */}
           <div
             key="planet-stage-wrapper"
@@ -2928,29 +3311,26 @@ export default function App() {
             } relative overflow-hidden bg-[#04070e]`}
           >
             {engineBootRequested ? (
-              isDirectorProgramPinned && directorProgramRect ? (
-                <div
-                  ref={mountRef}
-                  data-testid="planet-canvas-mount"
-                  className="fixed z-[32]"
-                  style={{
-                    top: `${directorProgramRect.top}px`,
-                    left: `${directorProgramRect.left}px`,
-                    width: `${directorProgramRect.width}px`,
-                    height: `${directorProgramRect.height}px`,
-                    touchAction: 'none',
-                  }}
-                />
-              ) : (
-                <div
-                  data-testid="planet-square-frame"
-                  className={`relative shrink-0 bg-[#03050a] ${
-                    showStudioProChrome && !studioCtrl.viewportFrameRect.isFill
-                      ? 'border border-sky-500/45 shadow-[0_0_0_1px_rgba(56,189,248,0.16)]'
-                      : 'border border-slate-800/60'
-                  }`}
-                  style={
-                    showStudioProChrome && !isMobileUi
+              <div
+                key="planet-square-frame-persistent"
+                data-testid={
+                  isDirectorProgramPinned && directorProgramRect
+                    ? 'planet-director-frame'
+                    : 'planet-square-frame'
+                }
+                className={
+                  isDirectorProgramPinned && directorProgramRect
+                    ? 'contents'
+                    : `relative shrink-0 bg-[#03050a] ${
+                        showStudioProChrome && !studioCtrl.viewportFrameRect.isFill
+                          ? 'border border-sky-500/45 shadow-[0_0_0_1px_rgba(56,189,248,0.16)]'
+                          : 'border border-slate-800/60'
+                      }`
+                }
+                style={
+                  isDirectorProgramPinned && directorProgramRect
+                    ? undefined
+                    : showStudioProChrome && !isMobileUi
                       ? studioCtrl.viewportFrameRect.width > 0
                         ? {
                             width: `${studioCtrl.viewportFrameRect.width}px`,
@@ -2963,16 +3343,31 @@ export default function App() {
                             height: `${stageSquarePx}px`,
                           }
                         : { width: '100%', height: '100%' }
+                }
+              >
+                <div
+                  key="planet-canvas-mount-persistent"
+                  ref={mountRef}
+                  data-testid="planet-canvas-mount"
+                  className={
+                    isDirectorProgramPinned && directorProgramRect
+                      ? 'fixed z-[32]'
+                      : 'w-full h-full'
                   }
-                >
-                  <div
-                    ref={mountRef}
-                    data-testid="planet-canvas-mount"
-                    className="w-full h-full"
-                    style={{ touchAction: 'none' }}
-                  />
+                  style={
+                    isDirectorProgramPinned && directorProgramRect
+                      ? {
+                          top: `${directorProgramRect.top}px`,
+                          left: `${directorProgramRect.left}px`,
+                          width: `${directorProgramRect.width}px`,
+                          height: `${directorProgramRect.height}px`,
+                          touchAction: 'none',
+                        }
+                      : { touchAction: 'none' }
+                  }
+                />
 
-                  {showStudioProChrome && !isMobileUi && (
+                {!isDirectorProgramPinned && showStudioProChrome && !isMobileUi && (
                     <>
                       <div
                         data-testid="studio-viewport-resize-right"
@@ -3027,9 +3422,7 @@ export default function App() {
                           : isMobileUi
                             ? isMobileLandscape || showSporeHud
                               ? 'top-2 right-2'
-                              : mobileWidgetRackOpen
-                                ? 'top-12 left-2'
-                                : 'top-2 left-2'
+                              : 'top-2 left-2'
                             : showSporeHud
                               ? rightTab
                                 ? 'top-3 right-[405px]'
@@ -3085,8 +3478,7 @@ export default function App() {
                   {showStudioProChrome && !directorOpen && phase === 'playing' && (
                     <StudioMultiViewportOverlays ctrl={studioCtrl} />
                   )}
-                </div>
-              )
+              </div>
             ) : null}
             {showStudioProChrome && !directorOpen && (
               <StudioProViewportOverlays ctrl={studioCtrl} />
@@ -3113,6 +3505,7 @@ export default function App() {
             ctrl={studioCtrl}
             legendNode={legendElement}
             inspectorContent={renderActiveInspectorContent()}
+            cosmosGravityContent={renderGravityInspector()}
           />
         )}
       </div>
@@ -3125,6 +3518,7 @@ export default function App() {
           studioOpen={studioOpen}
           dockOpen={dockOpen}
           iconOnlyMode={iconOnlyMode}
+          buttonDisplayMode={effectiveButtonDisplayMode}
           onToggleDock={() => setDockOpen((v) => !v)}
           onToggleStudio={() => selectRightTab('studio')}
           onToggleSystem={() => selectRightTab('system')}
@@ -3305,13 +3699,34 @@ export default function App() {
         />
       )}
 
-      {phase === 'playing' && touchEnabled && !browserAdapt.zenViewport && (
+      {phase === 'playing' &&
+        touchEnabled &&
+        (config.touchOverlayConfig?.showVirtualPad ?? true) &&
+        !browserAdapt.zenViewport && (
         <TouchControlsOverlay
           cameraMode={config.cameraMode}
           locomotionMode={config.locomotionMode}
+          touchOverlayConfig={config.touchOverlayConfig}
           uiLayoutMode={uiLayoutMode}
           isCompactMobile={isMobileUi}
-          leftInsetPx={isMobileLandscape ? effectiveMobileLeftPaneWidthPx : 0}
+          isLandscapeLayout={isMobileLandscape}
+          leftInsetPx={
+            isMobileLandscape
+              ? effectiveMobileLeftPaneWidthPx
+              : showDesktopWorkstationChrome && leftDockOpen
+                ? paletteExpanded && !layoutPlan.collapseLeftDockToCompact
+                  ? clampLeftPaletteWidth(leftPaletteWidthPx, viewportSize.width)
+                  : LEFT_PALETTE_MIN_W
+                : showStudioProChrome && studioCtrl.studioPrefs.leftRailOpen
+                  ? studioCtrl.studioPrefs.workspacePreset === 'cosmos'
+                    ? viewportSize.width < 640
+                      ? Math.round(viewportSize.width * 0.46)
+                      : 264
+                    : isMobileUi
+                      ? 48
+                      : 216
+                  : 0
+          }
           iconOnlyMode={effectiveIconOnlyMode}
           touchActionMode={touchActionMode}
           dockOpen={dockOpen}
@@ -3350,6 +3765,8 @@ export default function App() {
           engine={engineRef.current}
           project={directorProject}
           hardwareCaps={engineRef.current.getDirectorHardwareCaps()}
+          simPaused={config.simPaused}
+          onSetSimPaused={(paused) => handleUpdateConfig({ simPaused: paused })}
           onUpdateProject={(updater) => setDirectorProject((prev) => updater(prev))}
           onReplaceProject={(next) => setDirectorProject(next)}
           onProgramRectChange={setDirectorProgramRect}
@@ -3596,6 +4013,58 @@ export default function App() {
       <GenerationProgressOverlay
         progress={genProgress}
         onCancel={handleCancelGeneration}
+      />
+
+      {phase === 'playing' && (
+        <PointerIndicatorOverlay
+          prefs={pointerPrefs}
+          activeTool={activeTool}
+          config={config}
+          telemetry={telemetry}
+          selectedUiKey={selectedDebugTarget?.selectorKey ?? null}
+          pickModeActive={
+            pointerPrefs.presetId === 'debug_inspector' ||
+            (debugInspectorOpen && debugPickModeActive)
+          }
+          nativeMenuActive={
+            Boolean(browserAdapt.nativeMenuPanel) || Boolean(browserAdapt.nativeContextArmed)
+          }
+        />
+      )}
+
+      <PointerDebugInspector
+        open={debugInspectorOpen}
+        pickModeActive={debugPickModeActive}
+        selectedTarget={selectedDebugTarget}
+        overrides={uiOverrides}
+        config={config}
+        telemetry={telemetry}
+        onTogglePickMode={() => setDebugPickModeActive((v) => !v)}
+        onSelectTargetByKey={(selectorKey) => {
+          try {
+            const el = document.querySelector<HTMLElement>(selectorKey);
+            if (el) {
+              setSelectedDebugTarget(deriveUiDebugTargetInfo(el));
+            }
+          } catch {
+            // ignore invalid selector
+          }
+        }}
+        onUpdateOverride={handleUpdateUiOverride}
+        onResetOverride={handleResetUiOverride}
+        onClearAllOverrides={handleClearAllUiOverrides}
+        onUpdateConfig={handleUpdateConfig}
+        onDebugRebuildWebGpu={() => {
+          engineRef.current?.debugRebuildSceneAndShaders();
+          notifyPrecisionToast('已重建 WebGPU 着色器管线与体素区块网格');
+        }}
+        onStepOnce={() => engineRef.current?.stepSimulationOnce()}
+        onToggleCutaway={() => engineRef.current?.togglePlanetInteriorCutaway()}
+        onOpenFullDebugTab={() => {
+          setRightTab('debug');
+          handleUpdateConfig({ debugProbeEnabled: true });
+        }}
+        onClose={() => setDebugInspectorOpen(false)}
       />
     </main>
   );

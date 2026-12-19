@@ -309,10 +309,58 @@ export interface OrbitPredictionResult {
   impactPoint: [number, number, number] | null;
 }
 
+export interface KeplerianElements {
+  a: number;
+  e: number;
+  incDeg: number;
+  omegaBigDeg: number;
+  omegaSmallDeg: number;
+  nuDeg: number;
+  orbitalPeriodSec: number;
+  parentId: string | null;
+  parentName: string;
+  parentMu: number;
+  hillSphereRadius: number;
+  circularSpeed: number;
+  escapeSpeed: number;
+  specificEnergy: number;
+  jacobiConstant: number;
+}
+
+export interface HohmannTransferPlan {
+  valid: boolean;
+  reason?: string;
+  sourceId: string;
+  targetLabel: string;
+  parentName: string;
+  parentMu: number;
+  r1: number;
+  r2: number;
+  transferSemiMajor: number;
+  dv1: number;
+  dv2: number;
+  totalDv: number;
+  transferTimeSec: number;
+  requiredPhaseDeg: number;
+  currentPhaseDeg: number;
+}
+
+export interface TelemetryHistorySample {
+  simTimeSec: number;
+  totalOrbitalEnergy: number;
+  energyDriftRel: number;
+  totalAngularMomentumMag: number;
+  eToLFluxKgS: number;
+  lToEFluxKgS: number;
+  bodyCount: number;
+  fragmentCount: number;
+  selectedTempK: number;
+}
+
 export interface LockedFrameBasis {
   bodyId: string | null;
   bodyName: string;
-  bodyKind: BodyKind | 'terrasphere';
+  bodyKind: BodyKind | 'terrasphere' | 'barycenter' | 'lagrange';
   corotating: boolean;
   origin: [number, number, number];
   velocity: [number, number, number];
@@ -343,6 +391,7 @@ export interface GravitySandboxSnapshot {
   ledger: ELBoundaryLedger;
   recentEvents: ReadonlyArray<ELBoundaryEvent>;
   synodic: SynodicPlaneAnalysis;
+  history: ReadonlyArray<TelemetryHistorySample>;
 }
 
 export type GravityScenarioId =
@@ -385,6 +434,9 @@ export interface BodyStatePatch {
   massMultRelative?: number;
   spinRateRadS?: number;
   hasRing?: boolean;
+  composition?: BodyComposition;
+  temperatureK?: number;
+  volatileFraction?: number;
   zeroVelocity?: boolean;
   circularize?: boolean;
   reverseOrbit?: boolean;
@@ -635,6 +687,11 @@ export class GravitySandboxEngine {
   private cumulativeBodyMergers = 0;
   private cumulativeVoxelImpacts = 0;
   public recentEvents: ELBoundaryEvent[] = [];
+
+  // Rolling Multi-Channel Telemetry Ring Buffer
+  private telemetryHistory: TelemetryHistorySample[] = [];
+  private historySampleTimer = 0;
+  private baselineOrbitalEnergy: number | null = null;
 
   // Synodic potential & contours cache
   private synodicCache: SynodicPlaneAnalysis;
@@ -1536,8 +1593,124 @@ export class GravitySandboxEngine {
     this.updateSynodicAnalysis();
   }
 
+  private isVirtualFrameId(id: string | null): boolean {
+    return id === 'barycenter' || (id !== null && /^lagrange:L[1-5]$/.test(id));
+  }
+
+  public computePrimaryBarycenter(): {
+    origin: [number, number, number];
+    velocity: [number, number, number];
+    axisU: [number, number, number];
+    axisV: [number, number, number];
+    axisN: [number, number, number];
+    omegaRadS: number;
+    label: string;
+    totalMu: number;
+  } {
+    const valid = this.bodies
+      .filter((b) => b.kind !== 'repulsor' && b.mu > 0)
+      .sort((a, b) => b.mu - a.mu);
+
+    const terraMass = this.planetMu;
+    // Candidate 1 & 2: compare top two bodies against TerraSphere
+    if (valid.length === 0) {
+      return {
+        origin: [0, 0, 0],
+        velocity: [0, 0, 0],
+        axisU: [1, 0, 0],
+        axisV: [0, 0, 1],
+        axisN: [0, 1, 0],
+        omegaRadS: 0,
+        label: 'TerraSphere 质心',
+        totalMu: terraMass,
+      };
+    }
+
+    const b1 = valid[0];
+    const b2 = valid.length >= 2 && valid[1].mu >= terraMass * 0.5 ? valid[1] : null;
+
+    const m1 = b1.mu;
+    const x1 = b1.x;
+    const y1 = b1.y;
+    const z1 = b1.z;
+    const vx1 = b1.vx;
+    const vy1 = b1.vy;
+    const vz1 = b1.vz;
+
+    const m2 = b2 ? b2.mu : terraMass;
+    const x2 = b2 ? b2.x : 0;
+    const y2 = b2 ? b2.y : 0;
+    const z2 = b2 ? b2.z : 0;
+    const vx2 = b2 ? b2.vx : 0;
+    const vy2 = b2 ? b2.vy : 0;
+    const vz2 = b2 ? b2.vz : 0;
+
+    const totM = Math.max(1e-6, m1 + m2);
+    const ox = (m1 * x1 + m2 * x2) / totM;
+    const oy = (m1 * y1 + m2 * y2) / totM;
+    const oz = (m1 * z1 + m2 * z2) / totM;
+    const ovx = (m1 * vx1 + m2 * vx2) / totM;
+    const ovy = (m1 * vy1 + m2 * vy2) / totM;
+    const ovz = (m1 * vz1 + m2 * vz2) / totM;
+
+    const rx = x2 - x1;
+    const ry = y2 - y1;
+    const rz = z2 - z1;
+    const rLen = Math.hypot(rx, ry, rz);
+
+    let ux = 1;
+    let uy = 0;
+    let uz = 0;
+    let nx = 0;
+    let ny = 1;
+    let nz = 0;
+    let vx = 0;
+    let vy = 0;
+    let vz = 1;
+    let omegaRadS = 0;
+
+    if (rLen > 1e-4) {
+      ux = rx / rLen;
+      uy = ry / rLen;
+      uz = rz / rLen;
+      const rvx = vx2 - vx1;
+      const rvy = vy2 - vy1;
+      const rvz = vz2 - vz1;
+      const hx = ry * rvz - rz * rvy;
+      const hy = rz * rvx - rx * rvz;
+      const hz = rx * rvy - ry * rvx;
+      const hLen = Math.hypot(hx, hy, hz);
+      if (hLen > 1e-4) {
+        nx = hx / hLen;
+        ny = hy / hLen;
+        nz = hz / hLen;
+        omegaRadS = hLen / (rLen * rLen);
+      } else {
+        omegaRadS = Math.sqrt(totM / Math.pow(rLen, 3));
+      }
+      vx = ny * uz - nz * uy;
+      vy = nz * ux - nx * uz;
+      vz = nx * uy - ny * ux;
+      const vLen = Math.hypot(vx, vy, vz) || 1;
+      vx /= vLen;
+      vy /= vLen;
+      vz /= vLen;
+    }
+
+    return {
+      origin: [ox, oy, oz],
+      velocity: [ovx, ovy, ovz],
+      axisU: [ux, uy, uz],
+      axisV: [vx, vy, vz],
+      axisN: [nx, ny, nz],
+      omegaRadS,
+      label: b2 ? `${b1.name} + ${b2.name} 双星质心` : `${b1.name} + TerraSphere 质心`,
+      totalMu: totM,
+    };
+  }
+
   public setCoordinateFrameLock(bodyId: string | null, corotating?: boolean): LockedFrameBasis {
-    if (bodyId !== null && !this.bodies.some((b) => b.id === bodyId)) {
+    if (bodyId !== null && !this.isVirtualFrameId(bodyId) && !this.bodies.some((b) => b.id === bodyId)) {
       this.lockedFrameBodyId = null;
     } else {
       this.lockedFrameBodyId = bodyId;
@@ -1551,6 +1724,57 @@ export class GravitySandboxEngine {
   }
 
   public getLockedFrameBasis(): LockedFrameBasis {
+    if (this.lockedFrameBodyId === 'barycenter') {
+      const bary = this.computePrimaryBarycenter();
+      return {
+        bodyId: 'barycenter',
+        bodyName: `质心系 · ${bary.label}`,
+        bodyKind: 'barycenter',
+        corotating: this.frameLockCorotating,
+        origin: bary.origin,
+        velocity: bary.velocity,
+        axisU: this.frameLockCorotating ? bary.axisU : [1, 0, 0],
+        axisV: this.frameLockCorotating ? bary.axisV : [0, 0, 1],
+        axisN: this.frameLockCorotating ? bary.axisN : [0, 1, 0],
+        omegaRadS: this.frameLockCorotating ? bary.omegaRadS : 0,
+        parentBodyId: null,
+        parentBodyName: '双体系统公共质心',
+      };
+    }
+
+    if (this.lockedFrameBodyId && /^lagrange:L[1-5]$/.test(this.lockedFrameBodyId)) {
+      const lId = this.lockedFrameBodyId.slice('lagrange:'.length) as 'L1' | 'L2' | 'L3' | 'L4' | 'L5';
+      const syn = this.synodicCache;
+      const lp = syn.lagrangePoints.find((pt) => pt.id === lId);
+      if (lp) {
+        const bary = this.computePrimaryBarycenter();
+        const rx = lp.x - bary.origin[0];
+        const ry = lp.y - bary.origin[1];
+        const rz = lp.z - bary.origin[2];
+        const ox = syn.omegaRadS * syn.axisN[0];
+        const oy = syn.omegaRadS * syn.axisN[1];
+        const oz = syn.omegaRadS * syn.axisN[2];
+        const vRotX = oy * rz - oz * ry;
+        const vRotY = oz * rx - ox * rz;
+        const vRotZ = ox * ry - oy * rx;
+
+        return {
+          bodyId: this.lockedFrameBodyId,
+          bodyName: `${lId} 拉格朗日平衡点`,
+          bodyKind: 'lagrange',
+          corotating: this.frameLockCorotating,
+          origin: [lp.x, lp.y, lp.z],
+          velocity: [bary.velocity[0] + vRotX, bary.velocity[1] + vRotY, bary.velocity[2] + vRotZ],
+          axisU: this.frameLockCorotating ? [...syn.axisU] : [1, 0, 0],
+          axisV: this.frameLockCorotating ? [...syn.axisV] : [0, 0, 1],
+          axisN: this.frameLockCorotating ? [...syn.axisN] : [0, 1, 0],
+          omegaRadS: this.frameLockCorotating ? syn.omegaRadS : 0,
+          parentBodyId: syn.referenceBodyId,
+          parentBodyName: syn.referenceBodyName || 'TerraSphere',
+        };
+      }
+    }
+
     const lockB = this.lockedFrameBodyId
       ? this.bodies.find((b) => b.id === this.lockedFrameBodyId) ?? null
       : null;
@@ -1692,6 +1916,9 @@ export class GravitySandboxEngine {
     this.selectedBodyId = null;
     this.lockedFrameBodyId = null;
     this.recentEvents = [];
+    this.telemetryHistory = [];
+    this.historySampleTimer = 0;
+    this.baselineOrbitalEnergy = null;
     this.initialBaselineMassKg = this.getEffectivePlanetMassKg();
     this.planetMassDeltaKg = 0;
     this.atmosVolatileGainKg = 0;
@@ -1753,6 +1980,24 @@ export class GravitySandboxEngine {
     if (patch.hasRing !== undefined && patch.hasRing !== b.hasRing) {
       b.hasRing = patch.hasRing;
       voxelDirty = true;
+    }
+
+    if (patch.composition !== undefined && patch.composition !== b.composition) {
+      b.composition = patch.composition;
+      const cProps = COMPOSITION_PROPS[patch.composition];
+      b.densityKgM3 = cProps.density;
+      b.tensileStrengthPa = cProps.tensileStrengthPa;
+      b.volatileFraction = cProps.volatileFraction;
+      voxelDirty = true;
+    }
+
+    if (patch.temperatureK !== undefined && Number.isFinite(patch.temperatureK)) {
+      b.temperatureK = clamp(patch.temperatureK, 20, 60000);
+      voxelDirty = true;
+    }
+
+    if (patch.volatileFraction !== undefined && Number.isFinite(patch.volatileFraction)) {
+      b.volatileFraction = clamp(patch.volatileFraction, 0, 1);
     }
 
     if (patch.zeroVelocity) {
@@ -2103,6 +2348,460 @@ export class GravitySandboxEngine {
     return true;
   }
 
+  public applyRTNImpulse(
+    id: string,
+    dvTransverse: number,
+    dvNormal = 0,
+    dvRadial = 0,
+  ): boolean {
+    const b = this.bodies.find((item) => item.id === id);
+    if (!b) return false;
+    const dom = this.getDominantAttractorForPoint(b.x, b.y, b.z, b.id);
+    const parent = dom.parentBody;
+    const r = dom.relDist;
+    if (r < 1e-4) return false;
+
+    const rx = dom.relX / r;
+    const ry = dom.relY / r;
+    const rz = dom.relZ / r;
+
+    const rvx = parent ? b.vx - parent.vx : b.vx;
+    const rvy = parent ? b.vy - parent.vy : b.vy;
+    const rvz = parent ? b.vz - parent.vz : b.vz;
+
+    let hx = ry * rvz - rz * rvy;
+    let hy = rz * rvx - rx * rvz;
+    let hz = rx * rvy - ry * rvx;
+    let hLen = Math.hypot(hx, hy, hz);
+    if (hLen < 1e-5) {
+      // Fallback orbital normal near +Y
+      hx = -rz;
+      hy = 0;
+      hz = rx;
+      // Cross r with fallback tangent
+      const tx = ry * hz - rz * hy;
+      const ty = rz * hx - rx * hz;
+      const tz = rx * hy - ry * hx;
+      hx = tx;
+      hy = ty;
+      hz = tz;
+      hLen = Math.hypot(hx, hy, hz);
+      if (hLen < 1e-5) {
+        hx = 0;
+        hy = 1;
+        hz = 0;
+        hLen = 1;
+      }
+    }
+    const nx = hx / hLen;
+    const ny = hy / hLen;
+    const nz = hz / hLen;
+
+    // Prograde transverse t = n x r
+    let tx = ny * rz - nz * ry;
+    let ty = nz * rx - nx * rz;
+    let tz = nx * ry - ny * rx;
+    const tLen = Math.hypot(tx, ty, tz) || 1;
+    tx /= tLen;
+    ty /= tLen;
+    tz /= tLen;
+
+    b.vx += dvTransverse * tx + dvNormal * nx + dvRadial * rx;
+    b.vy += dvTransverse * ty + dvNormal * ny + dvRadial * ry;
+    b.vz += dvTransverse * tz + dvNormal * nz + dvRadial * rz;
+    this.recomputeBodyOrbitalTelemetry(b);
+    this.synodicDirty = true;
+    return true;
+  }
+
+  public computeKeplerianElements(id: string): KeplerianElements | null {
+    const b = this.bodies.find((item) => item.id === id);
+    if (!b) return null;
+    const dom = this.getDominantAttractorForPoint(b.x, b.y, b.z, b.id);
+    const parent = dom.parentBody;
+    const mu = Math.max(
+      1e-4,
+      parent ? parent.mu + Math.max(0, b.mu) : this.planetMu + (b.kind === 'star' ? b.mu : 0),
+    );
+    const rx = dom.relX;
+    const ry = dom.relY;
+    const rz = dom.relZ;
+    const r = Math.max(1e-4, dom.relDist);
+    const rvx = parent ? b.vx - parent.vx : b.vx;
+    const rvy = parent ? b.vy - parent.vy : b.vy;
+    const rvz = parent ? b.vz - parent.vz : b.vz;
+
+    const v2 = rvx * rvx + rvy * rvy + rvz * rvz;
+    const rDotV = rx * rvx + ry * rvy + rz * rvz;
+    const hx = ry * rvz - rz * rvy;
+    const hy = rz * rvx - rx * rvz;
+    const hz = rx * rvy - ry * rvx;
+    const h = Math.hypot(hx, hy, hz);
+
+    // Eccentricity vector in world coords
+    const c1 = v2 - mu / r;
+    const ex = (c1 * rx - rDotV * rvx) / mu;
+    const ey = (c1 * ry - rDotV * rvy) / mu;
+    const ez = (c1 * rz - rDotV * rvz) / mu;
+    const e = clamp(Math.hypot(ex, ey, ez), 0, 2.5);
+
+    const specEnergy = 0.5 * v2 - mu / r;
+    const a =
+      Math.abs(specEnergy) > 1e-6 ? -mu / (2 * specEnergy) : r * 1000;
+    const periodSec =
+      a > 0 && e < 0.999 ? 2 * Math.PI * Math.sqrt(Math.pow(a, 3) / mu) : 0;
+
+    // Right-handed orbital reference frame aligned with GravitySandbox XZ prograde (+X -> +Z, pole E3 = -Y)
+    const cosI = h > 1e-6 ? clamp(-hy / h, -1, 1) : 1;
+    const incDeg = (Math.acos(cosI) * 180) / Math.PI;
+
+    // Line of nodes n = E3 x h = (0, -1, 0) x (hx, hy, hz) = (-hz, 0, hx)
+    const nodeX = -hz;
+    const nodeZ = hx;
+    const nodeMag = Math.hypot(nodeX, nodeZ);
+    let omegaBigDeg = 0;
+    if (nodeMag > 1e-6) {
+      omegaBigDeg = (Math.atan2(nodeZ, nodeX) * 180) / Math.PI;
+      if (omegaBigDeg < 0) omegaBigDeg += 360;
+    }
+
+    let omegaSmallDeg = 0;
+    if (e > 1e-4) {
+      if (nodeMag > 1e-6) {
+        const cosW = clamp((nodeX * ex + nodeZ * ez) / (nodeMag * e), -1, 1);
+        omegaSmallDeg = (Math.acos(cosW) * 180) / Math.PI;
+        if (ey > 0) omegaSmallDeg = 360 - omegaSmallDeg;
+      } else {
+        omegaSmallDeg = (Math.atan2(ez, ex) * 180) / Math.PI;
+        if (omegaSmallDeg < 0) omegaSmallDeg += 360;
+      }
+    }
+
+    let nuDeg = 0;
+    if (e > 1e-4) {
+      const cosNu = clamp((ex * rx + ey * ry + ez * rz) / (e * r), -1, 1);
+      nuDeg = (Math.acos(cosNu) * 180) / Math.PI;
+      if (rDotV < 0) nuDeg = 360 - nuDeg;
+    } else if (nodeMag > 1e-6) {
+      const cosU = clamp((nodeX * rx + nodeZ * rz) / (nodeMag * r), -1, 1);
+      nuDeg = (Math.acos(cosU) * 180) / Math.PI;
+      if (ry > 0) nuDeg = 360 - nuDeg;
+    } else {
+      nuDeg = (Math.atan2(rz, rx) * 180) / Math.PI;
+      if (nuDeg < 0) nuDeg += 360;
+    }
+
+    const parentMass = parent ? Math.max(1e-4, parent.mu) : this.planetMu;
+    const bodyMass = Math.max(0, b.mu);
+    const hillR =
+      a > 0
+        ? a * (1 - clamp(e, 0, 0.95)) * Math.cbrt(bodyMass / (3 * (bodyMass + parentMass)))
+        : 0;
+
+    const vCirc = computeCircularSpeed(mu, r);
+    const vEsc = Math.SQRT2 * vCirc;
+    const omegaSyn = Math.sqrt(mu / Math.pow(Math.max(0.5, a > 0 ? a : r), 3));
+    const jacobiConst = -2 * specEnergy + 2 * omegaSyn * h * cosI;
+
+    return {
+      a: Number.isFinite(a) ? a : r,
+      e,
+      incDeg,
+      omegaBigDeg,
+      omegaSmallDeg,
+      nuDeg,
+      orbitalPeriodSec: periodSec,
+      parentId: parent ? parent.id : null,
+      parentName: parent ? parent.name : 'TerraSphere',
+      parentMu: mu,
+      hillSphereRadius: hillR,
+      circularSpeed: vCirc,
+      escapeSpeed: vEsc,
+      specificEnergy: specEnergy,
+      jacobiConstant: jacobiConst,
+    };
+  }
+
+  public applyKeplerianElements(
+    id: string,
+    patch: Partial<Pick<KeplerianElements, 'a' | 'e' | 'incDeg' | 'omegaBigDeg' | 'omegaSmallDeg' | 'nuDeg'>>,
+  ): boolean {
+    const b = this.bodies.find((item) => item.id === id);
+    if (!b) return false;
+    const cur = this.computeKeplerianElements(id);
+    if (!cur) return false;
+
+    const dom = this.getDominantAttractorForPoint(b.x, b.y, b.z, b.id);
+    const parent = dom.parentBody;
+    const mu = cur.parentMu;
+    const R0 = this.gravityParams.referenceRadius;
+
+    const a = clamp(patch.a ?? Math.abs(cur.a), R0 * 0.45, R0 * 220);
+    const e = clamp(patch.e ?? cur.e, 0, 0.96);
+    const inc = (clamp(patch.incDeg ?? cur.incDeg, 0, 179.5) * Math.PI) / 180;
+    const bigO = ((patch.omegaBigDeg ?? cur.omegaBigDeg) * Math.PI) / 180;
+    const smallW = ((patch.omegaSmallDeg ?? cur.omegaSmallDeg) * Math.PI) / 180;
+    const nu = ((patch.nuDeg ?? cur.nuDeg) * Math.PI) / 180;
+
+    // Perifocal plane coordinates (p_axis radial periapsis, q_axis tangential in orbital plane)
+    const p = a * (1 - e * e);
+    const r = p / Math.max(1e-4, 1 + e * Math.cos(nu));
+    const xp = r * Math.cos(nu);
+    const zq = r * Math.sin(nu);
+
+    const vFactor = Math.sqrt(mu / Math.max(1e-4, p));
+    const vxp = -vFactor * Math.sin(nu);
+    const vzq = vFactor * (e + Math.cos(nu));
+
+    // Rotate perifocal -> World (E1=+X, E2=+Z, E3=-Y)
+    const cosO = Math.cos(bigO);
+    const sinO = Math.sin(bigO);
+    const cosW = Math.cos(smallW);
+    const sinW = Math.sin(smallW);
+    const cosI = Math.cos(inc);
+    const sinI = Math.sin(inc);
+
+    const pxX = cosO * cosW - sinO * sinW * cosI;
+    const pxY = -sinW * sinI;
+    const pxZ = sinO * cosW + cosO * sinW * cosI;
+
+    const qxX = -cosO * sinW - sinO * cosW * cosI;
+    const qxY = -cosW * sinI;
+    const qxZ = -sinO * sinW + cosO * cosW * cosI;
+
+    const px = parent ? parent.x : 0;
+    const py = parent ? parent.y : 0;
+    const pz = parent ? parent.z : 0;
+    const pvx = parent ? parent.vx : 0;
+    const pvy = parent ? parent.vy : 0;
+    const pvz = parent ? parent.vz : 0;
+
+    b.x = px + xp * pxX + zq * qxX;
+    b.y = py + xp * pxY + zq * qxY;
+    b.z = pz + xp * pxZ + zq * qxZ;
+    b.vx = pvx + vxp * pxX + vzq * qxX;
+    b.vy = pvy + vxp * pxY + vzq * qxY;
+    b.vz = pvz + vxp * pxZ + vzq * qxZ;
+
+    b.trail[0] = b.x;
+    b.trail[1] = b.y;
+    b.trail[2] = b.z;
+    b.trailCount = 1;
+    b.trailSampleTimer = 0;
+
+    this.recomputeBodyOrbitalTelemetry(b);
+    this.synodicDirty = true;
+    return true;
+  }
+
+  public computeHohmannTransfer(
+    sourceBodyId: string,
+    targetBodyIdOrRadius: string | number,
+  ): HohmannTransferPlan {
+    const src = this.bodies.find((b) => b.id === sourceBodyId);
+    if (!src) {
+      return {
+        valid: false,
+        reason: '未找到源天体',
+        sourceId: sourceBodyId,
+        targetLabel: '--',
+        parentName: '--',
+        parentMu: 0,
+        r1: 0,
+        r2: 0,
+        transferSemiMajor: 0,
+        dv1: 0,
+        dv2: 0,
+        totalDv: 0,
+        transferTimeSec: 0,
+        requiredPhaseDeg: 0,
+        currentPhaseDeg: 0,
+      };
+    }
+
+    const dom = this.getDominantAttractorForPoint(src.x, src.y, src.z, src.id);
+    const parent = dom.parentBody;
+    const mu = Math.max(
+      1e-4,
+      parent ? parent.mu + Math.max(0, src.mu) : this.planetMu + (src.kind === 'star' ? src.mu : 0),
+    );
+    const r1 = Math.max(0.2, dom.relDist);
+    let r2 = r1 * 1.6;
+    let targetLabel = `${r2.toFixed(1)}m 轨道高度`;
+    let curPhaseDeg = 0;
+
+    if (typeof targetBodyIdOrRadius === 'number') {
+      r2 = Math.max(this.gravityParams.referenceRadius * 0.5, targetBodyIdOrRadius);
+      targetLabel = `${r2.toFixed(1)}m 预设半径`;
+    } else {
+      const tgt = this.bodies.find((b) => b.id === targetBodyIdOrRadius);
+      if (!tgt || tgt.id === src.id) {
+        return {
+          valid: false,
+          reason: '请选择另一颗共轨或同主星天体作为目标',
+          sourceId: sourceBodyId,
+          targetLabel: '--',
+          parentName: parent ? parent.name : 'TerraSphere',
+          parentMu: mu,
+          r1,
+          r2: r1,
+          transferSemiMajor: r1,
+          dv1: 0,
+          dv2: 0,
+          totalDv: 0,
+          transferTimeSec: 0,
+          requiredPhaseDeg: 0,
+          currentPhaseDeg: 0,
+        };
+      }
+      const px = parent ? parent.x : 0;
+      const pz = parent ? parent.z : 0;
+      const py = parent ? parent.y : 0;
+      r2 = Math.max(0.2, Math.hypot(tgt.x - px, tgt.y - py, tgt.z - pz));
+      targetLabel = tgt.name;
+      const a1 = Math.atan2(src.z - pz, src.x - px);
+      const a2 = Math.atan2(tgt.z - pz, tgt.x - px);
+      curPhaseDeg = (((a2 - a1) * 180) / Math.PI + 360) % 360;
+    }
+
+    const aT = 0.5 * (r1 + r2);
+    const v1Circ = Math.sqrt(mu / r1);
+    const v2Circ = Math.sqrt(mu / r2);
+    const vTrans1 = Math.sqrt(mu * (2 / r1 - 1 / aT));
+    const vTrans2 = Math.sqrt(mu * (2 / r2 - 1 / aT));
+    const dv1 = vTrans1 - v1Circ;
+    const dv2 = v2Circ - vTrans2;
+    const totalDv = Math.abs(dv1) + Math.abs(dv2);
+    const tTrans = Math.PI * Math.sqrt(Math.pow(aT, 3) / mu);
+    const reqPhaseDeg = ((180 * (1 - Math.pow(aT / r2, 1.5))) % 360 + 360) % 360;
+
+    return {
+      valid: true,
+      sourceId: src.id,
+      targetLabel,
+      parentName: parent ? parent.name : 'TerraSphere',
+      parentMu: mu,
+      r1,
+      r2,
+      transferSemiMajor: aT,
+      dv1,
+      dv2,
+      totalDv,
+      transferTimeSec: tTrans,
+      requiredPhaseDeg: reqPhaseDeg,
+      currentPhaseDeg: curPhaseDeg,
+    };
+  }
+
+  public executeHohmannBurn(
+    sourceBodyId: string,
+    targetBodyIdOrRadius: string | number,
+  ): boolean {
+    const plan = this.computeHohmannTransfer(sourceBodyId, targetBodyIdOrRadius);
+    if (!plan.valid) return false;
+    // Ensure initial speed matches circular velocity before injecting Δv1 transfer impulse
+    this.circularizeBody(sourceBodyId);
+    return this.applyRTNImpulse(sourceBodyId, plan.dv1, 0, 0);
+  }
+
+  public triggerBodyShatterImpact(
+    bodyId: string,
+    intensityMult = 1.6,
+    yieldCount = 26,
+  ): boolean {
+    const idx = this.bodies.findIndex((b) => b.id === bodyId);
+    if (idx < 0) return false;
+    const b = this.bodies[idx];
+    const R0 = this.gravityParams.referenceRadius;
+    const count = clamp(Math.round(yieldCount), 6, 64);
+    const massPerFrag = b.massKg / count;
+    const muPerFrag = b.mu / count;
+    const ejectBase = Math.max(1.2, computeCircularSpeed(Math.max(1e-4, b.mu), Math.max(0.2, b.radius))) * intensityMult;
+
+    for (let k = 0; k < count; k++) {
+      if (this.fragments.length >= MAX_FRAGMENTS) this.fragments.shift();
+      const phi = ((k + 0.5) / count) * Math.PI * 2;
+      const elev = Math.sin(k * 2.13) * 0.48;
+      const dx = Math.cos(phi) * Math.cos(elev);
+      const dy = Math.sin(elev);
+      const dz = Math.sin(phi) * Math.cos(elev);
+      this.fragments.push({
+        x: b.x + dx * b.radius * 0.9,
+        y: b.y + dy * b.radius * 0.9,
+        z: b.z + dz * b.radius * 0.9,
+        vx: b.vx + dx * ejectBase * 0.65,
+        vy: b.vy + dy * ejectBase * 0.65,
+        vz: b.vz + dz * ejectBase * 0.65,
+        mu: muPerFrag,
+        massKg: massPerFrag,
+        radius: clamp(b.radius * 0.19, R0 * 0.02, R0 * 0.14),
+        densityKgM3: b.densityKgM3,
+        volatileFraction: b.volatileFraction,
+        temperatureK: Math.min(8000, b.temperatureK + 1450 * intensityMult),
+        composition: b.composition,
+        ageSec: 0,
+        parentId: b.id,
+      });
+    }
+
+    this.pushBoundaryEvent({
+      kind: 'giant_collision',
+      label: `${b.name} 主动触发高能巨撞碎裂 (生成 ${count} 个碎屑云)`,
+      x: b.x,
+      y: b.y,
+      z: b.z,
+      massKg: b.massKg,
+      energyJ: 0.5 * b.massKg * ejectBase * ejectBase,
+    });
+    this.cumulativeTidalDisruptions += 1;
+    this.bodies.splice(idx, 1);
+    if (this.selectedBodyId === bodyId) {
+      this.selectedBodyId = this.bodies[0]?.id ?? null;
+    }
+    if (this.lockedFrameBodyId === bodyId) {
+      this.lockedFrameBodyId = null;
+    }
+    this.synodicDirty = true;
+    this.recordHistorySample(true);
+    return true;
+  }
+
+  private recordHistorySample(force = false): void {
+    const ledger = this.getLedger();
+    const last = this.telemetryHistory[this.telemetryHistory.length - 1];
+    if (!force && last && Math.abs(this.simTimeSec - last.simTimeSec) < 0.22) {
+      return;
+    }
+    if (this.bodies.length > 0 && this.baselineOrbitalEnergy === null && Math.abs(ledger.totalOrbitalEnergy) > 1e-6) {
+      this.baselineOrbitalEnergy = ledger.totalOrbitalEnergy;
+    }
+    const baseE = this.baselineOrbitalEnergy;
+    const eDriftRel =
+      baseE !== null && Math.abs(baseE) > 1e-6
+        ? (ledger.totalOrbitalEnergy - baseE) / Math.abs(baseE)
+        : 0;
+    const lMag = Math.hypot(
+      ledger.totalAngularMomentum[0],
+      ledger.totalAngularMomentum[1],
+      ledger.totalAngularMomentum[2],
+    );
+    const sel = this.bodies.find((b) => b.id === this.selectedBodyId) ?? this.bodies[0];
+    this.telemetryHistory.push({
+      simTimeSec: this.simTimeSec,
+      totalOrbitalEnergy: ledger.totalOrbitalEnergy,
+      energyDriftRel: eDriftRel,
+      totalAngularMomentumMag: lMag,
+      eToLFluxKgS: ledger.eToL_tidalSheddingRateKgS,
+      lToEFluxKgS: ledger.lToE_ablationVaporRateKgS + ledger.lToE_impactSolidRateKgS,
+      bodyCount: this.bodies.length,
+      fragmentCount: this.fragments.length,
+      selectedTempK: sel ? sel.temperatureK : 288,
+    });
+    if (this.telemetryHistory.length > 120) {
+      this.telemetryHistory.shift();
+    }
+  }
+
   /**
    * Main Symplectic Velocity-Verlet + E <-> L Conservative Coupling Step.
    */
@@ -2343,6 +3042,12 @@ export class GravitySandboxEngine {
     if (this.synodicDirty || this.synodicTimer >= 0.25) {
       this.synodicTimer = 0;
       this.updateSynodicAnalysis();
+    }
+
+    this.historySampleTimer += dt;
+    if (this.historySampleTimer >= 0.24) {
+      this.historySampleTimer = 0;
+      this.recordHistorySample(true);
     }
 
     return out;
@@ -3486,18 +4191,32 @@ export class GravitySandboxEngine {
     const R0 = this.gravityParams.referenceRadius;
     this.synodicDirty = false;
 
-    const lockedBody = this.lockedFrameBodyId
-      ? this.bodies.find((b) => b.id === this.lockedFrameBodyId) ?? null
-      : null;
-    if (this.lockedFrameBodyId !== null && !lockedBody) {
+    const isVirtualFrame = this.isVirtualFrameId(this.lockedFrameBodyId);
+    const lockedBody =
+      !isVirtualFrame && this.lockedFrameBodyId
+        ? this.bodies.find((b) => b.id === this.lockedFrameBodyId) ?? null
+        : null;
+    if (this.lockedFrameBodyId !== null && !isVirtualFrame && !lockedBody) {
       this.lockedFrameBodyId = null;
     }
 
-    const originX = lockedBody ? lockedBody.x : 0;
-    const originY = lockedBody ? lockedBody.y : 0;
-    const originZ = lockedBody ? lockedBody.z : 0;
+    const baryInfo = this.lockedFrameBodyId === 'barycenter' ? this.computePrimaryBarycenter() : null;
+    const lpMatch =
+      this.lockedFrameBodyId && /^lagrange:L[1-5]$/.test(this.lockedFrameBodyId)
+        ? this.synodicCache.lagrangePoints.find(
+            (pt) => pt.id === this.lockedFrameBodyId?.slice('lagrange:'.length),
+          ) ?? null
+        : null;
+
+    const originX = baryInfo ? baryInfo.origin[0] : lpMatch ? lpMatch.x : lockedBody ? lockedBody.x : 0;
+    const originY = baryInfo ? baryInfo.origin[1] : lpMatch ? lpMatch.y : lockedBody ? lockedBody.y : 0;
+    const originZ = baryInfo ? baryInfo.origin[2] : lpMatch ? lpMatch.z : lockedBody ? lockedBody.z : 0;
     const originR = lockedBody ? Math.max(0.25 * R0, lockedBody.radius) : R0;
-    const originMu = lockedBody ? Math.max(1e-4, Math.abs(lockedBody.mu)) : this.planetMu;
+    const originMu = baryInfo
+      ? Math.max(1e-4, baryInfo.totalMu)
+      : lockedBody
+        ? Math.max(1e-4, Math.abs(lockedBody.mu))
+        : this.planetMu;
     const originDensity = lockedBody ? lockedBody.densityKgM3 : this.planetDensityKgM3;
 
     // Pick reference massive companion relative to the active frame center
@@ -4098,6 +4817,10 @@ export class GravitySandboxEngine {
     );
     const synodic = this.getSynodicAnalysis();
 
+    if (this.telemetryHistory.length === 0) {
+      this.recordHistorySample(true);
+    }
+
     return {
       systemName: this.systemName,
       planetRadius: R0,
@@ -4117,6 +4840,7 @@ export class GravitySandboxEngine {
       ledger: this.getLedger(),
       recentEvents: this.recentEvents.slice(0, 10),
       synodic,
+      history: this.telemetryHistory.slice(),
     };
   }
 

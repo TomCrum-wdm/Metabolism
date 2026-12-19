@@ -75,11 +75,13 @@ html[data-ts-no-select='false'] body * {
   -webkit-touch-callout: default;
 }
 
+html[data-ts-native-context-once='true'],
 html[data-ts-native-context-once='true'] body,
 html[data-ts-native-context-once='true'] body * {
   user-select: auto !important;
   -webkit-user-select: auto !important;
   -webkit-touch-callout: default !important;
+  cursor: auto !important;
 }
 
 input,
@@ -169,4 +171,159 @@ input[type='number'].cad-num::-webkit-outer-spin-button {
   width: 0;
   height: 0;
 }
+
+/* Global Zero-Margin / Zero-Padding Flush Button System with Multi-Color Type-Marker Outer Contours */
+#root button:not([data-btn-raw='true']):not([data-ui-override-key]) {
+  margin: 0 !important;
+  padding: 0 !important;
+  border-width: 1.5px !important;
+  border-style: solid !important;
+  border-color: transparent !important;
+  border-radius: 1px !important;
+  border-image-source: var(--btn-contour-bg, linear-gradient(0deg, #475569, #475569));
+  border-image-slice: 1;
+  transition: filter 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+
+#root button:not([data-btn-raw='true']):not([data-ui-override-key]):not(:disabled):hover {
+  filter: brightness(1.18);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+#root button:not([data-btn-raw='true']):not([data-ui-override-key])[aria-pressed='true'],
+#root button:not([data-btn-raw='true']):not([data-ui-override-key])[aria-expanded='true'],
+#root button:not([data-btn-raw='true']):not([data-ui-override-key])[data-active='true'] {
+  border-width: 2px !important;
+  box-shadow: inset 0 0 10px rgba(255, 255, 255, 0.14);
+}
+
+#root button:not([data-btn-raw='true']):not([data-ui-override-key]):disabled {
+  opacity: 0.42;
+}
+
+#root button[data-ui-override-key]:not([data-btn-raw='true']) {
+  border-image: none;
+}
+
+/* Square Solid Full-Size Icon Style */
+html[data-ts-icon-style='square_solid'] #root button:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) svg[data-tool-solid-svg='true'],
+#root [data-icon-style-preview='square_solid'] svg[data-tool-solid-svg='true'] {
+  flex-shrink: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+
+html[data-ts-icon-style='square_solid'] #root button:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) svg.lucide:not(svg[data-tool-solid-svg='true'] svg):not([data-icon-style-preview='outline'] svg),
+#root [data-icon-style-preview='square_solid'] svg.lucide:not(svg[data-tool-solid-svg='true'] svg) {
+  flex-shrink: 0 !important;
+  border-radius: 0 !important;
+  background-color: var(--btn-icon-tile-bg, var(--btn-primary-color, #38bdf8)) !important;
+  color: #050810 !important;
+  stroke-width: 2.35 !important;
+  padding: 1.5px !important;
+  box-sizing: border-box !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(0, 0, 0, 0.28);
+}
+
+html[data-ts-icon-style='square_solid'] #root button:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) svg[data-tool-solid-svg='true'] svg,
+#root [data-icon-style-preview='square_solid'] svg[data-tool-solid-svg='true'] svg {
+  background: transparent !important;
+  color: #050810 !important;
+}
+
+/* Pure icon / tool / swatch buttons: expand edge-to-edge to 100% × 100% of button interior */
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > span:has(> svg),
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > span[data-btn-swatch='true'],
+#root [data-icon-style-preview='square_solid'][data-btn-has-text='false'] > span:has(> svg),
+#root [data-icon-style-preview='square_solid'][data-btn-has-text='false'] > span[data-btn-swatch='true'] {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+  border-width: 0 !important;
+}
+
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > span:has(> svg) > svg,
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg.lucide,
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg[data-tool-solid-svg='true'],
+#root [data-icon-style-preview='square_solid'][data-btn-has-text='false'] > span:has(> svg) > svg,
+#root [data-icon-style-preview='square_solid'][data-btn-has-text='false'] > svg.lucide,
+#root [data-icon-style-preview='square_solid'][data-btn-has-text='false'] > svg[data-tool-solid-svg='true'] {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+/* Horizontal icon + text buttons: square icon fills full inner height of button */
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > span:has(> span > svg) {
+  height: 100% !important;
+  padding-left: 0 !important;
+}
+
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) span:has(> svg),
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > span[data-btn-swatch='true'],
+#root [data-icon-style-preview='square_solid'][data-btn-has-text='true'] span:has(> svg) {
+  height: 100% !important;
+  width: auto !important;
+  aspect-ratio: 1 / 1 !important;
+  max-width: none !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+  border-width: 0 !important;
+}
+
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) span:has(> svg) > svg,
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg.lucide,
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg[data-tool-solid-svg='true'],
+#root [data-icon-style-preview='square_solid'][data-btn-has-text='true'] span:has(> svg) > svg,
+#root [data-icon-style-preview='square_solid'][data-btn-has-text='true'] > svg.lucide {
+  height: 100% !important;
+  width: auto !important;
+  aspect-ratio: 1 / 1 !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+/* Vertical (flex-col) icon + text buttons: square icon fills available space above label */
+html[data-ts-icon-style='square_solid'] #root button[class*='flex-col'][data-btn-has-text='true'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > span:has(> svg),
+html[data-ts-icon-style='square_solid'] #root button[class*='flex-col'][data-btn-has-text='true'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg.lucide,
+html[data-ts-icon-style='square_solid'] #root button[class*='flex-col'][data-btn-has-text='true'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg[data-tool-solid-svg='true'] {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  height: auto !important;
+  width: auto !important;
+  aspect-ratio: 1 / 1 !important;
+  max-width: 100% !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+}
+
+html[data-ts-icon-style='square_solid'] #root button[class*='flex-col'][data-btn-has-text='true'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > span:has(> svg) > svg {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+/* High-contrast badge pill for keyHints/counters overlaid on solid square icons */
+html[data-ts-icon-style='square_solid'] #root button:not([data-btn-raw='true']) [data-btn-badge='true'] {
+  z-index: 2;
+  background-color: rgba(5, 8, 16, 0.9) !important;
+  color: #f8fafc !important;
+  padding: 1px 2px !important;
+  line-height: 1 !important;
+  border-radius: 0 !important;
+}
+
+/* Spatial remote / D-pad keyboard focus ring (toggleable in System Settings -> Remote) */
+html[data-ts-remote-focus='true'] #root button:focus-visible,
+html[data-ts-remote-focus='true'] #root [tabindex]:focus-visible,
+html[data-ts-remote-focus='true'] #root input:focus-visible,
+html[data-ts-remote-focus='true'] #root select:focus-visible {
+  outline: 2px solid #22d3ee !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.28) !important;
+}
+
+
 

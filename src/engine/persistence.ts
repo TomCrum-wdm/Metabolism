@@ -12,6 +12,17 @@ import {
 } from './renderStyle';
 import { encodeSeedCode, PlanetSeedConfig, VoxelPlanetSnapshot } from './voxelPlanet';
 import { PlanetaryLifecycleState } from './planetaryLifecycle';
+import {
+  GamepadAdaptationConfig,
+  MouseAdaptationConfig,
+  RemoteAdaptationConfig,
+  resolveGamepadConfig,
+  resolveKeyBindings,
+  resolveMouseConfig,
+  resolveRemoteConfig,
+  resolveTouchConfig,
+  TouchAdaptationConfig,
+} from './inputDevices';
 
 const DB_NAME = 'TerraSphereDB';
 const DB_VERSION = 2;
@@ -85,6 +96,108 @@ export function computeAutosaveStateKey(params: {
   return `${params.seed}|${params.voxelRevision}|${params.waterCount}|${params.gravityScale.toFixed(2)}|${Math.round(params.sunElevationDeg)}|${Math.round(params.sunAzimuthDeg)}|${px},${py},${pz}`;
 }
 
+export type UiButtonDisplayMode = 'both' | 'icon_only' | 'text_only';
+
+export interface ButtonDisplayModeMeta {
+  readonly id: UiButtonDisplayMode;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly desc: string;
+}
+
+export const UI_BUTTON_DISPLAY_MODES: ReadonlyArray<ButtonDisplayModeMeta> = [
+  {
+    id: 'icon_only',
+    label: '仅显示图标',
+    shortLabel: '仅图标',
+    desc: '按钮仅显示图标，极限节省工具栏与顶栏空间 [F8]',
+  },
+  {
+    id: 'text_only',
+    label: '仅显示文字',
+    shortLabel: '仅文字',
+    desc: '按钮仅显示文字标签，隐藏按钮图标 [F8]',
+  },
+  {
+    id: 'both',
+    label: '都显示',
+    shortLabel: '都显示',
+    desc: '按钮同时显示图标与文字标签 [F8]',
+  },
+];
+
+export function resolveUiButtonDisplayMode(
+  mode?: unknown,
+  legacyIconOnly?: boolean,
+): UiButtonDisplayMode {
+  if (mode === 'both' || mode === 'icon_only' || mode === 'text_only') {
+    return mode;
+  }
+  return legacyIconOnly ? 'icon_only' : 'both';
+}
+
+export function nextUiButtonDisplayMode(mode: UiButtonDisplayMode): UiButtonDisplayMode {
+  if (mode === 'both') return 'icon_only';
+  if (mode === 'icon_only') return 'text_only';
+  return 'both';
+}
+
+export type UiIconStyle = 'outline' | 'square_solid';
+
+export interface IconStyleMeta {
+  readonly id: UiIconStyle;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly desc: string;
+}
+
+export const UI_ICON_STYLES: ReadonlyArray<IconStyleMeta> = [
+  {
+    id: 'outline',
+    label: '经典线框图标',
+    shortLabel: '线框',
+    desc: '经典精细矢量线框图标，保留内部通透层次',
+  },
+  {
+    id: 'square_solid',
+    label: '方形实心图标',
+    shortLabel: '方实',
+    desc: '高对比实心方块图标，边缘完全适配按钮尺寸',
+  },
+];
+
+export function resolveUiIconStyle(style?: unknown): UiIconStyle {
+  return style === 'square_solid' ? 'square_solid' : 'outline';
+}
+
+export function nextUiIconStyle(style: UiIconStyle): UiIconStyle {
+  return style === 'square_solid' ? 'outline' : 'square_solid';
+}
+
+let currentUiIconStyle: UiIconStyle = 'outline';
+const uiIconStyleListeners = new Set<() => void>();
+
+export function getCurrentUiIconStyle(): UiIconStyle {
+  return currentUiIconStyle;
+}
+
+export function setCurrentUiIconStyle(style: UiIconStyle): void {
+  const resolved = resolveUiIconStyle(style);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.tsIconStyle = resolved;
+  }
+  if (currentUiIconStyle === resolved) return;
+  currentUiIconStyle = resolved;
+  uiIconStyleListeners.forEach((fn) => fn());
+}
+
+export function subscribeUiIconStyle(listener: () => void): () => void {
+  uiIconStyleListeners.add(listener);
+  return () => {
+    uiIconStyleListeners.delete(listener);
+  };
+}
+
 export interface StoredUserPrefs {
   autoSaveEnabled: boolean;
   gravityScale?: number;
@@ -114,6 +227,8 @@ export interface StoredUserPrefs {
   uiLayoutMode?: UiLayoutMode;
   locomotionMode?: PlayerLocomotionMode;
   iconOnlyMode?: boolean;
+  buttonDisplayMode?: UiButtonDisplayMode;
+  iconStyle?: UiIconStyle;
   orbitCameraUnlocked?: boolean;
   smartCameraEnabled?: boolean;
   showGyroscopeHud?: boolean;
@@ -137,6 +252,12 @@ export interface StoredUserPrefs {
   ssfrBlurRadius?: number;
   metaballIsoLevel?: number;
   compoundEye?: CompoundEyeConfig;
+  keyBindings?: Record<string, string>;
+  gamepadConfig?: GamepadAdaptationConfig;
+  mouseConfig?: MouseAdaptationConfig;
+  touchOverlayConfig?: TouchAdaptationConfig;
+  stylusConfig?: { pressureSensitivity: number; palmRejection: boolean };
+  remoteConfig?: RemoteAdaptationConfig;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -307,6 +428,8 @@ export function loadStoredPrefs(): StoredUserPrefs {
       uiLayoutMode: parsed.uiLayoutMode,
       locomotionMode: parsed.locomotionMode,
       iconOnlyMode: parsed.iconOnlyMode,
+      buttonDisplayMode: resolveUiButtonDisplayMode(parsed.buttonDisplayMode, parsed.iconOnlyMode),
+      iconStyle: resolveUiIconStyle(parsed.iconStyle),
       orbitCameraUnlocked: parsed.orbitCameraUnlocked,
       smartCameraEnabled: parsed.smartCameraEnabled,
       showGyroscopeHud: parsed.showGyroscopeHud,
@@ -337,6 +460,17 @@ export function loadStoredPrefs(): StoredUserPrefs {
       ssfrBlurRadius: parsed.ssfrBlurRadius,
       metaballIsoLevel: parsed.metaballIsoLevel,
       compoundEye: parsed.compoundEye ? clampCompoundEyeConfig(parsed.compoundEye) : undefined,
+      keyBindings: parsed.keyBindings ? resolveKeyBindings(parsed.keyBindings) : undefined,
+      gamepadConfig: parsed.gamepadConfig ? resolveGamepadConfig(parsed.gamepadConfig) : undefined,
+      mouseConfig: parsed.mouseConfig ? resolveMouseConfig(parsed.mouseConfig) : undefined,
+      touchOverlayConfig: parsed.touchOverlayConfig ? resolveTouchConfig(parsed.touchOverlayConfig) : undefined,
+      stylusConfig: parsed.stylusConfig
+        ? {
+            pressureSensitivity: Math.max(0.2, Math.min(2.5, Number(parsed.stylusConfig.pressureSensitivity ?? 1.0))),
+            palmRejection: parsed.stylusConfig.palmRejection ?? true,
+          }
+        : undefined,
+      remoteConfig: parsed.remoteConfig ? resolveRemoteConfig(parsed.remoteConfig) : undefined,
     };
   } catch {
     return { autoSaveEnabled: true };

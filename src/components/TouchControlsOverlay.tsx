@@ -25,6 +25,10 @@ import {
   sensitivityToNorm,
   stepDetailSensitivity,
 } from '../engine/touchWidgets';
+import {
+  resolveTouchConfig,
+  TouchAdaptationConfig,
+} from '../engine/inputDevices';
 import { CameraMode } from '../engine/webgpuScene';
 
 interface TouchControlsOverlayProps {
@@ -32,8 +36,10 @@ interface TouchControlsOverlayProps {
   locomotionMode: PlayerLocomotionMode;
   uiLayoutMode?: UiLayoutMode;
   isCompactMobile?: boolean;
-  /** Offset from left edge in mobile landscape so touch controls stay inside the right 3D viewport */
+  /** Offset from left edge so touch controls clear docked left toolbars/decks */
   leftInsetPx?: number;
+  /** True only in compact mobile landscape split layout where bottom dock is omitted */
+  isLandscapeLayout?: boolean;
   iconOnlyMode?: boolean;
   touchActionMode: 'sculpt' | 'look';
   dockOpen: boolean;
@@ -50,6 +56,7 @@ interface TouchControlsOverlayProps {
   onJump: () => void;
   onZoomDelta?: (delta: number) => void;
   onCycleLocomotion?: () => void;
+  touchOverlayConfig?: TouchAdaptationConfig;
 }
 
 const JOYSTICK_RADIUS = 40;
@@ -658,6 +665,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   uiLayoutMode = 'workstation',
   isCompactMobile = false,
   leftInsetPx = 0,
+  isLandscapeLayout = false,
   iconOnlyMode = false,
   touchActionMode,
   dockOpen,
@@ -674,6 +682,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   onJump,
   onZoomDelta,
   onCycleLocomotion,
+  touchOverlayConfig,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const activePointerId = useRef<number | null>(null);
@@ -692,6 +701,27 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   const [upHeld, setUpHeld] = useState(false);
   const [downHeld, setDownHeld] = useState(false);
 
+  const resolvedTouch = useMemo(
+    () => resolveTouchConfig(touchOverlayConfig),
+    [touchOverlayConfig],
+  );
+  const leftHandedLayout = resolvedTouch.layout === 'left_handed';
+  const effectiveCompact = isCompactMobile || resolvedTouch.layout === 'compact';
+
+  const triggerTouchHaptic = useCallback(
+    (ms = 12) => {
+      if (!resolvedTouch.hapticFeedback) return;
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(ms);
+        }
+      } catch {
+        // ignore vibration permission errors
+      }
+    },
+    [resolvedTouch.hapticFeedback],
+  );
+
   const stickProfile = useMemo(
     () => resolveJoystickStyleProfile(cameraMode, locomotionMode),
     [cameraMode, locomotionMode],
@@ -704,16 +734,17 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
       const rect = el.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
       const cy = rect.top + rect.height / 2;
+      const maxRadius = Math.max(18, rect.width * 0.42);
       let dx = clientX - cx;
       let dy = clientY - cy;
       const dist = Math.hypot(dx, dy);
-      if (dist > JOYSTICK_RADIUS) {
-        const s = JOYSTICK_RADIUS / dist;
+      if (dist > maxRadius) {
+        const s = maxRadius / dist;
         dx *= s;
         dy *= s;
       }
       setKnobOffset({ x: dx, y: dy });
-      onJoystickMove(dx / JOYSTICK_RADIUS, -dy / JOYSTICK_RADIUS);
+      onJoystickMove(dx / maxRadius, -dy / maxRadius);
     },
     [onJoystickMove],
   );
@@ -738,10 +769,11 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     [onOrthoMove],
   );
 
-  const isLandscapeInset = leftInsetPx > 0;
+  const hasLeftInset = leftInsetPx > 0;
+  const isLandscapeInset = isLandscapeLayout || (effectiveCompact && hasLeftInset);
   const bottomOffset = isLandscapeInset
     ? 'bottom-3'
-    : isCompactMobile
+    : effectiveCompact
       ? 'bottom-13'
       : uiLayoutMode === 'spore'
         ? 'bottom-56 sm:bottom-52'
@@ -754,15 +786,33 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     locomotionMode === 'vector_flight' ||
     locomotionMode === 'xyz_ortho';
 
-  const stickSizeClass = isCompactMobile ? 'w-24 h-24 left-3' : 'w-28 h-28 left-4';
+  const stickEdgeClass = leftHandedLayout
+    ? effectiveCompact
+      ? 'right-3'
+      : 'right-4'
+    : effectiveCompact
+      ? 'left-3'
+      : 'left-4';
+  const stickSizeClass = `${effectiveCompact ? 'w-22 h-22' : 'w-28 h-28'} ${stickEdgeClass}`;
+  const clusterEdgeClass = leftHandedLayout
+    ? effectiveCompact
+      ? 'left-3 items-start'
+      : 'left-4 items-start'
+    : effectiveCompact
+      ? 'right-3 items-end'
+      : 'right-4 items-end';
 
   return (
     <div
       data-testid="touch-controls-overlay"
+      data-touch-layout={resolvedTouch.layout}
       data-no-context-menu="true"
       data-radial-ignore="true"
       onContextMenu={suppressContextMenu}
-      style={isLandscapeInset ? { left: `${leftInsetPx}px` } : undefined}
+      style={{
+        ...(hasLeftInset ? { left: `${leftInsetPx}px` } : {}),
+        opacity: resolvedTouch.opacity,
+      }}
       className="fixed top-0 right-0 bottom-0 left-0 z-[15] pointer-events-none select-none"
     >
       {/* Bottom-Left: Camera-Adaptive Virtual Analog Joystick */}
@@ -805,6 +855,8 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
         style={{
           touchAction: 'none',
           backgroundColor: stickProfile.bgRgba,
+          transform: `scale(${resolvedTouch.padScale})`,
+          transformOrigin: leftHandedLayout ? 'bottom right' : 'bottom left',
         }}
         className={`pointer-events-auto absolute ${stickSizeClass} ${bottomOffset} ${stickProfile.shellShapeClass} border ${stickProfile.borderClass} flex items-center justify-center transition-all`}
         aria-label={`虚拟摇杆 (${stickProfile.shortTag})`}
@@ -891,12 +943,16 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
         />
       )}
 
-      {/* Bottom-Right: Compact High-Density Touch Cluster */}
+      {/* Bottom-Right / Left-Handed Mirrored Action Cluster */}
       <div
         data-no-context-menu="true"
         onContextMenu={suppressContextMenu}
-        className={`pointer-events-auto absolute ${isCompactMobile ? 'right-3' : 'right-4'} ${bottomOffset} flex flex-col items-end gap-1.5 max-w-[calc(100%-7.5rem)] transition-all`}
-        style={{ touchAction: 'none' }}
+        className={`pointer-events-auto absolute ${clusterEdgeClass} ${bottomOffset} flex flex-col gap-1.5 max-w-[calc(100%-7.5rem)] transition-all`}
+        style={{
+          touchAction: 'none',
+          transform: `scale(${resolvedTouch.padScale})`,
+          transformOrigin: leftHandedLayout ? 'bottom left' : 'bottom right',
+        }}
       >
         {/* Dedicated Right-Thumb Look Trackpad */}
         {onLookDelta && (
@@ -1297,6 +1353,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                       e.preventDefault();
                       return;
                     }
+                    triggerTouchHaptic(14);
                     onJump();
                   }}
                   className={`rounded-sm border border-sky-500/70 bg-sky-950/80 active:bg-sky-800/80 text-sky-100 flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer ${

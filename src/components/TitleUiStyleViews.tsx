@@ -34,12 +34,14 @@ import {
 } from '../engine/seedTiles';
 import { PlanetSeedConfig } from '../engine/voxelPlanet';
 import { CameraMode, SandboxConfig } from '../engine/webgpuScene';
+import { ScrubberDockSide } from '../engine/customScrollbar';
 import { PlanetPreviewDisc } from './DesktopLiveTileCard';
 import { TitleUiStyleViewsCosmic } from './TitleUiStyleViewsCosmic';
 
 export interface TitleUiStyleRenderProps {
   mode: Exclude<TitleStartDensityMode, 'minimal' | 'dense'>;
   appearanceMode: TitleAppearanceMode;
+  dockSide?: ScrubberDockSide;
   saves: PlanetSaveSummary[];
   planetTiles: PlanetTileItem[];
   activePlanetTile: PlanetTileItem | null;
@@ -99,6 +101,7 @@ function fmtVoxelCountShort(v: number): string {
 export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
   mode,
   appearanceMode,
+  dockSide = 'top',
   saves,
   planetTiles,
   activePlanetTile,
@@ -133,6 +136,9 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
   onToggleFullscreen,
 }) => {
   const isLight = appearanceMode === 'light';
+  const isRightDock = dockSide === 'right';
+  const isLeftDock = dockSide === 'left';
+  const edgeMarginCls = isRightDock ? 'ml-auto mr-0' : isLeftDock ? 'mr-auto ml-0' : 'mx-auto';
   const worldSpec = MAIN_LAUNCHER_TILE_SPECS[0];
   const settingsSpec = MAIN_LAUNCHER_TILE_SPECS[1];
   const browserSpec = MAIN_LAUNCHER_TILE_SPECS[2];
@@ -149,6 +155,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
       <TitleUiStyleViewsCosmic
         mode={mode}
         appearanceMode={appearanceMode}
+        dockSide={dockSide}
         saves={saves}
         planetTiles={planetTiles}
         activePlanetTile={activePlanetTile}
@@ -190,23 +197,35 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
     return (
       <div
         data-testid="main-tile-mosaic"
-        className={`flex-1 min-h-0 flex items-center justify-center py-1 ${
+        data-dock={dockSide}
+        className={`flex-1 min-h-0 flex items-center ${isRightDock ? 'justify-end' : isLeftDock ? 'justify-start' : 'justify-center'} py-1 ${
           isLight ? 'text-slate-950' : 'text-slate-100'
         }`}
       >
-        <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
-          {/* Left 7 Cols: Translucent Frosted Orbital Sphere Hero */}
+        <div className={`max-w-6xl w-full ${edgeMarginCls} grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch`}>
+          {/* Translucent Frosted Orbital Sphere Hero */}
           <section
-            className={`lg:col-span-7 rounded-xl border backdrop-blur-md p-5 flex flex-col justify-between gap-4 ${
+            data-scrub-section="01·星际启程"
+            className={`lg:col-span-7 ${isRightDock ? 'lg:order-2' : ''} rounded-xl border backdrop-blur-md p-5 flex flex-col justify-between gap-4 ${
               isLight
                 ? 'border-sky-400/60 bg-white/80 shadow-[0_12px_36px_rgba(14,165,233,0.14)]'
                 : 'border-cyan-300/35 bg-[#0b1930]/65 shadow-[0_8px_40px_rgba(14,165,233,0.12)]'
             }`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className={`flex flex-wrap items-center justify-between gap-4 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
               <div className="space-y-1 min-w-0">
-                <div className={`text-[11px] font-mono-tabular ${isLight ? 'text-sky-700 font-semibold' : 'text-cyan-300'}`}>
-                  星环玻璃视窗 · {saves.length} 存档 · {planetTiles.length} 预设星体
+                <div className={`flex items-center gap-2 text-[11px] font-mono-tabular ${isLight ? 'text-sky-700 font-semibold' : 'text-cyan-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-sky-100 text-sky-900 border-sky-300'
+                        : 'bg-sky-950/80 text-cyan-200 border-cyan-400/50'
+                    }`}
+                  >
+                    01
+                  </span>
+                  <span>星环玻璃视窗 · {saves.length} 存档 · {planetTiles.length} 预设星体</span>
                 </div>
                 <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${isLight ? 'text-slate-950' : 'text-white'}`}>
                   {activePlanetTile?.title ?? worldSpec.title}
@@ -282,6 +301,8 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
 
             <div
               className={`pt-3 border-t flex flex-wrap items-center justify-between gap-2 ${
+                isRightDock ? 'flex-row-reverse' : ''
+              } ${
                 isLight ? 'border-slate-200' : 'border-white/10'
               }`}
             >
@@ -329,11 +350,12 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             </div>
           </section>
 
-          {/* Right 5 Cols: 4 Distinct Tinted Glass Utility Cards */}
-          <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {/* 4 Distinct Tinted Glass Utility Cards */}
+          <div className={`lg:col-span-5 ${isRightDock ? 'lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 gap-2.5`}>
             <button
               type="button"
               data-testid="main-tile-settings"
+              data-scrub-section="02·系统设置"
               onClick={() => onOpenSubmenu('settings')}
               className={`rounded-xl border backdrop-blur-md p-4 flex flex-col justify-between gap-3 text-left cursor-pointer transition-colors ${
                 isLight
@@ -342,8 +364,15 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               }`}
             >
               <div className="flex items-center justify-between">
-                <span className={`font-mono-tabular text-[11px] ${isLight ? 'text-indigo-700 font-bold' : 'text-indigo-300'}`}>
-                  02 · 参数
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                      : 'bg-indigo-950/80 text-indigo-200 border-indigo-400/50'
+                  }`}
+                >
+                  02
                 </span>
                 <SlidersHorizontal className={`w-4 h-4 ${isLight ? 'text-indigo-700' : 'text-indigo-300'}`} />
               </div>
@@ -362,6 +391,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             <button
               type="button"
               data-testid="main-tile-browser"
+              data-scrub-section="03·网页适配"
               onClick={() => onOpenSubmenu('browser')}
               className={`rounded-xl border backdrop-blur-md p-4 flex flex-col justify-between gap-3 text-left cursor-pointer transition-colors ${
                 isLight
@@ -370,8 +400,15 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               }`}
             >
               <div className="flex items-center justify-between">
-                <span className={`font-mono-tabular text-[11px] ${isLight ? 'text-fuchsia-700 font-bold' : 'text-fuchsia-300'}`}>
-                  03 · 防护
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-fuchsia-100 text-fuchsia-900 border-fuchsia-300'
+                      : 'bg-fuchsia-950/80 text-fuchsia-200 border-fuchsia-400/50'
+                  }`}
+                >
+                  03
                 </span>
                 <ShieldCheck className={`w-4 h-4 ${isLight ? 'text-fuchsia-700' : 'text-fuchsia-300'}`} />
               </div>
@@ -390,6 +427,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             <button
               type="button"
               data-testid="main-tile-help"
+              data-scrub-section="04·使用帮助"
               onClick={() => onOpenSubmenu('help')}
               className={`rounded-xl border backdrop-blur-md p-4 flex flex-col justify-between gap-3 text-left cursor-pointer transition-colors ${
                 isLight
@@ -398,8 +436,15 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               }`}
             >
               <div className="flex items-center justify-between">
-                <span className={`font-mono-tabular text-[11px] ${isLight ? 'text-amber-800 font-bold' : 'text-amber-300'}`}>
-                  04 · 手册
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : 'bg-amber-950/80 text-amber-200 border-amber-400/50'
+                  }`}
+                >
+                  04
                 </span>
                 <HelpCircle className={`w-4 h-4 ${isLight ? 'text-amber-800' : 'text-amber-300'}`} />
               </div>
@@ -418,6 +463,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             <button
               type="button"
               data-testid="title-fullscreen-btn"
+              data-scrub-section="05·全屏视口"
               onClick={() => onToggleFullscreen?.()}
               className={`rounded-xl border backdrop-blur-md p-4 flex flex-col justify-between gap-3 text-left cursor-pointer transition-colors ${
                 isLight
@@ -426,8 +472,15 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               }`}
             >
               <div className="flex items-center justify-between">
-                <span className={`font-mono-tabular text-[11px] ${isLight ? 'text-teal-800 font-bold' : 'text-teal-300'}`}>
-                  05 · 视口
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-teal-100 text-teal-900 border-teal-300'
+                      : 'bg-teal-950/80 text-teal-200 border-teal-400/50'
+                  }`}
+                >
+                  05
                 </span>
                 {fullscreenMode !== 'off' ? (
                   <Minimize2 className={`w-4 h-4 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`} />
@@ -459,23 +512,31 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
     return (
       <div
         data-testid="main-tile-mosaic"
-        className={`flex-1 min-h-0 flex items-center justify-center py-1 ${
+        data-dock={dockSide}
+        className={`flex-1 min-h-0 flex items-center ${isRightDock ? 'justify-end' : isLeftDock ? 'justify-start' : 'justify-center'} py-1 ${
           isLight ? 'text-stone-950' : 'text-stone-100'
         }`}
       >
-        <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch">
+        <div className={`max-w-6xl w-full ${edgeMarginCls} grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch`}>
           {/* Cobalt Blue Bauhaus Poster Focal Card */}
           <section
-            className={`lg:col-span-6 border p-5 flex flex-col justify-between gap-4 ${
+            data-scrub-section="01·创世版图"
+            className={`lg:col-span-6 ${isRightDock ? 'lg:order-2' : ''} border p-5 flex flex-col justify-between gap-4 ${
               isLight
                 ? 'border-stone-900 bg-[#1d4ed8] text-white'
                 : 'border-stone-400/60 bg-[#172554] text-white'
             }`}
           >
-            <div className="flex items-start justify-between gap-3 border-b border-white/30 pb-3">
+            <div className={`flex items-start justify-between gap-3 border-b border-white/30 pb-3 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
               <div>
-                <div className="font-mono-tabular text-xs text-blue-100">
-                  01 · 创世版图 · 存档 {saves.length} / 预设 {planetTiles.length}
+                <div className="flex items-center gap-2 font-mono-tabular text-xs text-blue-100">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border border-blue-200/70 bg-blue-950/70 text-white shrink-0"
+                  >
+                    01
+                  </span>
+                  <span>创世版图 · 存档 {saves.length} / 预设 {planetTiles.length}</span>
                 </div>
                 <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight mt-1">
                   {activePlanetTile?.title ?? worldSpec.title}
@@ -526,7 +587,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               </div>
             </div>
 
-            <div className="pt-3 border-t border-white/30 flex flex-wrap items-center justify-between gap-2">
+            <div className={`pt-3 border-t border-white/30 flex flex-wrap items-center justify-between gap-2 ${isRightDock ? 'flex-row-reverse' : ''}`}>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -562,11 +623,12 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             </div>
           </section>
 
-          {/* Right 6 Cols: Light Pastel OR Deep Charcoal Bauhaus Color Blocks */}
-          <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {/* Light Pastel OR Deep Charcoal Bauhaus Color Blocks */}
+          <div className={`lg:col-span-6 ${isRightDock ? 'lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 gap-2`}>
             <button
               type="button"
               data-testid="main-tile-settings"
+              data-scrub-section="02·系统设置"
               onClick={() => onOpenSubmenu('settings')}
               className={`border p-4 flex flex-col justify-between gap-3 text-left cursor-pointer transition-colors ${
                 isLight
@@ -575,7 +637,19 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               }`}
             >
               <div className={`flex items-center justify-between font-mono-tabular text-xs font-bold ${isLight ? 'text-stone-900' : 'text-amber-300'}`}>
-                <span>02 · 系统设置</span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-amber-100 text-amber-950 border-stone-900'
+                        : 'bg-amber-950/80 text-amber-200 border-amber-400/60'
+                    }`}
+                  >
+                    02
+                  </span>
+                  <span>系统设置</span>
+                </span>
                 <SlidersHorizontal className="w-4 h-4" />
               </div>
               <div>
@@ -593,6 +667,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             <button
               type="button"
               data-testid="main-tile-browser"
+              data-scrub-section="03·网页适配"
               onClick={() => onOpenSubmenu('browser')}
               className={`border p-4 flex flex-col justify-between gap-3 text-left cursor-pointer transition-colors ${
                 isLight
@@ -601,7 +676,19 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               }`}
             >
               <div className={`flex items-center justify-between font-mono-tabular text-xs font-bold ${isLight ? 'text-indigo-950' : 'text-indigo-300'}`}>
-                <span>03 · 网页防护</span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-indigo-100 text-indigo-950 border-stone-900'
+                        : 'bg-indigo-950/80 text-indigo-200 border-indigo-400/60'
+                    }`}
+                  >
+                    03
+                  </span>
+                  <span>网页防护</span>
+                </span>
                 <ShieldCheck className="w-4 h-4" />
               </div>
               <div>
@@ -619,6 +706,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             <button
               type="button"
               data-testid="main-tile-help"
+              data-scrub-section="04·帮助手册"
               onClick={() => onOpenSubmenu('help')}
               className={`border p-4 flex flex-col justify-between gap-3 text-left cursor-pointer transition-colors ${
                 isLight
@@ -627,7 +715,19 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               }`}
             >
               <div className={`flex items-center justify-between font-mono-tabular text-xs font-bold ${isLight ? 'text-rose-950' : 'text-rose-300'}`}>
-                <span>04 · 帮助手册</span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-rose-100 text-rose-950 border-stone-900'
+                        : 'bg-rose-950/80 text-rose-200 border-rose-400/60'
+                    }`}
+                  >
+                    04
+                  </span>
+                  <span>帮助手册</span>
+                </span>
                 <HelpCircle className="w-4 h-4" />
               </div>
               <div>
@@ -645,6 +745,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             <button
               type="button"
               data-testid="title-fullscreen-btn"
+              data-scrub-section="05·全屏视口"
               onClick={() => onToggleFullscreen?.()}
               className={`border p-4 flex flex-col justify-between gap-3 text-left cursor-pointer transition-colors ${
                 isLight
@@ -653,7 +754,19 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               }`}
             >
               <div className={`flex items-center justify-between font-mono-tabular text-xs font-bold ${isLight ? 'text-emerald-950' : 'text-emerald-300'}`}>
-                <span>05 · 全屏视口</span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-emerald-100 text-emerald-950 border-stone-900'
+                        : 'bg-emerald-950/80 text-emerald-200 border-emerald-400/60'
+                    }`}
+                  >
+                    05
+                  </span>
+                  <span>全屏视口</span>
+                </span>
                 {fullscreenMode !== 'off' ? (
                   <Minimize2 className="w-4 h-4" />
                 ) : (
@@ -684,13 +797,15 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
     return (
       <div
         data-testid="main-tile-mosaic"
-        className={`flex-1 min-h-0 flex items-center justify-center py-1 ${
+        data-dock={dockSide}
+        className={`flex-1 min-h-0 flex items-center ${isRightDock ? 'justify-end' : isLeftDock ? 'justify-start' : 'justify-center'} py-1 ${
           isLight ? 'text-neutral-950' : 'text-white'
         }`}
       >
-        <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+        <div className={`max-w-6xl w-full ${edgeMarginCls} grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch`}>
           <section
-            className={`lg:col-span-7 border-2 p-4 flex flex-col justify-between gap-3 ${
+            data-scrub-section="01·街机卡带"
+            className={`lg:col-span-7 ${isRightDock ? 'lg:order-2' : ''} border-2 p-4 flex flex-col justify-between gap-3 ${
               isLight
                 ? 'border-neutral-950 bg-[#faf5e8] shadow-[5px_5px_0_#111111]'
                 : 'border-yellow-400 bg-[#1a103d] shadow-[5px_5px_0_#facc15]'
@@ -698,12 +813,24 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
           >
             <div
               className={`flex items-center justify-between gap-3 border-b-2 pb-2.5 ${
+                isRightDock ? 'flex-row-reverse text-right' : ''
+              } ${
                 isLight ? 'border-neutral-950/20' : 'border-yellow-400/30'
               }`}
             >
               <div>
-                <div className={`font-mono-tabular text-xs font-bold ${isLight ? 'text-rose-700' : 'text-yellow-300'}`}>
-                  CARTRIDGE 01 · SEED #{planetConfigForLaunch.seed}
+                <div className={`flex items-center gap-2 font-mono-tabular text-xs font-bold ${isLight ? 'text-rose-700' : 'text-yellow-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border-2 shrink-0 ${
+                      isLight
+                        ? 'bg-amber-200 text-neutral-950 border-neutral-950'
+                        : 'bg-yellow-400/20 text-yellow-200 border-yellow-400'
+                    }`}
+                  >
+                    01
+                  </span>
+                  <span>CARTRIDGE · SEED #{planetConfigForLaunch.seed}</span>
                 </div>
                 <h2 className="font-display text-2xl font-extrabold mt-0.5">
                   {activePlanetTile?.title ?? worldSpec.title}
@@ -768,6 +895,8 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
 
             <div
               className={`flex flex-wrap items-center gap-2 pt-2 border-t-2 ${
+                isRightDock ? 'flex-row-reverse' : ''
+              } ${
                 isLight ? 'border-neutral-950/20' : 'border-yellow-400/30'
               }`}
             >
@@ -808,11 +937,12 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             </div>
           </section>
 
-          {/* Right 5 Cols: Stepped Shadow Arcade Pads */}
-          <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Stepped Shadow Arcade Pads */}
+          <div className={`lg:col-span-5 ${isRightDock ? 'lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 gap-3`}>
             <button
               type="button"
               data-testid="main-tile-settings"
+              data-scrub-section="02·系统设置"
               onClick={() => onOpenSubmenu('settings')}
               className={`border-2 p-4 flex flex-col justify-between gap-3 text-left cursor-pointer ${
                 isLight
@@ -820,7 +950,19 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
                   : 'border-cyan-400 bg-[#072b3d] hover:bg-[#0a3b54] text-white shadow-[4px_4px_0_#22d3ee]'
               }`}
             >
-              <span className={`font-mono-tabular text-xs font-bold ${isLight ? 'text-cyan-900' : 'text-cyan-300'}`}>PAD 02 · SETUP</span>
+              <div className="flex items-center gap-1.5">
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border-2 shrink-0 ${
+                    isLight
+                      ? 'bg-cyan-200 text-neutral-950 border-neutral-950'
+                      : 'bg-cyan-950 text-cyan-200 border-cyan-400'
+                  }`}
+                >
+                  02
+                </span>
+                <span className={`font-mono-tabular text-xs font-bold ${isLight ? 'text-cyan-900' : 'text-cyan-300'}`}>PAD · SETUP</span>
+              </div>
               <div>
                 <h3 className="font-display text-base font-extrabold">{settingsSpec.title}</h3>
                 <p className={`text-[11px] mt-1 ${isLight ? 'text-cyan-950' : 'text-cyan-100'}`}>{gravityScale}g · {qualityLabel}</p>
@@ -834,6 +976,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             <button
               type="button"
               data-testid="main-tile-browser"
+              data-scrub-section="03·网页适配"
               onClick={() => onOpenSubmenu('browser')}
               className={`border-2 p-4 flex flex-col justify-between gap-3 text-left cursor-pointer ${
                 isLight
@@ -841,7 +984,19 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
                   : 'border-pink-400 bg-[#3d0a29] hover:bg-[#520d37] text-white shadow-[4px_4px_0_#f472b6]'
               }`}
             >
-              <span className={`font-mono-tabular text-xs font-bold ${isLight ? 'text-pink-900' : 'text-pink-300'}`}>PAD 03 · GUARD</span>
+              <div className="flex items-center gap-1.5">
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border-2 shrink-0 ${
+                    isLight
+                      ? 'bg-pink-200 text-neutral-950 border-neutral-950'
+                      : 'bg-pink-950 text-pink-200 border-pink-400'
+                  }`}
+                >
+                  03
+                </span>
+                <span className={`font-mono-tabular text-xs font-bold ${isLight ? 'text-pink-900' : 'text-pink-300'}`}>PAD · GUARD</span>
+              </div>
               <div>
                 <h3 className="font-display text-base font-extrabold">{browserSpec.title}</h3>
                 <p className={`text-[11px] mt-1 ${isLight ? 'text-pink-950' : 'text-pink-100'}`}>{containerShort} · {enabledAdaptCount}/7</p>
@@ -855,6 +1010,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             <button
               type="button"
               data-testid="main-tile-help"
+              data-scrub-section="04·帮助手册"
               onClick={() => onOpenSubmenu('help')}
               className={`border-2 p-4 flex flex-col justify-between gap-3 text-left cursor-pointer ${
                 isLight
@@ -862,7 +1018,19 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
                   : 'border-amber-400 bg-[#3d1c05] hover:bg-[#542607] text-white shadow-[4px_4px_0_#fbbf24]'
               }`}
             >
-              <span className={`font-mono-tabular text-xs font-bold ${isLight ? 'text-amber-900' : 'text-amber-300'}`}>PAD 04 · GUIDE</span>
+              <div className="flex items-center gap-1.5">
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border-2 shrink-0 ${
+                    isLight
+                      ? 'bg-amber-200 text-neutral-950 border-neutral-950'
+                      : 'bg-amber-950 text-amber-200 border-amber-400'
+                  }`}
+                >
+                  04
+                </span>
+                <span className={`font-mono-tabular text-xs font-bold ${isLight ? 'text-amber-900' : 'text-amber-300'}`}>PAD · GUIDE</span>
+              </div>
               <div>
                 <h3 className="font-display text-base font-extrabold">{helpSpec.title}</h3>
                 <p className={`text-[11px] mt-1 ${isLight ? 'text-amber-950' : 'text-amber-100'}`}>操作手册 · 按键图谱</p>
@@ -876,6 +1044,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             <button
               type="button"
               data-testid="title-fullscreen-btn"
+              data-scrub-section="05·全屏视口"
               onClick={() => onToggleFullscreen?.()}
               className={`border-2 p-4 flex flex-col justify-between gap-3 text-left cursor-pointer ${
                 isLight
@@ -883,7 +1052,19 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
                   : 'border-lime-400 bg-[#0b3319] hover:bg-[#104723] text-white shadow-[4px_4px_0_#a3e635]'
               }`}
             >
-              <span className={`font-mono-tabular text-xs font-bold ${isLight ? 'text-emerald-900' : 'text-lime-300'}`}>PAD 05 · VIEW</span>
+              <div className="flex items-center gap-1.5">
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border-2 shrink-0 ${
+                    isLight
+                      ? 'bg-emerald-200 text-neutral-950 border-neutral-950'
+                      : 'bg-lime-950 text-lime-200 border-lime-400'
+                  }`}
+                >
+                  05
+                </span>
+                <span className={`font-mono-tabular text-xs font-bold ${isLight ? 'text-emerald-900' : 'text-lime-300'}`}>PAD · VIEW</span>
+              </div>
               <div>
                 <h3 className="font-display text-base font-extrabold">
                   {fullscreenMode !== 'off' ? '退出全屏' : '全屏显示'}
@@ -906,23 +1087,35 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
     return (
       <div
         data-testid="main-tile-mosaic"
-        className={`flex-1 min-h-0 flex items-center justify-center py-1 ${
+        data-dock={dockSide}
+        className={`flex-1 min-h-0 flex items-center ${isRightDock ? 'justify-end' : isLeftDock ? 'justify-start' : 'justify-center'} py-1 ${
           isLight ? 'text-emerald-950' : 'text-emerald-50'
         }`}
       >
-        <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch">
-          {/* Left Specimen & Reactor Telemetry Chamber */}
+        <div className={`max-w-6xl w-full ${edgeMarginCls} grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch`}>
+          {/* Specimen & Reactor Telemetry Chamber */}
           <section
-            className={`lg:col-span-5 rounded-xs border p-4 flex flex-col justify-between gap-3 ${
+            data-scrub-section="01·实验标本舱"
+            className={`lg:col-span-5 ${isRightDock ? 'lg:order-2' : ''} rounded-xs border p-4 flex flex-col justify-between gap-3 ${
               isLight
                 ? 'border-emerald-600/60 bg-white shadow-sm'
                 : 'border-emerald-500/60 bg-[#041812]'
             }`}
           >
-            <div className={`flex items-start justify-between gap-3 border-b pb-2.5 ${isLight ? 'border-emerald-200' : 'border-emerald-500/25'}`}>
+            <div className={`flex items-start justify-between gap-3 border-b pb-2.5 ${isRightDock ? 'flex-row-reverse text-right' : ''} ${isLight ? 'border-emerald-200' : 'border-emerald-500/25'}`}>
               <div>
-                <div className={`font-mono-tabular text-[11px] ${isLight ? 'text-emerald-700 font-bold' : 'text-emerald-400'}`}>
-                  实验标本舱 · R₀={planetConfigForLaunch.radius}m · {fmtVoxelCountShort(planetConfigForLaunch.voxelRadius)}体素
+                <div className={`flex items-center gap-2 font-mono-tabular text-[11px] ${isLight ? 'text-emerald-700 font-bold' : 'text-emerald-400'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                        : 'bg-emerald-950/80 text-emerald-200 border-emerald-400/60'
+                    }`}
+                  >
+                    01
+                  </span>
+                  <span>实验标本舱 · R₀={planetConfigForLaunch.radius}m · {fmtVoxelCountShort(planetConfigForLaunch.voxelRadius)}体素</span>
                 </div>
                 <h2 className="font-display text-xl font-bold mt-0.5">
                   {activePlanetTile?.title ?? worldSpec.title}
@@ -988,7 +1181,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               </button>
             </div>
 
-            <div className={`flex flex-wrap gap-1.5 pt-2 border-t ${isLight ? 'border-emerald-200' : 'border-emerald-500/25'}`}>
+            <div className={`flex flex-wrap gap-1.5 pt-2 border-t ${isRightDock ? 'flex-row-reverse' : ''} ${isLight ? 'border-emerald-200' : 'border-emerald-500/25'}`}>
               <button
                 type="button"
                 disabled={isGenerating}
@@ -1025,15 +1218,26 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
             </div>
           </section>
 
-          {/* Right Calibration Matrix + Sub-Modules */}
-          <div className="lg:col-span-7 flex flex-col gap-2">
+          {/* Calibration Matrix + Sub-Modules */}
+          <div className={`lg:col-span-7 ${isRightDock ? 'lg:order-1' : ''} flex flex-col gap-2`}>
             <section
+              data-scrub-section="02·仪器标定"
               className={`rounded-xs border p-3.5 space-y-2 ${
                 isLight ? 'border-lime-600/50 bg-white shadow-sm' : 'border-lime-500/45 bg-[#0a1c10]'
               }`}
             >
               <div className={`flex items-center justify-between text-xs font-mono-tabular ${isLight ? 'text-lime-900' : 'text-lime-200'}`}>
                 <span className="flex items-center gap-1.5 font-bold">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-lime-100 text-lime-900 border-lime-400'
+                        : 'bg-lime-950/80 text-lime-200 border-lime-400/60'
+                    }`}
+                  >
+                    02
+                  </span>
                   <Cpu className={`w-3.5 h-3.5 ${isLight ? 'text-lime-700' : 'text-lime-300'}`} />
                   仪器标定矩阵 · {gpuBackendName}
                 </span>
@@ -1108,6 +1312,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               <button
                 type="button"
                 data-testid="main-tile-settings"
+                data-scrub-section="03·系统设置"
                 onClick={() => onOpenSubmenu('settings')}
                 className={`rounded-xs border p-3 flex flex-col justify-between text-left cursor-pointer ${
                   isLight
@@ -1115,12 +1320,25 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
                     : 'border-sky-400/50 bg-[#082032] hover:bg-[#0d2d45] text-white'
                 }`}
               >
-                <SlidersHorizontal className={`w-4 h-4 ${isLight ? 'text-sky-700' : 'text-sky-300'}`} />
+                <div className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-sky-100 text-sky-900 border-sky-400'
+                        : 'bg-sky-950/80 text-sky-200 border-sky-400/60'
+                    }`}
+                  >
+                    03
+                  </span>
+                  <SlidersHorizontal className={`w-4 h-4 ${isLight ? 'text-sky-700' : 'text-sky-300'}`} />
+                </div>
                 <span className="font-display text-sm font-bold mt-2">{settingsSpec.title}</span>
               </button>
               <button
                 type="button"
                 data-testid="main-tile-browser"
+                data-scrub-section="04·网页适配"
                 onClick={() => onOpenSubmenu('browser')}
                 className={`rounded-xs border p-3 flex flex-col justify-between text-left cursor-pointer ${
                   isLight
@@ -1128,12 +1346,25 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
                     : 'border-amber-400/50 bg-[#2b1d07] hover:bg-[#3b280a] text-white'
                 }`}
               >
-                <ShieldCheck className={`w-4 h-4 ${isLight ? 'text-amber-700' : 'text-amber-300'}`} />
+                <div className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-amber-100 text-amber-900 border-amber-400'
+                        : 'bg-amber-950/80 text-amber-200 border-amber-400/60'
+                    }`}
+                  >
+                    04
+                  </span>
+                  <ShieldCheck className={`w-4 h-4 ${isLight ? 'text-amber-700' : 'text-amber-300'}`} />
+                </div>
                 <span className="font-display text-sm font-bold mt-2">{browserSpec.title}</span>
               </button>
               <button
                 type="button"
                 data-testid="main-tile-help"
+                data-scrub-section="05·帮助手册"
                 onClick={() => onOpenSubmenu('help')}
                 className={`rounded-xs border p-3 flex flex-col justify-between text-left cursor-pointer ${
                   isLight
@@ -1141,12 +1372,25 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
                     : 'border-violet-400/50 bg-[#1f1238] hover:bg-[#2a184d] text-white'
                 }`}
               >
-                <HelpCircle className={`w-4 h-4 ${isLight ? 'text-violet-700' : 'text-violet-300'}`} />
+                <div className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-violet-100 text-violet-900 border-violet-400'
+                        : 'bg-violet-950/80 text-violet-200 border-violet-400/60'
+                    }`}
+                  >
+                    05
+                  </span>
+                  <HelpCircle className={`w-4 h-4 ${isLight ? 'text-violet-700' : 'text-violet-300'}`} />
+                </div>
                 <span className="font-display text-sm font-bold mt-2">{helpSpec.title}</span>
               </button>
               <button
                 type="button"
                 data-testid="title-fullscreen-btn"
+                data-scrub-section="06·全屏视口"
                 onClick={() => onToggleFullscreen?.()}
                 className={`rounded-xs border p-3 flex flex-col justify-between text-left cursor-pointer ${
                   isLight
@@ -1154,11 +1398,23 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
                     : 'border-teal-400/50 bg-[#082e2a] hover:bg-[#0c3f39] text-white'
                 }`}
               >
-                {fullscreenMode !== 'off' ? (
-                  <Minimize2 className={`w-4 h-4 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`} />
-                ) : (
-                  <Maximize2 className={`w-4 h-4 ${isLight ? 'text-teal-700' : 'text-teal-300'}`} />
-                )}
+                <div className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-teal-100 text-teal-900 border-teal-400'
+                        : 'bg-teal-950/80 text-teal-200 border-teal-400/60'
+                    }`}
+                  >
+                    06
+                  </span>
+                  {fullscreenMode !== 'off' ? (
+                    <Minimize2 className={`w-4 h-4 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`} />
+                  ) : (
+                    <Maximize2 className={`w-4 h-4 ${isLight ? 'text-teal-700' : 'text-teal-300'}`} />
+                  )}
+                </div>
                 <span className="font-display text-sm font-bold mt-2">
                   {fullscreenMode !== 'off' ? '退出全屏' : '全屏显示'}
                 </span>
@@ -1174,7 +1430,8 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
   return (
     <div
       data-testid="main-tile-mosaic"
-      className={`flex-1 min-h-0 flex flex-col items-center justify-between gap-2 py-1 ${
+      data-dock={dockSide}
+      className={`flex-1 min-h-0 flex flex-col ${isRightDock ? 'items-end' : isLeftDock ? 'items-start' : 'items-center'} justify-between gap-2 py-1 ${
         isLight ? 'text-slate-900' : 'text-slate-100'
       }`}
     >
@@ -1189,6 +1446,8 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
         {/* Window Titlebar with Real Interactive Window Actions */}
         <div
           className={`shrink-0 h-8 px-3 border-b flex items-center justify-between text-xs ${
+            isRightDock ? 'flex-row-reverse' : ''
+          } ${
             isLight
               ? 'border-slate-200 bg-slate-100 text-slate-800'
               : 'border-slate-700/80 bg-[#131d33] text-slate-200'
@@ -1227,15 +1486,28 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
 
         {/* Split Sidebar + Stage Content */}
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12">
-          {/* Colored Left Sidebar */}
+          {/* Colored Navigation Sidebar */}
           <aside
-            className={`md:col-span-4 border-b md:border-b-0 md:border-r p-3 flex flex-col justify-between gap-2 ${
+            data-scrub-section="01·工作区导航"
+            className={`md:col-span-4 border-b md:border-b-0 p-3 flex flex-col justify-between gap-2 ${
+              isRightDock ? 'md:order-2 md:border-l' : 'md:border-r'
+            } ${
               isLight ? 'border-slate-200 bg-slate-50' : 'border-slate-700/70 bg-[#0a101e]'
             }`}
           >
             <div className="space-y-1">
-              <div className={`text-[11px] font-semibold px-1 pb-1 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-                工作区导航
+              <div className={`flex items-center gap-1.5 text-[11px] font-semibold px-1 pb-1 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-sky-100 text-sky-900 border-sky-300'
+                      : 'bg-sky-950/80 text-sky-200 border-sky-500/40'
+                  }`}
+                >
+                  01
+                </span>
+                <span>工作区导航</span>
               </div>
               <button
                 type="button"
@@ -1317,12 +1589,27 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
           </aside>
 
           {/* Main Stage Pane */}
-          <div className="md:col-span-8 p-4 flex flex-col justify-between gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-4">
+          <div
+            data-scrub-section="02·星球视窗"
+            className={`md:col-span-8 ${isRightDock ? 'md:order-1' : ''} p-4 flex flex-col justify-between gap-3`}
+          >
+            <div className={`flex flex-wrap items-center justify-between gap-4 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
               <div className="space-y-1">
-                <span className={`font-mono-tabular text-xs ${isLight ? 'text-indigo-700 font-semibold' : 'text-indigo-300'}`}>
-                  #{planetConfigForLaunch.seed} · R₀={planetConfigForLaunch.radius}m · {gravityScale}g
-                </span>
+                <div className="flex items-center gap-2">
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                        : 'bg-indigo-950/80 text-indigo-200 border-indigo-500/40'
+                    }`}
+                  >
+                    02
+                  </span>
+                  <span className={`font-mono-tabular text-xs ${isLight ? 'text-indigo-700 font-semibold' : 'text-indigo-300'}`}>
+                    #{planetConfigForLaunch.seed} · R₀={planetConfigForLaunch.radius}m · {gravityScale}g
+                  </span>
+                </div>
                 <h2 className={`font-display text-2xl font-bold ${isLight ? 'text-slate-950' : 'text-white'}`}>
                   {activePlanetTile?.title ?? worldSpec.title}
                 </h2>
@@ -1356,7 +1643,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
               ))}
             </div>
 
-            <div className={`flex flex-wrap items-center gap-2 pt-2 border-t ${isLight ? 'border-slate-200' : 'border-slate-800'}`}>
+            <div className={`flex flex-wrap items-center gap-2 pt-2 border-t ${isRightDock ? 'justify-end flex-row-reverse' : ''} ${isLight ? 'border-slate-200' : 'border-slate-800'}`}>
               <button
                 type="button"
                 disabled={isGenerating}
@@ -1398,13 +1685,26 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
 
       {/* Bottom Floating Spatial App Dock */}
       <nav
+        data-scrub-section="03·应用Dock栏"
         aria-label="桌面应用 Dock"
-        className={`shrink-0 px-2.5 py-1.5 rounded-xl border backdrop-blur-md flex flex-wrap items-center justify-center gap-1.5 shadow-xl ${
+        className={`shrink-0 px-2.5 py-1.5 rounded-xl border backdrop-blur-md flex flex-wrap items-center ${
+          isRightDock ? 'justify-end' : isLeftDock ? 'justify-start' : 'justify-center'
+        } gap-1.5 shadow-xl ${
           isLight
             ? 'border-slate-300 bg-white/85'
             : 'border-slate-600/70 bg-[#0b1222]/90'
         }`}
       >
+        <span
+          data-jump-left-anchor="true"
+          className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+            isLight
+              ? 'bg-teal-100 text-teal-900 border-teal-300'
+              : 'bg-teal-950/80 text-teal-200 border-teal-500/40'
+          }`}
+        >
+          03
+        </span>
         <button
           type="button"
           onClick={() => onGenerateAndEnter(planetConfigForLaunch)}

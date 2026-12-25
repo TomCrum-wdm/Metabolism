@@ -90,6 +90,7 @@ export interface TitleUiStyleCosmicProps
 export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
   mode,
   appearanceMode,
+  dockSide = 'top',
   saves,
   planetTiles,
   activePlanetTile,
@@ -124,6 +125,9 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
   onToggleFullscreen,
 }) => {
   const isLight = appearanceMode === 'light';
+  const isRightDock = dockSide === 'right';
+  const isLeftDock = dockSide === 'left';
+  const edgeMarginCls = isRightDock ? 'ml-auto mr-0' : isLeftDock ? 'mr-auto ml-0' : 'mx-auto';
   const [galaxyFilter, setGalaxyFilter] = useState<GalaxyLayerFilter>('all_arms');
   const [previewAlgorithm, setPreviewAlgorithm] = useState<PlanetPreviewAlgorithmId>('tectonic_pbr');
   const [isPlanetExpanded70, setIsPlanetExpanded70] = useState<boolean>(false);
@@ -182,14 +186,16 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
     return (
       <div
         data-testid="main-tile-mosaic"
-        className={`flex-1 min-h-0 flex items-center justify-center py-1 ${
+        data-dock={dockSide}
+        className={`flex-1 min-h-0 flex items-center ${isRightDock ? 'justify-end' : isLeftDock ? 'justify-start' : 'justify-center'} py-1 ${
           isLight ? 'text-neutral-950' : 'text-[#faf6ec]'
         }`}
       >
-        <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
-          {/* Left 7 Cols: Structural Constructivist Poster Block */}
+        <div className={`max-w-6xl w-full ${edgeMarginCls} grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch`}>
+          {/* Structural Constructivist Poster Block */}
           <section
-            className={`lg:col-span-7 border-2 flex flex-col justify-between overflow-hidden ${
+            data-scrub-section="01·构成实验室"
+            className={`lg:col-span-7 ${isRightDock ? 'lg:order-2' : ''} border-2 flex flex-col justify-between overflow-hidden ${
               isLight
                 ? 'border-neutral-950 bg-[#f6f1e4] shadow-[5px_5px_0_#111111]'
                 : 'border-[#faf6ec]/75 bg-[#1b1514] shadow-[5px_5px_0_#b91c1c]'
@@ -202,8 +208,14 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div className="col-span-8 bg-[#b91c1c] text-[#faf6ec] px-4 py-3 flex flex-col justify-between">
-                <div className="font-mono-tabular text-[11px] tracking-widest uppercase text-amber-200">
-                  I · 构成体素实验室 // METABOLISM
+                <div className="flex items-center gap-2 font-mono-tabular text-[11px] tracking-widest uppercase text-amber-200">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border border-amber-200/80 bg-neutral-950/60 text-amber-200 shrink-0 tracking-normal"
+                  >
+                    01
+                  </span>
+                  <span>构成体素实验室 // METABOLISM</span>
                 </div>
                 <h2 className="font-display text-2xl sm:text-3xl font-black tracking-tight leading-none mt-1">
                   {activePlanetTile?.title ?? worldSpec.title}
@@ -302,6 +314,8 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             {/* Bottom Bold Action Wedge Bar */}
             <div
               className={`px-4 py-3 border-t-2 flex flex-wrap items-center justify-between gap-2 ${
+                isRightDock ? 'flex-row-reverse' : ''
+              } ${
                 isLight
                   ? 'bg-[#e5decb] border-neutral-950'
                   : 'bg-[#120d0c] border-[#faf6ec]/60'
@@ -347,16 +361,25 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             </div>
           </section>
 
-          {/* Right 5 Cols: 4 Interlocking Constructivist Modules */}
-          <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {/* 4 Interlocking Constructivist Modules */}
+          <div className={`lg:col-span-5 ${isRightDock ? 'lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 gap-2.5`}>
             <button
               type="button"
               data-testid="main-tile-settings"
+              data-scrub-section="02·系统设置"
               onClick={() => onOpenSubmenu('settings')}
               className="border-2 border-neutral-950 bg-[#f59e0b] hover:bg-[#fbbf24] text-neutral-950 p-4 shadow-[4px_4px_0_#111111] flex flex-col justify-between gap-3 text-left cursor-pointer"
             >
               <div className="flex items-center justify-between font-mono-tabular text-xs font-black">
-                <span>II // SETTINGS</span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border-2 border-neutral-950 bg-amber-100 text-neutral-950 shrink-0"
+                  >
+                    02
+                  </span>
+                  <span>II // SETTINGS</span>
+                </span>
                 <SlidersHorizontal className="w-4 h-4" />
               </div>
               <div>
@@ -374,11 +397,20 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             <button
               type="button"
               data-testid="main-tile-browser"
+              data-scrub-section="03·网页适配"
               onClick={() => onOpenSubmenu('browser')}
               className="border-2 border-neutral-950 bg-[#1e3a8a] hover:bg-[#1e40af] text-white p-4 shadow-[4px_4px_0_#111111] flex flex-col justify-between gap-3 text-left cursor-pointer"
             >
               <div className="flex items-center justify-between font-mono-tabular text-xs font-bold text-sky-200">
-                <span>III // ADAPT</span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border border-sky-200/80 bg-blue-950 text-sky-100 shrink-0"
+                  >
+                    03
+                  </span>
+                  <span>III // ADAPT</span>
+                </span>
                 <ShieldCheck className="w-4 h-4 text-sky-200" />
               </div>
               <div>
@@ -396,6 +428,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             <button
               type="button"
               data-testid="main-tile-help"
+              data-scrub-section="04·帮助手册"
               onClick={() => onOpenSubmenu('help')}
               className={`border-2 p-4 shadow-[4px_4px_0_#b91c1c] flex flex-col justify-between gap-3 text-left cursor-pointer ${
                 isLight
@@ -404,7 +437,15 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div className="flex items-center justify-between font-mono-tabular text-xs font-black text-[#ef4444]">
-                <span>IV // MANUAL</span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border border-red-400/80 bg-red-950/60 text-red-200 shrink-0"
+                  >
+                    04
+                  </span>
+                  <span>IV // MANUAL</span>
+                </span>
                 <HelpCircle className="w-4 h-4" />
               </div>
               <div>
@@ -422,11 +463,20 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             <button
               type="button"
               data-testid="title-fullscreen-btn"
+              data-scrub-section="05·全屏视口"
               onClick={() => onToggleFullscreen?.()}
               className="border-2 border-neutral-950 bg-neutral-950 hover:bg-neutral-900 text-[#faf6ec] p-4 shadow-[4px_4px_0_#d97706] flex flex-col justify-between gap-3 text-left cursor-pointer"
             >
               <div className="flex items-center justify-between font-mono-tabular text-xs font-bold text-amber-300">
-                <span>V // VIEWPORT</span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border border-amber-300/70 bg-amber-950/60 text-amber-200 shrink-0"
+                  >
+                    05
+                  </span>
+                  <span>V // VIEWPORT</span>
+                </span>
                 {fullscreenMode !== 'off' ? (
                   <Minimize2 className="w-4 h-4 text-emerald-400" />
                 ) : (
@@ -459,15 +509,17 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
     return (
       <div
         data-testid="main-tile-mosaic"
+        data-dock={dockSide}
         className={`flex-1 min-h-0 flex flex-col justify-center py-1 ${
           isLight ? 'text-slate-950' : 'text-cyan-50'
         }`}
       >
-        <div className="max-w-7xl w-full mx-auto flex flex-col gap-2">
+        <div className={`max-w-7xl w-full ${edgeMarginCls} flex flex-col gap-2`}>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch">
           {/* Main Starship Tactical Deck (8 cols) */}
           <section
-            className={`lg:col-span-8 rounded-xs border p-4 flex flex-col justify-between gap-3 relative ${
+            data-scrub-section="01·战情指挥台"
+            className={`lg:col-span-8 ${isRightDock ? 'lg:order-2' : ''} rounded-xs border p-4 flex flex-col justify-between gap-3 relative ${
               isLight
                 ? 'border-sky-600/60 bg-white/95 shadow-[0_8px_28px_rgba(2,132,199,0.12)]'
                 : 'border-cyan-400/50 bg-[#04101d]/95 shadow-[inset_0_0_24px_rgba(6,182,212,0.12)]'
@@ -475,6 +527,8 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
           >
             <div
               className={`flex flex-wrap items-center justify-between gap-3 border-b pb-3 ${
+                isRightDock ? 'flex-row-reverse text-right' : ''
+              } ${
                 isLight ? 'border-sky-200' : 'border-cyan-500/30'
               }`}
             >
@@ -484,6 +538,16 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                     isLight ? 'text-sky-700 font-semibold' : 'text-cyan-300'
                   }`}
                 >
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-sky-100 text-sky-900 border-sky-400'
+                        : 'bg-cyan-950/80 text-cyan-200 border-cyan-400/60'
+                    }`}
+                  >
+                    01
+                  </span>
                   <Radar className="w-3.5 h-3.5 shrink-0" />
                   <span>FLEET BRIDGE // {gpuBackendName} · 存档 {saves.length} · 目标 #{planetConfigForLaunch.seed}</span>
                 </div>
@@ -624,6 +688,8 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             {/* Primary Bridge Launch Strip */}
             <div
               className={`pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 ${
+                isRightDock ? 'flex-row-reverse' : ''
+              } ${
                 isLight ? 'border-sky-200' : 'border-cyan-500/30'
               }`}
             >
@@ -671,11 +737,12 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             </div>
           </section>
 
-          {/* Right 4 Cols: 4 Tactical Subsystem Cards */}
-          <div className="lg:col-span-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+          {/* 4 Tactical Subsystem Cards */}
+          <div className={`lg:col-span-4 ${isRightDock ? 'lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2`}>
             <button
               type="button"
               data-testid="main-tile-settings"
+              data-scrub-section="02·系统设置"
               onClick={() => onOpenSubmenu('settings')}
               className={`border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                 isLight
@@ -684,8 +751,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div>
-                <div className={`font-mono-tabular text-[10px] ${isLight ? 'text-amber-700 font-bold' : 'text-amber-300'}`}>
-                  SYS-02 // {qualityLabel}
+                <div className={`flex items-center gap-1.5 font-mono-tabular text-[10px] ${isLight ? 'text-amber-700 font-bold' : 'text-amber-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-amber-100 text-amber-900 border-amber-400'
+                        : 'bg-amber-950/80 text-amber-200 border-amber-400/60'
+                    }`}
+                  >
+                    02
+                  </span>
+                  <span>SYS // {qualityLabel}</span>
                 </div>
                 <div className="font-display text-sm font-bold">{settingsSpec.title}</div>
                 <div className={`text-[11px] font-mono-tabular ${isLight ? 'text-amber-900/75' : 'text-amber-200/75'}`}>
@@ -698,6 +775,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             <button
               type="button"
               data-testid="main-tile-browser"
+              data-scrub-section="03·网页适配"
               onClick={() => onOpenSubmenu('browser')}
               className={`border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                 isLight
@@ -706,8 +784,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div>
-                <div className={`font-mono-tabular text-[10px] ${isLight ? 'text-fuchsia-700 font-bold' : 'text-fuchsia-300'}`}>
-                  SHIELD-03 // {containerShort}
+                <div className={`flex items-center gap-1.5 font-mono-tabular text-[10px] ${isLight ? 'text-fuchsia-700 font-bold' : 'text-fuchsia-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-fuchsia-100 text-fuchsia-900 border-fuchsia-400'
+                        : 'bg-fuchsia-950/80 text-fuchsia-200 border-fuchsia-400/60'
+                    }`}
+                  >
+                    03
+                  </span>
+                  <span>SHIELD // {containerShort}</span>
                 </div>
                 <div className="font-display text-sm font-bold">{browserSpec.title}</div>
                 <div className={`text-[11px] font-mono-tabular ${isLight ? 'text-fuchsia-900/75' : 'text-fuchsia-200/75'}`}>
@@ -720,6 +808,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             <button
               type="button"
               data-testid="main-tile-help"
+              data-scrub-section="04·帮助手册"
               onClick={() => onOpenSubmenu('help')}
               className={`border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                 isLight
@@ -728,8 +817,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div>
-                <div className={`font-mono-tabular text-[10px] ${isLight ? 'text-emerald-700 font-bold' : 'text-emerald-300'}`}>
-                  CODEX-04 // HANDBOOK
+                <div className={`flex items-center gap-1.5 font-mono-tabular text-[10px] ${isLight ? 'text-emerald-700 font-bold' : 'text-emerald-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                        : 'bg-emerald-950/80 text-emerald-200 border-emerald-400/60'
+                    }`}
+                  >
+                    04
+                  </span>
+                  <span>CODEX // HANDBOOK</span>
                 </div>
                 <div className="font-display text-sm font-bold">{helpSpec.title}</div>
                 <div className={`text-[11px] ${isLight ? 'text-emerald-900/75' : 'text-emerald-200/75'}`}>
@@ -742,6 +841,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             <button
               type="button"
               data-testid="title-fullscreen-btn"
+              data-scrub-section="05·全屏视口"
               onClick={() => onToggleFullscreen?.()}
               className={`border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                 isLight
@@ -750,8 +850,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div>
-                <div className={`font-mono-tabular text-[10px] ${isLight ? 'text-sky-700 font-bold' : 'text-sky-300'}`}>
-                  HUD-05 // VIEWPORT
+                <div className={`flex items-center gap-1.5 font-mono-tabular text-[10px] ${isLight ? 'text-sky-700 font-bold' : 'text-sky-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-sky-100 text-sky-900 border-sky-400'
+                        : 'bg-sky-950/80 text-sky-200 border-sky-400/60'
+                    }`}
+                  >
+                    05
+                  </span>
+                  <span>HUD // VIEWPORT</span>
                 </div>
                 <div className="font-display text-sm font-bold">
                   {fullscreenMode !== 'off' ? '退出全屏模式' : '切换全屏视口'}
@@ -770,7 +880,23 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
           </div>
 
           {/* Interactive Sci-Fi Toys Deck: 3-Cartridge Low-Overhead Arcade Deck + Telemetry Gauges + Mini Computer */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch">
+          <div data-scrub-section="06·舰桥实验台" className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <span
+                data-jump-left-anchor="true"
+                className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                  isLight
+                    ? 'bg-cyan-100 text-cyan-900 border-cyan-400'
+                    : 'bg-cyan-950/80 text-cyan-200 border-cyan-400/60'
+                }`}
+              >
+                06
+              </span>
+              <span className={`text-[10.5px] font-mono-tabular font-semibold ${isLight ? 'text-slate-700' : 'text-cyan-200/85'}`}>
+                舰桥实验台 · 街机与遥测
+              </span>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch">
             <div className="lg:col-span-6 flex flex-col">
               <ScifiArcadeDeck
                 appearanceMode={appearanceMode}
@@ -820,6 +946,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                 onTriggerNova={() => setScifiNovaSeq((n) => n + 1)}
               />
             </div>
+            </div>
           </div>
         </div>
       </div>
@@ -832,19 +959,31 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
     return (
       <div
         data-testid="main-tile-mosaic"
-        className={`flex-1 min-h-0 flex items-center justify-center py-1 ${
+        data-dock={dockSide}
+        className={`flex-1 min-h-0 flex items-center ${isRightDock ? 'justify-end' : isLeftDock ? 'justify-start' : 'justify-center'} py-1 ${
           isLight ? 'text-indigo-950' : 'text-indigo-50'
         }`}
       >
-        <div className="max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
-          {/* Left 8 Cols: High-Density Procedural Spiral Galaxy Observatory */}
+        <div className={`max-w-7xl w-full ${edgeMarginCls} grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch`}>
+          {/* High-Density Procedural Spiral Galaxy Observatory */}
           <section
-            className={`lg:col-span-8 rounded-2xl border p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 relative overflow-hidden ${
+            data-scrub-section="01·银河星图"
+            className={`lg:col-span-8 ${isRightDock ? 'lg:order-2' : ''} rounded-2xl border p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 relative overflow-hidden ${
               isLight
                 ? "border-indigo-400/60 bg-gradient-to-br from-[#eef2ff] via-[#f8faff] to-[#e0e7ff] shadow-lg"
                 : "border-fuchsia-400/35 bg-gradient-to-br from-[#09041d] via-[#050618] to-[#020916] shadow-[0_12px_48px_rgba(88,28,135,0.28)]"
             }`}
           >
+            <span
+              data-jump-left-anchor="true"
+              className={`absolute top-2.5 left-2.5 z-20 font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 pointer-events-none ${
+                isLight
+                  ? 'bg-indigo-100/90 text-indigo-950 border-indigo-400'
+                  : 'bg-indigo-950/90 text-indigo-200 border-fuchsia-400/60'
+              }`}
+            >
+              01
+            </span>
             <ProceduralGalaxyCanvas
               seed={seedText || planetConfigForLaunch.seed}
               appearanceMode={appearanceMode}
@@ -864,11 +1003,12 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             />
           </section>
 
-          {/* Right 4 Cols: Orbiting Galactic Satellite Cards */}
-          <div className="lg:col-span-4 flex flex-col gap-2">
+          {/* Orbiting Galactic Satellite Cards */}
+          <div className={`lg:col-span-4 ${isRightDock ? 'lg:order-1' : ''} flex flex-col gap-2`}>
             <button
               type="button"
               data-testid="main-tile-worlds"
+              data-scrub-section="02·银河档案"
               onClick={() => onOpenSubmenu('worlds')}
               className={`rounded-2xl border px-4 py-3 flex items-center justify-between gap-3 text-left cursor-pointer transition-colors ${
                 isLight
@@ -877,8 +1017,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div>
-                <div className={`text-[10px] font-mono-tabular ${isLight ? 'text-sky-700 font-bold' : 'text-sky-300'}`}>
-                  SATELLITE 01 // 银河档案库
+                <div className={`flex items-center gap-1.5 text-[10px] font-mono-tabular ${isLight ? 'text-sky-700 font-bold' : 'text-sky-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-sky-100 text-sky-900 border-sky-400'
+                        : 'bg-sky-950/80 text-sky-200 border-sky-400/60'
+                    }`}
+                  >
+                    02
+                  </span>
+                  <span>SATELLITE // 银河档案库</span>
                 </div>
                 <div className="font-display text-base font-bold">星球存档与星图管理</div>
                 <div className={`text-[11px] ${isLight ? 'text-sky-800/80' : 'text-sky-200/80'}`}>
@@ -892,6 +1042,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               <button
                 type="button"
                 data-testid="main-tile-settings"
+                data-scrub-section="03·演化法则"
                 onClick={() => onOpenSubmenu('settings')}
                 className={`rounded-2xl border p-3.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                   isLight
@@ -900,8 +1051,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                 }`}
               >
                 <div>
-                  <div className={`text-[10px] font-mono-tabular ${isLight ? 'text-violet-700 font-bold' : 'text-violet-300'}`}>
-                    02 · 演化法则
+                  <div className={`flex items-center gap-1.5 text-[10px] font-mono-tabular ${isLight ? 'text-violet-700 font-bold' : 'text-violet-300'}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-violet-100 text-violet-900 border-violet-400'
+                          : 'bg-violet-950/80 text-violet-200 border-violet-400/60'
+                      }`}
+                    >
+                      03
+                    </span>
+                    <span>演化法则</span>
                   </div>
                   <div className="font-display text-sm font-bold">{settingsSpec.title}</div>
                   <div className={`text-[11px] ${isLight ? 'text-violet-800/80' : 'text-violet-200/75'}`}>
@@ -914,6 +1075,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               <button
                 type="button"
                 data-testid="main-tile-browser"
+                data-scrub-section="04·星舰护盾"
                 onClick={() => onOpenSubmenu('browser')}
                 className={`rounded-2xl border p-3.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                   isLight
@@ -922,8 +1084,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                 }`}
               >
                 <div>
-                  <div className={`text-[10px] font-mono-tabular ${isLight ? 'text-rose-700 font-bold' : 'text-rose-300'}`}>
-                    03 · 星舰护盾
+                  <div className={`flex items-center gap-1.5 text-[10px] font-mono-tabular ${isLight ? 'text-rose-700 font-bold' : 'text-rose-300'}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-rose-100 text-rose-900 border-rose-400'
+                          : 'bg-rose-950/80 text-rose-200 border-rose-400/60'
+                      }`}
+                    >
+                      04
+                    </span>
+                    <span>星舰护盾</span>
                   </div>
                   <div className="font-display text-sm font-bold">{browserSpec.title}</div>
                   <div className={`text-[11px] font-mono-tabular ${isLight ? 'text-rose-800/80' : 'text-rose-200/75'}`}>
@@ -936,6 +1108,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               <button
                 type="button"
                 data-testid="main-tile-help"
+                data-scrub-section="05·孢子图鉴"
                 onClick={() => onOpenSubmenu('help')}
                 className={`rounded-2xl border p-3.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                   isLight
@@ -944,8 +1117,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                 }`}
               >
                 <div>
-                  <div className={`text-[10px] font-mono-tabular ${isLight ? 'text-amber-700 font-bold' : 'text-amber-300'}`}>
-                    04 · 孢子图鉴
+                  <div className={`flex items-center gap-1.5 text-[10px] font-mono-tabular ${isLight ? 'text-amber-700 font-bold' : 'text-amber-300'}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-amber-100 text-amber-900 border-amber-400'
+                          : 'bg-amber-950/80 text-amber-200 border-amber-400/60'
+                      }`}
+                    >
+                      05
+                    </span>
+                    <span>孢子图鉴</span>
                   </div>
                   <div className="font-display text-sm font-bold">{helpSpec.title}</div>
                   <div className={`text-[11px] ${isLight ? 'text-amber-800/80' : 'text-amber-200/75'}`}>
@@ -958,6 +1141,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               <button
                 type="button"
                 data-testid="title-fullscreen-btn"
+                data-scrub-section="06·全屏视口"
                 onClick={() => onToggleFullscreen?.()}
                 className={`rounded-2xl border p-3.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                   isLight
@@ -966,8 +1150,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                 }`}
               >
                 <div>
-                  <div className={`text-[10px] font-mono-tabular ${isLight ? 'text-teal-700 font-bold' : 'text-teal-300'}`}>
-                    05 · 全景舷窗
+                  <div className={`flex items-center gap-1.5 text-[10px] font-mono-tabular ${isLight ? 'text-teal-700 font-bold' : 'text-teal-300'}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-teal-100 text-teal-900 border-teal-400'
+                          : 'bg-teal-950/80 text-teal-200 border-teal-400/60'
+                      }`}
+                    >
+                      06
+                    </span>
+                    <span>全景舷窗</span>
                   </div>
                   <div className="font-display text-sm font-bold">
                     {fullscreenMode !== 'off' ? '退出全屏' : '全屏显示'}
@@ -1001,19 +1195,31 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
     return (
       <div
         data-testid="main-tile-mosaic"
-        className={`flex-1 min-h-0 flex items-center justify-center py-1 ${
+        data-dock={dockSide}
+        className={`flex-1 min-h-0 flex items-center ${isRightDock ? 'justify-end' : isLeftDock ? 'justify-start' : 'justify-center'} py-1 ${
           isLight ? 'text-slate-950' : 'text-slate-100'
         }`}
       >
-        <div className="max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
+        <div className={`max-w-7xl w-full ${edgeMarginCls} grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch`}>
           {/* Giant Orbital Ring Observatory surrounding the Planet (9 cols) */}
           <section
-            className={`lg:col-span-9 relative overflow-hidden rounded-2xl border p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 ${
+            data-scrub-section="01·星球仪轨"
+            className={`lg:col-span-9 ${isRightDock ? 'lg:order-2' : ''} relative overflow-hidden rounded-2xl border p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 ${
               isLight
                 ? 'border-sky-500/50 bg-gradient-to-br from-white via-sky-50 to-blue-50 shadow-lg'
                 : 'border-sky-400/40 bg-gradient-to-br from-[#071830] via-[#061124] to-[#040a16]'
             }`}
           >
+            <span
+              data-jump-left-anchor="true"
+              className={`absolute top-2.5 left-2.5 z-20 font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 pointer-events-none ${
+                isLight
+                  ? 'bg-sky-100/90 text-sky-900 border-sky-400'
+                  : 'bg-sky-950/90 text-sky-200 border-sky-400/60'
+              }`}
+            >
+              01
+            </span>
             {/* Subtle Concentric Orbital Guide Rings */}
             <svg
               viewBox="0 0 900 460"
@@ -1472,6 +1678,8 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             {/* Bottom Orbital Physics Console + Launch CTA */}
             <div
               className={`relative z-10 pt-2 border-t flex flex-wrap items-end justify-between gap-2.5 ${
+                isRightDock ? 'flex-row-reverse' : ''
+              } ${
                 isLight ? 'border-sky-200' : 'border-sky-400/25'
               }`}
             >
@@ -1569,11 +1777,12 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             </div>
           </section>
 
-          {/* Right 3 Cols: 4 Color-Coded Orbital Station Cards */}
-          <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+          {/* 4 Color-Coded Orbital Station Cards */}
+          <div className={`lg:col-span-3 ${isRightDock ? 'lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2`}>
             <button
               type="button"
               data-testid="main-tile-settings"
+              data-scrub-section="02·系统设置"
               onClick={() => onOpenSubmenu('settings')}
               className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                 isLight
@@ -1582,8 +1791,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div>
-                <div className={`text-[10px] font-mono-tabular ${isLight ? 'text-indigo-700 font-bold' : 'text-indigo-300'}`}>
-                  02 · 动力学参数
+                <div className={`flex items-center gap-1.5 text-[10px] font-mono-tabular ${isLight ? 'text-indigo-700 font-bold' : 'text-indigo-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-indigo-100 text-indigo-900 border-indigo-400'
+                        : 'bg-indigo-950/80 text-indigo-200 border-indigo-400/60'
+                    }`}
+                  >
+                    02
+                  </span>
+                  <span>动力学参数</span>
                 </div>
                 <div className="font-display text-sm font-bold">{settingsSpec.title}</div>
                 <div className={`text-[11px] ${isLight ? 'text-indigo-800/80' : 'text-indigo-200/80'}`}>
@@ -1596,6 +1815,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             <button
               type="button"
               data-testid="main-tile-browser"
+              data-scrub-section="03·网页适配"
               onClick={() => onOpenSubmenu('browser')}
               className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                 isLight
@@ -1604,8 +1824,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div>
-                <div className={`text-[10px] font-mono-tabular ${isLight ? 'text-emerald-700 font-bold' : 'text-emerald-300'}`}>
-                  03 · 大气防护层
+                <div className={`flex items-center gap-1.5 text-[10px] font-mono-tabular ${isLight ? 'text-emerald-700 font-bold' : 'text-emerald-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                        : 'bg-emerald-950/80 text-emerald-200 border-emerald-400/60'
+                    }`}
+                  >
+                    03
+                  </span>
+                  <span>大气防护层</span>
                 </div>
                 <div className="font-display text-sm font-bold">{browserSpec.title}</div>
                 <div className={`text-[11px] font-mono-tabular ${isLight ? 'text-emerald-800/80' : 'text-emerald-200/80'}`}>
@@ -1618,6 +1848,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             <button
               type="button"
               data-testid="main-tile-help"
+              data-scrub-section="04·地学图鉴"
               onClick={() => onOpenSubmenu('help')}
               className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                 isLight
@@ -1626,8 +1857,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div>
-                <div className={`text-[10px] font-mono-tabular ${isLight ? 'text-amber-700 font-bold' : 'text-amber-300'}`}>
-                  04 · 地学图鉴
+                <div className={`flex items-center gap-1.5 text-[10px] font-mono-tabular ${isLight ? 'text-amber-700 font-bold' : 'text-amber-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-amber-100 text-amber-900 border-amber-400'
+                        : 'bg-amber-950/80 text-amber-200 border-amber-400/60'
+                    }`}
+                  >
+                    04
+                  </span>
+                  <span>地学图鉴</span>
                 </div>
                 <div className="font-display text-sm font-bold">{helpSpec.title}</div>
                 <div className={`text-[11px] ${isLight ? 'text-amber-800/80' : 'text-amber-200/80'}`}>
@@ -1640,6 +1881,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             <button
               type="button"
               data-testid="title-fullscreen-btn"
+              data-scrub-section="05·全屏视口"
               onClick={() => onToggleFullscreen?.()}
               className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
                 isLight
@@ -1648,8 +1890,18 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
               }`}
             >
               <div>
-                <div className={`text-[10px] font-mono-tabular ${isLight ? 'text-teal-700 font-bold' : 'text-teal-300'}`}>
-                  05 · 全景视窗
+                <div className={`flex items-center gap-1.5 text-[10px] font-mono-tabular ${isLight ? 'text-teal-700 font-bold' : 'text-teal-300'}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-teal-100 text-teal-900 border-teal-400'
+                        : 'bg-teal-950/80 text-teal-200 border-teal-400/60'
+                    }`}
+                  >
+                    05
+                  </span>
+                  <span>全景视窗</span>
                 </div>
                 <div className="font-display text-sm font-bold">
                   {fullscreenMode !== 'off' ? '退出全屏' : '全屏显示'}
@@ -1998,14 +2250,16 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
   return (
     <div
       data-testid="main-tile-mosaic"
-      className={`flex-1 min-h-0 flex items-center justify-center py-1 ${
+      data-dock={dockSide}
+      className={`flex-1 min-h-0 flex items-center ${isRightDock ? 'justify-end' : isLeftDock ? 'justify-start' : 'justify-center'} py-1 ${
         isLight ? 'text-stone-950' : 'text-amber-50'
       }`}
     >
-      <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
-        {/* Left 7 Cols: Engraved Brass Astrolabe Codex */}
+      <div className={`max-w-6xl w-full ${edgeMarginCls} grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch`}>
+        {/* Engraved Brass Astrolabe Codex */}
         <section
-          className={`lg:col-span-7 rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-3 ${
+          data-scrub-section="01·星象手稿"
+          className={`lg:col-span-7 ${isRightDock ? 'lg:order-2' : ''} rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-3 ${
             isLight
               ? 'border-amber-700/60 ring-1 ring-inset ring-amber-600/25 bg-gradient-to-br from-[#fdf8ed] via-[#f8eed8] to-[#f1e1c0]'
               : 'border-amber-500/55 ring-1 ring-inset ring-amber-400/20 bg-gradient-to-br from-[#19120b] via-[#120d08] to-[#0a0806]'
@@ -2013,6 +2267,8 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
         >
           <div
             className={`flex flex-wrap items-center justify-between gap-4 border-b pb-3 ${
+              isRightDock ? 'flex-row-reverse text-right' : ''
+            } ${
               isLight ? 'border-amber-800/25' : 'border-amber-500/30'
             }`}
           >
@@ -2022,6 +2278,16 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
                   isLight ? 'text-amber-800 font-semibold' : 'text-amber-400'
                 }`}
               >
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-amber-100 text-amber-900 border-amber-700/60'
+                      : 'bg-amber-950/80 text-amber-200 border-amber-400/60'
+                  }`}
+                >
+                  01
+                </span>
                 <Compass className="w-3.5 h-3.5 shrink-0" />
                 <span>CODEX METABOLICA // 档案 {saves.length} · 天体图录 {planetTiles.length}</span>
               </div>
@@ -2167,6 +2433,8 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
 
           <div
             className={`pt-3 border-t flex flex-wrap items-center justify-between gap-2 ${
+              isRightDock ? 'flex-row-reverse' : ''
+            } ${
               isLight ? 'border-amber-800/25' : 'border-amber-500/30'
             }`}
           >
@@ -2210,11 +2478,12 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
           </div>
         </section>
 
-        {/* Right 5 Cols: 4 Copper & Verdigris Codex Plates */}
-        <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {/* 4 Copper & Verdigris Codex Plates */}
+        <div className={`lg:col-span-5 ${isRightDock ? 'lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 gap-2.5`}>
           <button
             type="button"
             data-testid="main-tile-settings"
+            data-scrub-section="02·系统设置"
             onClick={() => onOpenSubmenu('settings')}
             className={`rounded-sm border p-4 flex flex-col justify-between gap-3 text-left cursor-pointer ${
               isLight
@@ -2223,7 +2492,19 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             }`}
           >
             <div className={`flex items-center justify-between font-mono-tabular text-xs ${isLight ? 'text-amber-800 font-bold' : 'text-amber-300'}`}>
-              <span>PLATE I · 律法</span>
+              <span className="flex items-center gap-1.5">
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-amber-100 text-amber-900 border-amber-700/60'
+                      : 'bg-amber-950/80 text-amber-200 border-amber-400/60'
+                  }`}
+                >
+                  02
+                </span>
+                <span>PLATE I · 律法</span>
+              </span>
               <SlidersHorizontal className="w-4 h-4" />
             </div>
             <div>
@@ -2241,6 +2522,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
           <button
             type="button"
             data-testid="main-tile-browser"
+            data-scrub-section="03·网页适配"
             onClick={() => onOpenSubmenu('browser')}
             className={`rounded-sm border p-4 flex flex-col justify-between gap-3 text-left cursor-pointer ${
               isLight
@@ -2249,7 +2531,19 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             }`}
           >
             <div className={`flex items-center justify-between font-mono-tabular text-xs ${isLight ? 'text-teal-800 font-bold' : 'text-teal-300'}`}>
-              <span>PLATE II · 铜绿</span>
+              <span className="flex items-center gap-1.5">
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-teal-100 text-teal-900 border-teal-700/60'
+                      : 'bg-teal-950/80 text-teal-200 border-teal-400/60'
+                  }`}
+                >
+                  03
+                </span>
+                <span>PLATE II · 铜绿</span>
+              </span>
               <ShieldCheck className="w-4 h-4" />
             </div>
             <div>
@@ -2267,6 +2561,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
           <button
             type="button"
             data-testid="main-tile-help"
+            data-scrub-section="04·帮助典籍"
             onClick={() => onOpenSubmenu('help')}
             className={`rounded-sm border p-4 flex flex-col justify-between gap-3 text-left cursor-pointer ${
               isLight
@@ -2275,7 +2570,19 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             }`}
           >
             <div className={`flex items-center justify-between font-mono-tabular text-xs ${isLight ? 'text-orange-800 font-bold' : 'text-orange-300'}`}>
-              <span>PLATE III · 典籍</span>
+              <span className="flex items-center gap-1.5">
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-orange-100 text-orange-900 border-orange-700/60'
+                      : 'bg-orange-950/80 text-orange-200 border-orange-400/60'
+                  }`}
+                >
+                  04
+                </span>
+                <span>PLATE III · 典籍</span>
+              </span>
               <HelpCircle className="w-4 h-4" />
             </div>
             <div>
@@ -2293,6 +2600,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
           <button
             type="button"
             data-testid="title-fullscreen-btn"
+            data-scrub-section="05·全屏观测"
             onClick={() => onToggleFullscreen?.()}
             className={`rounded-sm border p-4 flex flex-col justify-between gap-3 text-left cursor-pointer ${
               isLight
@@ -2301,7 +2609,19 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
             }`}
           >
             <div className={`flex items-center justify-between font-mono-tabular text-xs ${isLight ? 'text-yellow-800 font-bold' : 'text-yellow-300'}`}>
-              <span>PLATE IV · 观测</span>
+              <span className="flex items-center gap-1.5">
+                <span
+                  data-jump-left-anchor="true"
+                  className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                    isLight
+                      ? 'bg-yellow-100 text-yellow-900 border-yellow-700/60'
+                      : 'bg-yellow-950/80 text-yellow-200 border-yellow-400/60'
+                  }`}
+                >
+                  05
+                </span>
+                <span>PLATE IV · 观测</span>
+              </span>
               {fullscreenMode !== 'off' ? (
                 <Minimize2 className={`w-4 h-4 ${isLight ? 'text-teal-700' : 'text-teal-300'}`} />
               ) : (

@@ -7,6 +7,20 @@
  * - Touch overlay adaptation & multi-touch gesture classification
  */
 
+import {
+  DEFAULT_GAMEPAD_MOVEMENT_SCHEME,
+  GamepadMovementSchemeId,
+  resolveGamepadMovementScheme,
+} from './gamepadMovementControl';
+import {
+  DetectedStickAxisIndices,
+  detectHardwareStickAxesLatched,
+  IDLE_STICK_SAMPLE,
+  normalizeStickVector,
+  StickAxisPreset,
+  StickSample,
+} from './stickCameraControl';
+
 export type KeyBindingActionCategory = 'movement' | 'camera' | 'system';
 
 export interface KeyBindingActionMeta {
@@ -439,8 +453,28 @@ export interface GamepadAdaptationConfig {
   vibration: boolean;
   sensitivity: number;
   invertY?: boolean;
+  invertRightX?: boolean;
+  invertMoveY?: boolean;
+  axisPreset?: StickAxisPreset;
+  movementScheme?: GamepadMovementSchemeId;
   buttonMap?: Record<string, string>;
 }
+
+export const GAMEPAD_BUTTON_ROLE_OPTIONS: ReadonlyArray<string> = [
+  '跳跃 / 确认',
+  '下降 / 取消',
+  '主工具雕刻',
+  '切换相机视角',
+  '上一个工具',
+  '下一个工具',
+  '精细瞄准 / 悬停',
+  '高速推进 / 连发',
+  '呼出环形轮盘',
+  '切换 UI 焦点',
+  '暂停菜单',
+  '平视归正地平线',
+  '锁定焦点视角',
+];
 
 export const DEFAULT_GAMEPAD_BUTTON_MAP: Record<string, string> = {
   A: '跳跃 / 确认',
@@ -449,23 +483,50 @@ export const DEFAULT_GAMEPAD_BUTTON_MAP: Record<string, string> = {
   Y: '切换相机视角',
   LB: '上一个工具',
   RB: '下一个工具',
-  LT: '精细瞄准 / 悬停',
+  LT: '呼出环形轮盘',
   RT: '高速推进 / 连发',
+  Select: '呼出环形轮盘',
   Start: '暂停菜单',
-  Select: '平视归正地平线',
+  RS: '切换 UI 焦点',
+  Home: '平视归正地平线',
 };
 
 export const DEFAULT_GAMEPAD_CONFIG: Required<GamepadAdaptationConfig> = {
-  deadzone: 0.15,
+  deadzone: 0.12,
   vibration: true,
   sensitivity: 1.2,
   invertY: false,
+  invertRightX: false,
+  invertMoveY: false,
+  axisPreset: 'auto',
+  movementScheme: DEFAULT_GAMEPAD_MOVEMENT_SCHEME,
   buttonMap: { ...DEFAULT_GAMEPAD_BUTTON_MAP },
 };
+
+function resolveStickAxisPreset(v: unknown): StickAxisPreset {
+  if (v === 'standard' || v === 'bt_34' || v === 'ds_25' || v === 'dual_45') {
+    return v;
+  }
+  return 'auto';
+}
 
 export function resolveGamepadConfig(
   raw?: Partial<GamepadAdaptationConfig> | null,
 ): Required<GamepadAdaptationConfig> {
+  const mergedMap: Record<string, string> = {
+    ...DEFAULT_GAMEPAD_BUTTON_MAP,
+    ...(raw?.buttonMap ?? {}),
+  };
+  // Migrate legacy persisted maps where no button was bound to open the radial wheel
+  const hasRadialBinding = Object.values(mergedMap).includes('呼出环形轮盘');
+  if (!hasRadialBinding) {
+    if (mergedMap.Select === '平视归正地平线' || !mergedMap.Select) {
+      mergedMap.Select = '呼出环形轮盘';
+    }
+    if (mergedMap.LT === '精细瞄准 / 悬停' || !mergedMap.LT) {
+      mergedMap.LT = '呼出环形轮盘';
+    }
+  }
   return {
     deadzone:
       typeof raw?.deadzone === 'number' && Number.isFinite(raw.deadzone)
@@ -477,10 +538,11 @@ export function resolveGamepadConfig(
         ? Math.max(0.4, Math.min(3.5, raw.sensitivity))
         : DEFAULT_GAMEPAD_CONFIG.sensitivity,
     invertY: Boolean(raw?.invertY),
-    buttonMap: {
-      ...DEFAULT_GAMEPAD_BUTTON_MAP,
-      ...(raw?.buttonMap ?? {}),
-    },
+    invertRightX: Boolean(raw?.invertRightX),
+    invertMoveY: Boolean(raw?.invertMoveY),
+    axisPreset: resolveStickAxisPreset(raw?.axisPreset),
+    movementScheme: resolveGamepadMovementScheme(raw?.movementScheme),
+    buttonMap: mergedMap,
   };
 }
 
@@ -492,44 +554,188 @@ export interface RadialDeadzoneResult {
   inDeadzone: boolean;
 }
 
+/**
+ * Radial deadzone + normalized direction mapping.
+ * Uses true unclamped hypotenuse for direction normalization so diagonal inputs never exceed unit length,
+ * and defaults to linear curveExponent = 1.0 so stick deflection ("power") maps directly to velocity ratio.
+ */
 export function applyRadialDeadzone(
   rawX: number,
   rawY: number,
   deadzone: number,
-  curveExponent = 1.25,
+  curveExponent = 1.0,
 ): RadialDeadzoneResult {
   const dz = Math.max(0.01, Math.min(0.85, deadzone));
-  const rawMag = Math.min(1, Math.hypot(rawX, rawY));
-  if (rawMag <= dz || rawMag < 1e-6) {
+  const safeX = Number.isFinite(rawX) ? rawX : 0;
+  const safeY = Number.isFinite(rawY) ? rawY : 0;
+  const unclampedMag = Math.hypot(safeX, safeY);
+  const rawMag = Math.min(1, unclampedMag);
+  if (unclampedMag <= dz || unclampedMag < 1e-6) {
     return { x: 0, y: 0, rawMag, normMag: 0, inDeadzone: true };
   }
   const linear = (rawMag - dz) / (1 - dz);
   const curved = Math.pow(Math.min(1, Math.max(0, linear)), curveExponent);
-  const invRaw = 1 / rawMag;
+  const dirX = safeX / unclampedMag;
+  const dirY = safeY / unclampedMag;
   return {
-    x: rawX * invRaw * curved,
-    y: rawY * invRaw * curved,
+    x: dirX * curved,
+    y: dirY * curved,
     rawMag,
     normMag: curved,
     inDeadzone: false,
   };
 }
 
+export interface JoystickVelocityResult {
+  /** Normalized direction X (-1..1), 0 when idle */
+  dirX: number;
+  /** Normalized direction Y (-1..1), 0 when idle */
+  dirY: number;
+  /** Stick power (0..1) linearly bound to target speed fraction */
+  power: number;
+  /** Target velocity X in world/camera speed units per second */
+  vx: number;
+  /** Target velocity Y in world/camera speed units per second */
+  vy: number;
+  /** True whenever stick power exceeds deadzone */
+  active: boolean;
+}
+
+/**
+ * Pure velocity-bound joystick integrator helper:
+ * Always binds stick deflection magnitude ("power") strictly to continuous velocity (speed = power * maxSpeed),
+ * never to one-shot displacement distance. Holding the stick straight forward yields steady velocity forever.
+ */
+export function computeJoystickVelocity(
+  rawX: number,
+  rawY: number,
+  deadzone: number,
+  maxSpeed: number,
+  curveExponent = 1.0,
+): JoystickVelocityResult {
+  const res = applyRadialDeadzone(rawX, rawY, deadzone, curveExponent);
+  if (res.inDeadzone || res.normMag <= 1e-5) {
+    return { dirX: 0, dirY: 0, power: 0, vx: 0, vy: 0, active: false };
+  }
+  const power = res.normMag;
+  const dirX = res.x / power;
+  const dirY = res.y / power;
+  const safeMax = Math.max(0, Number.isFinite(maxSpeed) ? maxSpeed : 0);
+  const speed = power * safeMax;
+  return {
+    dirX,
+    dirY,
+    power,
+    vx: dirX * speed,
+    vy: dirY * speed,
+    active: true,
+  };
+}
+
 export interface StandardGamepadSnapshot {
   connected: boolean;
+  index: number;
   id: string;
+  /** Gamepad API mapping string (`"standard"` or `""` for DirectInput/custom) */
+  mapping: string;
+  /** Hardware report timestamp from Gamepad API (`pad.timestamp`) */
+  timestamp: number;
+  /** Number of currently connected pads reported by `navigator.getGamepads()` */
+  connectedPadCount: number;
+  /** Live raw axes array from navigator.getGamepads() for hardware diagnostics */
+  rawAxes: number[];
+  /** Live raw button indices currently pressed (e.g. [0, 6]) */
+  pressedButtonIndices: number[];
+  /** SVG/screen-space sticks (+Y Down, matching raw Gamepad API) */
   leftStick: { x: number; y: number };
   rightStick: { x: number; y: number };
+  /** Canonical 3D-space sticks (+X Right, +Y Up/Forward) with circular clamp & linear power */
+  moveStick: StickSample;
+  lookStick: StickSample;
+  /** Linear stick power magnitudes (0..1) bound to movement/look speed */
+  leftPower: number;
+  rightPower: number;
+  rawLeftStick: { x: number; y: number };
+  rawRightStick: { x: number; y: number };
+  /** Axis indices selected for left/right sticks (handles non-standard 6-axis Bluetooth pads) */
+  axisIndices: DetectedStickAxisIndices;
   lt: number;
   rt: number;
   buttons: Record<string, boolean>;
 }
 
+export type GamepadLiveSnapshot = StandardGamepadSnapshot;
+
+export type GamepadBlockedReason =
+  | 'none'
+  | 'not_playing'
+  | 'dom_blocked'
+  | 'ui_focus'
+  | 'disconnected';
+
+export interface GamepadRuntimeDiagnostics {
+  cameraMode: string;
+  locomotionMode: string;
+  movementScheme: GamepadMovementSchemeId;
+  phase: string;
+  blockedReason: GamepadBlockedReason;
+  lastResetReason: string;
+  pollCount: number;
+  resetCount: number;
+  disconnectBlipCount: number;
+  zeroDropCount: number;
+  dpadConflictCount: number;
+  slotSwitchCount: number;
+  gamepadId: string;
+  gamepadIndex: number;
+  connectedPadCount: number;
+  mapping: string;
+  lastTimestamp: number;
+  tsStallMaxMs: number;
+  axisIndices: DetectedStickAxisIndices;
+  rawLeftX: number;
+  rawLeftY: number;
+  rawAxes: number[];
+  pressedButtonIndices: number[];
+  gamepadMoveX: number;
+  gamepadMoveY: number;
+  virtualMoveX: number;
+  virtualMoveY: number;
+  lastActiveMovePower: number;
+  playerSpeed: number;
+  playerGrounded: boolean;
+  simDt: number;
+  steadyHoldMaxMs: number;
+  minSpeedDuringHold: number;
+  recentEvents: string[];
+}
+
+const DEFAULT_AXIS_INDICES: DetectedStickAxisIndices = {
+  leftX: 0,
+  leftY: 1,
+  rightX: 2,
+  rightY: 3,
+  nonStandardFallback: false,
+};
+
 export const EMPTY_GAMEPAD_SNAPSHOT: StandardGamepadSnapshot = {
   connected: false,
+  index: -1,
   id: '未检测到物理手柄 (支持点击测试模拟)',
+  mapping: '',
+  timestamp: 0,
+  connectedPadCount: 0,
+  rawAxes: [],
+  pressedButtonIndices: [],
   leftStick: { x: 0, y: 0 },
   rightStick: { x: 0, y: 0 },
+  moveStick: IDLE_STICK_SAMPLE,
+  lookStick: IDLE_STICK_SAMPLE,
+  leftPower: 0,
+  rightPower: 0,
+  rawLeftStick: { x: 0, y: 0 },
+  rawRightStick: { x: 0, y: 0 },
+  axisIndices: DEFAULT_AXIS_INDICES,
   lt: 0,
   rt: 0,
   buttons: {},
@@ -555,29 +761,264 @@ const GAMEPAD_BUTTON_INDEX_NAMES: ReadonlyArray<string> = [
   'Home',
 ];
 
-export function readPrimaryGamepadSnapshot(): StandardGamepadSnapshot {
+export interface DecodedHatDpad {
+  up: boolean;
+  down: boolean;
+  left: boolean;
+  right: boolean;
+}
+
+/**
+ * Decode DirectInput / Android Bluetooth non-standard HAT switch (typically axes[9])
+ * into discrete D-Pad directions. Values outside [-1.05, 1.05] indicate neutral (e.g., 3.285).
+ */
+export function decodeGamepadHatAxis(hatValue: number | undefined): DecodedHatDpad {
+  if (typeof hatValue !== 'number' || !Number.isFinite(hatValue) || hatValue > 1.05 || hatValue < -1.05) {
+    return { up: false, down: false, left: false, right: false };
+  }
+  const near = (target: number) => Math.abs(hatValue - target) <= 0.14;
+  return {
+    up: near(-1.0) || near(-0.714) || near(1.0),
+    right: near(-0.714) || near(-0.429) || near(-0.143),
+    down: near(-0.143) || near(0.143) || near(0.429),
+    left: near(0.429) || near(0.714) || near(1.0),
+  };
+}
+
+export interface GamepadLike {
+  readonly connected: boolean;
+  readonly index: number;
+  readonly id?: string;
+  readonly mapping?: string;
+  readonly axes: ReadonlyArray<number>;
+  readonly buttons: ReadonlyArray<{ readonly pressed?: boolean; readonly value?: number } | null | undefined>;
+}
+
+function getPadCacheKey(pad: GamepadLike): string {
+  return `${pad.index}|${pad.id ?? ''}|${pad.axes.length}`;
+}
+
+function isGamepadLikeActive(pad: GamepadLike, deadzone: number): boolean {
+  const dz = Math.max(0.12, deadzone);
+  const idx = detectHardwareStickAxesLatched(getPadCacheKey(pad), pad.mapping, pad.axes);
+  if (Math.hypot(pad.axes[idx.leftX] ?? 0, pad.axes[idx.leftY] ?? 0) > dz) return true;
+  if (idx.rightX >= 0 && idx.rightY >= 0) {
+    const rx = pad.axes[idx.rightX] ?? 0;
+    const ry = pad.axes[idx.rightY] ?? 0;
+    // Ignore phantom resting analog triggers pinned at <= -0.92 on non-standard pads
+    const isPhantomTrigger =
+      pad.mapping !== 'standard' && (rx <= -0.92 || ry <= -0.92) && Math.min(Math.abs(rx), Math.abs(ry)) < 0.08;
+    if (!isPhantomTrigger && Math.hypot(rx, ry) > dz) return true;
+  }
+  const hat = decodeGamepadHatAxis(pad.axes[9]);
+  if (hat.up || hat.down || hat.left || hat.right) return true;
+  for (let i = 0; i < pad.buttons.length; i++) {
+    const b = pad.buttons[i];
+    if (b && (b.pressed || (b.value ?? 0) > 0.35)) return true;
+  }
+  return false;
+}
+
+/**
+ * Pick the most appropriate connected gamepad:
+ * 1. Any connected pad currently reporting input (prevents phantom/virtual idle pad at slot 0 from hijacking input).
+ * 2. Previously active preferredIndex if still connected.
+ * 3. First connected pad.
+ */
+export function pickActiveGamepadCandidate<T extends GamepadLike>(
+  pads: ArrayLike<T | null | undefined>,
+  deadzone = 0.12,
+  preferredIndex = -1,
+): T | null {
+  let firstConnected: T | null = null;
+  let preferredConnected: T | null = null;
+  let firstActive: T | null = null;
+  for (let i = 0; i < pads.length; i++) {
+    const p = pads[i];
+    if (!p || !p.connected) continue;
+    if (!firstConnected) firstConnected = p;
+    const active = isGamepadLikeActive(p, deadzone);
+    if (p.index === preferredIndex) {
+      preferredConnected = p;
+      // Keep the actively held controller locked so phantom/secondary pads cannot hijack it mid-motion
+      if (active) return p;
+    } else if (!firstActive && active) {
+      firstActive = p;
+    }
+  }
+  return firstActive ?? preferredConnected ?? firstConnected;
+}
+
+let lastActiveGamepadIndex = -1;
+
+export function readPrimaryGamepadSnapshot(
+  cfg?: Partial<GamepadAdaptationConfig> | null,
+): StandardGamepadSnapshot {
   if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
     return EMPTY_GAMEPAD_SNAPSHOT;
   }
+  const resolved = resolveGamepadConfig(cfg);
   const pads = navigator.getGamepads();
-  const pad = Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected));
-  if (!pad) return EMPTY_GAMEPAD_SNAPSHOT;
+  let connectedPadCount = 0;
+  for (let i = 0; i < pads.length; i++) {
+    if (pads[i]?.connected) connectedPadCount++;
+  }
+  const pad = pickActiveGamepadCandidate(pads, resolved.deadzone, lastActiveGamepadIndex);
+  if (!pad) {
+    lastActiveGamepadIndex = -1;
+    return EMPTY_GAMEPAD_SNAPSHOT;
+  }
+  lastActiveGamepadIndex = pad.index;
 
   const buttons: Record<string, boolean> = {};
-  pad.buttons.forEach((btn, idx) => {
+  const pressedButtonIndices: number[] = [];
+  for (let idx = 0; idx < pad.buttons.length; idx++) {
+    const btn = pad.buttons[idx];
     const name = GAMEPAD_BUTTON_INDEX_NAMES[idx] ?? `B${idx}`;
-    buttons[name] = Boolean(btn?.pressed || (btn?.value ?? 0) > 0.35);
-  });
+    const down = Boolean(btn?.pressed || (btn?.value ?? 0) > 0.35);
+    buttons[name] = down;
+    if (down) pressedButtonIndices.push(idx);
+  }
+
+  // Merge non-standard HAT switch D-Pad (DirectInput / Android Bluetooth controllers)
+  const hat = decodeGamepadHatAxis(pad.axes[9]);
+  if (hat.up) buttons.DUp = true;
+  if (hat.down) buttons.DDown = true;
+  if (hat.left) buttons.DLeft = true;
+  if (hat.right) buttons.DRight = true;
+
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  const rawLt = pad.buttons[6]?.value ?? 0;
+  const rawRt = pad.buttons[7]?.value ?? 0;
+  const lt = clamp01(rawLt);
+  const rt = clamp01(rawRt);
+  if (lt > 0.35) buttons.LT = true;
+  if (rt > 0.35) buttons.RT = true;
+
+  const mapping = (pad as { mapping?: string }).mapping ?? '';
+  const timestampRaw = (pad as { timestamp?: number }).timestamp;
+  const timestamp = typeof timestampRaw === 'number' && Number.isFinite(timestampRaw) ? timestampRaw : 0;
+  const rawAxes = Array.from(pad.axes, (v) => (Number.isFinite(v) ? v : 0));
+  const axisIndices = detectHardwareStickAxesLatched(
+    getPadCacheKey(pad),
+    mapping,
+    rawAxes,
+    resolved.axisPreset,
+  );
+  const rawLX = axisIndices.leftX >= 0 ? (rawAxes[axisIndices.leftX] ?? 0) : 0;
+  const rawLY = axisIndices.leftY >= 0 ? (rawAxes[axisIndices.leftY] ?? 0) : 0;
+  const rawRX = axisIndices.rightX >= 0 ? (rawAxes[axisIndices.rightX] ?? 0) : 0;
+  const rawRY = axisIndices.rightY >= 0 ? (rawAxes[axisIndices.rightY] ?? 0) : 0;
+
+  // Canonical +Y Up/Forward sticks (circular clamp, strictly linear power-to-velocity)
+  const moveSignY = resolved.invertMoveY ? 1 : -1;
+  const lookSignX = resolved.invertRightX ? -1 : 1;
+  const moveStick = normalizeStickVector(rawLX, rawLY * moveSignY, resolved.deadzone, 1.0);
+  const lookStick = normalizeStickVector(rawRX * lookSignX, -rawRY, resolved.deadzone, 1.0);
 
   return {
     connected: true,
+    index: pad.index,
     id: pad.id || 'Standard Gamepad',
-    leftStick: { x: pad.axes[0] ?? 0, y: pad.axes[1] ?? 0 },
-    rightStick: { x: pad.axes[2] ?? 0, y: pad.axes[3] ?? 0 },
-    lt: pad.buttons[6]?.value ?? 0,
-    rt: pad.buttons[7]?.value ?? 0,
+    mapping,
+    timestamp,
+    connectedPadCount,
+    rawAxes,
+    pressedButtonIndices,
+    leftStick: { x: moveStick.x, y: -moveStick.y },
+    rightStick: { x: lookStick.x, y: -lookStick.y },
+    moveStick,
+    lookStick,
+    leftPower: moveStick.power,
+    rightPower: lookStick.power,
+    rawLeftStick: { x: rawLX, y: rawLY },
+    rawRightStick: { x: rawRX, y: rawRY },
+    axisIndices,
+    lt,
+    rt,
     buttons,
   };
+}
+
+export type SpatialNavDirection = 'up' | 'down' | 'left' | 'right';
+
+export interface SpatialNavRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Pure 2D spatial directional focus selector used by Gamepad / Remote UI navigation
+ * to reach every visible interactive control (even buttons with tabIndex={-1}).
+ */
+export function pickNextSpatialFocusIndex(
+  rects: ReadonlyArray<SpatialNavRect>,
+  currentIndex: number,
+  direction: SpatialNavDirection,
+): number {
+  if (rects.length === 0) return -1;
+  if (currentIndex < 0 || currentIndex >= rects.length) return 0;
+
+  const cur = rects[currentIndex];
+  const cx = cur.left + cur.width * 0.5;
+  const cy = cur.top + cur.height * 0.5;
+
+  let bestIdx = -1;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < rects.length; i++) {
+    if (i === currentIndex) continue;
+    const r = rects[i];
+    if (r.width <= 0 || r.height <= 0) continue;
+    const rx = r.left + r.width * 0.5;
+    const ry = r.top + r.height * 0.5;
+    const dx = rx - cx;
+    const dy = ry - cy;
+
+    let primary = 0;
+    let ortho = 0;
+    if (direction === 'right') {
+      if (dx <= 2) continue;
+      primary = dx;
+      ortho = Math.abs(dy);
+    } else if (direction === 'left') {
+      if (dx >= -2) continue;
+      primary = -dx;
+      ortho = Math.abs(dy);
+    } else if (direction === 'down') {
+      if (dy <= 2) continue;
+      primary = dy;
+      ortho = Math.abs(dx);
+    } else {
+      if (dy >= -2) continue;
+      primary = -dy;
+      ortho = Math.abs(dx);
+    }
+
+    // Weight orthogonal drift higher so horizontal rows / vertical columns feel natural
+    const score = primary + ortho * 2.4;
+    if (score < bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+
+  return bestIdx !== -1 ? bestIdx : currentIndex;
+}
+
+/**
+ * Resolve the button ID currently mapped to a target role label (if any).
+ */
+export function findGamepadButtonIdsForRole(
+  buttonMap: Record<string, string> | undefined,
+  roleLabel: string,
+): string[] {
+  const map = { ...DEFAULT_GAMEPAD_BUTTON_MAP, ...(buttonMap ?? {}) };
+  return Object.entries(map)
+    .filter(([, label]) => label === roleLabel)
+    .map(([id]) => id);
 }
 
 export async function triggerGamepadVibration(

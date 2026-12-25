@@ -17,8 +17,10 @@ import {
   Layers,
   LayoutGrid,
   Maximize2,
+  Menu,
   Minimize2,
   Moon,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
@@ -51,6 +53,19 @@ import {
   UI_LAYOUT_MODE_META,
   UiLayoutMode,
 } from '../engine/locomotion';
+import {
+  buildSectionStops,
+  clampTileIndex,
+  computeFixedPixelStepOffset,
+  computePagedScrollMetrics,
+  computeScrollJumpCue,
+  computeTileIndexProgress,
+  resolveActiveSectionIndex,
+  resolveActiveTileIndexFromOffsets,
+  resolveJumpTrackingRule,
+  resolveTileIndexFromFraction,
+  ScrollJumpCue,
+} from '../engine/customScrollbar';
 import {
   BackendDiagnosticInfo,
   resolveSimSubsystems,
@@ -90,11 +105,25 @@ import {
   PlanetSeedConfig,
 } from '../engine/voxelPlanet';
 import { CameraMode, SandboxConfig } from '../engine/webgpuScene';
+import { useAppUpdate } from '../pwa/useAppUpdate';
 import { AppUpdateControl } from './AppUpdateControl';
 import { ArchitectureObservatoryModal } from './ArchitectureObservatoryModal';
 import { PlanetPreviewDisc } from './DesktopLiveTileCard';
 import { NumericCadInput } from './NumericCadInput';
+import {
+  DockablePrecisionScrubber,
+  SCRUBBER_DOCK_OPTIONS,
+  SCRUBBER_STRATEGY_OPTIONS,
+  useScrubberRailPrefs,
+} from './DockablePrecisionScrubber';
+import {
+  PagedScrollBridge,
+  ScrollContinuitySeamLine,
+  useSimulatedSmoothScroll,
+  useUiScrollMode,
+} from './PagedScrollbar';
 import { PWAInstallButton } from './PWAInstallButton';
+import type { SettingsHeaderBridgeState } from './SystemSettingsPanel';
 import { TitleBrowserAdaptView } from './TitleBrowserAdaptView';
 import { TitleHelpView } from './TitleHelpView';
 import { TitleUiStyleViews } from './TitleUiStyleViews';
@@ -105,6 +134,9 @@ interface TitleOverlayProps {
   isGenerating: boolean;
   config?: SandboxConfig;
   browserCaps?: BrowserCapabilities;
+  browserZoomScale?: number;
+  manualUiZoomScale?: number;
+  uiZoomDisplayScale?: number;
   backendInfo?: BackendDiagnosticInfo;
   uiLayoutMode?: UiLayoutMode;
   locomotionMode?: PlayerLocomotionMode;
@@ -118,7 +150,13 @@ interface TitleOverlayProps {
   onLoadSaveSlot: (slotId: string) => void;
   onDeleteSaveSlot: (slotId: string) => void;
   onUpdateConfig?: (partial: Partial<SandboxConfig>) => void;
-  renderSystemSettings?: (onBack: () => void) => React.ReactNode;
+  renderSystemSettings?: (
+    onBack: () => void,
+    fusedBridge?: {
+      fusedMobileHeader: boolean;
+      onHeaderBridgeChange: (state: SettingsHeaderBridgeState | null) => void;
+    },
+  ) => React.ReactNode;
   onChangeUiLayoutMode?: (mode: UiLayoutMode) => void;
   onChangeLocomotionMode?: (mode: PlayerLocomotionMode) => void;
   onChangeGravityScale?: (g: number) => void;
@@ -127,6 +165,8 @@ interface TitleOverlayProps {
   onToggleIconOnlyMode?: () => void;
   onToggleFullscreen?: () => void;
   onToggleZenViewport?: () => void;
+  onSetManualUiZoomScale?: (scale: number) => void;
+  onResetUiZoom?: () => void;
   onOpenShare?: () => void;
 }
 
@@ -191,6 +231,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   isGenerating,
   config,
   browserCaps,
+  browserZoomScale,
+  manualUiZoomScale,
+  uiZoomDisplayScale,
   backendInfo,
   uiLayoutMode = 'workstation',
   locomotionMode = 'walk_jetpack',
@@ -213,6 +256,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onToggleIconOnlyMode,
   onToggleFullscreen,
   onToggleZenViewport,
+  onSetManualUiZoomScale,
+  onResetUiZoom,
   onOpenShare,
 }) => {
   const [activeSubmenu, setActiveSubmenu] = useState<TitleSubmenuId | null>(null);
@@ -275,24 +320,1028 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   const [codeNotice, setCodeNotice] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [architectureModalOpen, setArchitectureModalOpen] = useState(false);
+  const [submenuMoreOpen, setSubmenuMoreOpen] = useState(false);
+  const [logoMenuOpen, setLogoMenuOpen] = useState(false);
+  const [styleDropdownOpen, setStyleDropdownOpen] = useState(false);
+  const [isHeaderCompact, setIsHeaderCompact] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1360 : true,
+  );
+  const [activeMinimalTileIndex, setActiveMinimalTileIndex] = useState(0);
+  const [minimalJumpCue, setMinimalJumpCue] = useState<ScrollJumpCue | null>(null);
+  const [startScrollProgress, setStartScrollProgress] = useState(0);
+  const [submenuScrollProgress, setSubmenuScrollProgress] = useState(0);
+  const [minimalScrollStats, setMinimalScrollStats] = useState<{
+    scrollPos: number;
+    clientSize: number;
+    scrollSize: number;
+    maxScroll: number;
+    sections: Array<{ id: string; label: string; offsetPx: number; spanPx: number }>;
+  }>({ scrollPos: 0, clientSize: 100, scrollSize: 100, maxScroll: 0, sections: [] });
+  const [submenuScrollStats, setSubmenuScrollStats] = useState<{
+    scrollPos: number;
+    clientSize: number;
+    scrollSize: number;
+    maxScroll: number;
+    sections: Array<{ id: string; label: string; offsetPx: number; spanPx: number }>;
+  }>({ scrollPos: 0, clientSize: 100, scrollSize: 100, maxScroll: 0, sections: [] });
+  const [activeSubmenuSectionIndex, setActiveSubmenuSectionIndex] = useState(0);
+  const [submenuJumpCue, setSubmenuJumpCue] = useState<ScrollJumpCue | null>(null);
+  const [settingsBridge, setSettingsBridge] = useState<SettingsHeaderBridgeState | null>(null);
+  const uiScrollModeState = useUiScrollMode();
+  const scrubberRailState = useScrubberRailPrefs();
+  const jumpTrackingRule = resolveJumpTrackingRule(scrubberRailState.prefs.jumpTrackingMode);
+  const displayMinimalJumpCue = jumpTrackingRule.showSeamAndBannerCues ? minimalJumpCue : null;
+  const [startJumpSlide, setStartJumpSlide] = useState<{
+    direction: 'forward' | 'backward';
+    seq: number;
+  } | null>(null);
+  const [submenuJumpSlide, setSubmenuJumpSlide] = useState<{
+    direction: 'forward' | 'backward';
+    seq: number;
+  } | null>(null);
+  const lastStartJumpTsRef = useRef<number>(0);
+  const lastSubmenuJumpTsRef = useRef<number>(0);
+  const startJumpSlideTimerRef = useRef<number | null>(null);
+  const submenuJumpSlideTimerRef = useRef<number | null>(null);
+  const submenuMoreRef = useRef<HTMLDivElement | null>(null);
+  const startHeaderRef = useRef<HTMLElement | null>(null);
+  const startHeaderMeasureRef = useRef<HTMLDivElement | null>(null);
+  const logoMenuRef = useRef<HTMLDivElement | null>(null);
+  const styleDropdownRef = useRef<HTMLDivElement | null>(null);
+  const minimalScrollRef = useRef<HTMLDivElement | null>(null);
+  const submenuBodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const minimalSimScroll = useSimulatedSmoothScroll(minimalScrollRef, {
+    axis: 'vertical',
+    enabled: uiScrollModeState.simulatedActive,
+    physics: uiScrollModeState.physics,
+    scrollStrategy: scrubberRailState.prefs.scrollStrategy,
+    stepPx: scrubberRailState.prefs.stepPx,
+    wheelBehavior: uiScrollModeState.effectiveBehavior,
+    onFrameScroll: (pos, maxS) => {
+      const safeMax = Math.max(1, maxS);
+      const frac = Math.max(0, Math.min(1, pos / safeMax));
+      setStartScrollProgress(frac);
+      setMinimalScrollStats((prev) =>
+        Math.abs(prev.scrollPos - pos) < 0.1 ? prev : { ...prev, scrollPos: Math.round(pos) },
+      );
+    },
+  });
+  const submenuSimScroll = useSimulatedSmoothScroll(submenuBodyScrollRef, {
+    axis: 'vertical',
+    enabled: uiScrollModeState.simulatedActive && activeSubmenu !== 'settings',
+    physics: uiScrollModeState.physics,
+    scrollStrategy: scrubberRailState.prefs.scrollStrategy,
+    stepPx: scrubberRailState.prefs.stepPx,
+    wheelBehavior: uiScrollModeState.effectiveBehavior,
+    onFrameScroll: (pos, maxS) => {
+      const safeMax = Math.max(1, maxS);
+      const frac = Math.max(0, Math.min(1, pos / safeMax));
+      setSubmenuScrollProgress(frac);
+      setSubmenuScrollStats((prev) =>
+        Math.abs(prev.scrollPos - pos) < 0.1 ? prev : { ...prev, scrollPos: Math.round(pos) },
+      );
+    },
+  });
+  const minimalTileRefs = useRef<Array<HTMLElement | null>>([null, null, null, null, null]);
+  const programmaticMinimalScrollRef = useRef(false);
+  const programmaticScrollTimerRef = useRef<number | null>(null);
+  const minimalJumpCueTimerRef = useRef<number | null>(null);
+  const programmaticSubmenuScrollRef = useRef(false);
+  const programmaticSubmenuScrollTimerRef = useRef<number | null>(null);
+  const submenuJumpCueTimerRef = useRef<number | null>(null);
+  const { needRefresh: appNeedRefresh, status: appUpdateStatus } = useAppUpdate();
+  const hasSubmenuUpdate = appNeedRefresh || appUpdateStatus === 'update-available';
+
+  const minimalTileIndexItems = useMemo(() => {
+    const shortMap: Record<string, string> = {
+      worlds: '星球',
+      settings: '设置',
+      browser: '适配',
+      help: '帮助',
+      fullscreen: '全屏',
+    };
+    return MAIN_LAUNCHER_TILE_SPECS.map((spec, idx) => ({
+      id: spec.id,
+      indexNum: spec.indexNum,
+      label: shortMap[spec.id] ?? spec.indexNum,
+      title: spec.title,
+      index: idx,
+    }));
+  }, []);
+
+  const minimalTileCount = minimalTileIndexItems.length;
+  const effectiveHeaderCompact = isHeaderCompact || densityMode === 'minimal';
+
+  const getStartSectionNodes = React.useCallback((): HTMLElement[] => {
+    const scroller = minimalScrollRef.current;
+    if (!scroller) return [];
+    if (densityMode === 'minimal') {
+      return minimalTileRefs.current.filter((el): el is HTMLElement => el !== null);
+    }
+    const list: HTMLElement[] = [];
+    scroller.querySelectorAll<HTMLElement>('[data-scrub-section]').forEach((node) => {
+      if (node.offsetParent !== null) list.push(node);
+    });
+    return list;
+  }, [densityMode]);
+
+  const measureMinimalTiles = React.useCallback(() => {
+    const scroller = minimalScrollRef.current;
+    if (!scroller) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const clientSize = Math.max(1, Math.round(scroller.clientHeight));
+    const scrollSize = Math.max(clientSize, Math.round(scroller.scrollHeight));
+    const maxScroll = Math.max(0, scrollSize - clientSize);
+    const scrollPos = Math.max(0, Math.min(maxScroll, Math.round(scroller.scrollTop)));
+
+    let sections: Array<{ id: string; label: string; offsetPx: number; spanPx: number }>;
+    if (densityMode === 'minimal') {
+      sections = minimalTileIndexItems.map((item, idx) => {
+        const el = minimalTileRefs.current[idx];
+        const rect = el?.getBoundingClientRect();
+        const offsetPx = rect
+          ? Math.max(0, Math.min(maxScroll, Math.round(rect.top - scrollerRect.top + scroller.scrollTop)))
+          : 0;
+        const spanPx = rect ? Math.max(24, Math.round(rect.height)) : 120;
+        return {
+          id: item.id,
+          label: `${item.indexNum}·${item.label}`,
+          offsetPx,
+          spanPx,
+        };
+      });
+    } else {
+      const nodes = getStartSectionNodes();
+      sections = nodes.map((node, idx) => {
+        const rect = node.getBoundingClientRect();
+        const rawLabel = node.getAttribute('data-scrub-section')?.trim() || `区块 ${idx + 1}`;
+        return {
+          id: node.id || `start-sec-${idx}-${rawLabel}`,
+          label: rawLabel,
+          offsetPx: Math.max(0, Math.min(maxScroll, Math.round(rect.top - scrollerRect.top + scroller.scrollTop))),
+          spanPx: Math.max(18, Math.round(rect.height)),
+        };
+      });
+    }
+
+    setMinimalScrollStats((prev) => {
+      const sectionsSame =
+        prev.sections.length === sections.length &&
+        prev.sections.every(
+          (s, i) =>
+            s.id === sections[i].id &&
+            s.label === sections[i].label &&
+            s.offsetPx === sections[i].offsetPx &&
+            s.spanPx === sections[i].spanPx,
+        );
+      if (
+        prev.scrollPos === scrollPos &&
+        prev.clientSize === clientSize &&
+        prev.scrollSize === scrollSize &&
+        prev.maxScroll === maxScroll &&
+        sectionsSame
+      ) {
+        return prev;
+      }
+      return {
+        scrollPos,
+        clientSize,
+        scrollSize,
+        maxScroll,
+        sections: sectionsSame ? prev.sections : sections,
+      };
+    });
+  }, [densityMode, getStartSectionNodes, minimalTileIndexItems]);
+
+  const startSectionCount = Math.max(1, minimalScrollStats.sections.length || minimalTileCount);
+
+  const emitMinimalJumpCue = React.useCallback(
+    (fromIdx: number, toIdx: number) => {
+      const count = Math.max(1, startSectionCount);
+      const cue = computeScrollJumpCue({
+        fromIndex: fromIdx,
+        toIndex: toIdx,
+        fromFraction: computeTileIndexProgress(fromIdx, count),
+        toFraction: computeTileIndexProgress(toIdx, count),
+        totalCount: count,
+      });
+      if (!cue) return;
+      setMinimalJumpCue(cue);
+      if (minimalJumpCueTimerRef.current !== null) {
+        window.clearTimeout(minimalJumpCueTimerRef.current);
+      }
+      minimalJumpCueTimerRef.current = window.setTimeout(() => {
+        setMinimalJumpCue(null);
+        minimalJumpCueTimerRef.current = null;
+      }, 2200);
+    },
+    [startSectionCount],
+  );
+
+  // Sync top-seam scroll progress & section measurement for ALL 12 start-screen styles
+  useEffect(() => {
+    if (activeSubmenu !== null) return;
+    const scroller = minimalScrollRef.current;
+    if (!scroller) return;
+
+    const updateProgress = () => {
+      const maxS = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const nextProg = maxS > 1 ? Math.max(0, Math.min(1, scroller.scrollTop / maxS)) : 0;
+      setStartScrollProgress((prev) => (Math.abs(prev - nextProg) < 0.004 ? prev : nextProg));
+    };
+
+    const onScroll = () => {
+      updateProgress();
+      const clientSize = Math.max(1, Math.round(scroller.clientHeight));
+      const scrollSize = Math.max(clientSize, Math.round(scroller.scrollHeight));
+      const maxS = Math.max(0, scrollSize - clientSize);
+      const scrollPos = Math.max(0, Math.min(maxS, Math.round(scroller.scrollTop)));
+      setMinimalScrollStats((prev) =>
+        prev.scrollPos === scrollPos &&
+        prev.clientSize === clientSize &&
+        prev.scrollSize === scrollSize &&
+        prev.maxScroll === maxS
+          ? prev
+          : { ...prev, scrollPos, clientSize, scrollSize, maxScroll: maxS },
+      );
+      if (maxS <= 4) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const nodes = getStartSectionNodes();
+      if (nodes.length === 0) return;
+      const offsets = nodes.map((el) =>
+        Math.max(0, Math.min(maxS, Math.round(el.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop))),
+      );
+      setActiveMinimalTileIndex(resolveActiveTileIndexFromOffsets(offsets, scroller.scrollTop, maxS));
+    };
+
+    updateProgress();
+    measureMinimalTiles();
+    const rafId = window.requestAnimationFrame(() => {
+      updateProgress();
+      measureMinimalTiles();
+    });
+
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            updateProgress();
+            measureMinimalTiles();
+          })
+        : null;
+    ro?.observe(scroller);
+    const mo =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            measureMinimalTiles();
+          })
+        : null;
+    mo?.observe(scroller, { childList: true, subtree: true, attributes: false });
+    window.addEventListener('resize', updateProgress);
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener('resize', updateProgress);
+      scroller.removeEventListener('scroll', onScroll);
+    };
+  }, [activeSubmenu, densityMode, getStartSectionNodes, measureMinimalTiles]);
+
+  useEffect(() => {
+    setActiveMinimalTileIndex(0);
+    setMinimalJumpCue(null);
+  }, [densityMode]);
+
+  useEffect(() => {
+    return () => {
+      if (programmaticScrollTimerRef.current !== null) {
+        window.clearTimeout(programmaticScrollTimerRef.current);
+      }
+      if (minimalJumpCueTimerRef.current !== null) {
+        window.clearTimeout(minimalJumpCueTimerRef.current);
+      }
+      if (programmaticSubmenuScrollTimerRef.current !== null) {
+        window.clearTimeout(programmaticSubmenuScrollTimerRef.current);
+      }
+      if (submenuJumpCueTimerRef.current !== null) {
+        window.clearTimeout(submenuJumpCueTimerRef.current);
+      }
+      if (startJumpSlideTimerRef.current !== null) {
+        window.clearTimeout(startJumpSlideTimerRef.current);
+      }
+      if (submenuJumpSlideTimerRef.current !== null) {
+        window.clearTimeout(submenuJumpSlideTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!minimalJumpCue || minimalJumpCue.direction === 'none') return;
+    if (!jumpTrackingRule.animateLeftAnchorOnly) return;
+    if (minimalJumpCue.timestamp === lastStartJumpTsRef.current) return;
+    lastStartJumpTsRef.current = minimalJumpCue.timestamp;
+    setStartJumpSlide((prev) => ({
+      direction: minimalJumpCue.direction === 'backward' ? 'backward' : 'forward',
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    if (startJumpSlideTimerRef.current !== null) {
+      window.clearTimeout(startJumpSlideTimerRef.current);
+    }
+    startJumpSlideTimerRef.current = window.setTimeout(() => {
+      setStartJumpSlide(null);
+      startJumpSlideTimerRef.current = null;
+    }, 600);
+  }, [jumpTrackingRule.animateLeftAnchorOnly, minimalJumpCue]);
+
+  const markProgrammaticScroll = React.useCallback((durationMs = 120) => {
+    programmaticMinimalScrollRef.current = true;
+    if (programmaticScrollTimerRef.current !== null) {
+      window.clearTimeout(programmaticScrollTimerRef.current);
+    }
+    programmaticScrollTimerRef.current = window.setTimeout(() => {
+      programmaticMinimalScrollRef.current = false;
+      programmaticScrollTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const scrollToMinimalTile = React.useCallback(
+    (targetIdx: number, behavior?: ScrollBehavior) => {
+      const clamped = clampTileIndex(targetIdx, startSectionCount);
+      const prevIdx = activeMinimalTileIndex;
+      const effectiveBehavior: ScrollBehavior = behavior ?? uiScrollModeState.effectiveBehavior;
+      if (clamped !== prevIdx) {
+        emitMinimalJumpCue(prevIdx, clamped);
+      }
+      setActiveMinimalTileIndex(clamped);
+      const scroller = minimalScrollRef.current;
+      const nodes = getStartSectionNodes();
+      const el = nodes[clamped] ?? minimalTileRefs.current[clamped];
+      if (!scroller || !el) return;
+      const maxS = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      if (maxS <= 4) {
+        const fallbackFrac = computeTileIndexProgress(clamped, startSectionCount);
+        setStartScrollProgress(fallbackFrac);
+        setMinimalScrollStats((prev) => ({
+          ...prev,
+          scrollPos: Math.round(fallbackFrac * 1000),
+        }));
+        return;
+      }
+      const scrollerRect = scroller.getBoundingClientRect();
+      const targetTop = Math.max(
+        0,
+        Math.min(maxS, Math.round(el.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop)),
+      );
+      markProgrammaticScroll(
+        effectiveBehavior === 'smooth' || uiScrollModeState.simulatedActive ? 480 : 80,
+      );
+      if (uiScrollModeState.simulatedActive && behavior !== 'auto') {
+        minimalSimScroll.scrollToTarget(targetTop);
+      } else if (effectiveBehavior === 'auto') {
+        minimalSimScroll.cancelMomentum();
+        scroller.scrollTop = targetTop;
+        setStartScrollProgress(maxS > 0 ? Math.max(0, Math.min(1, targetTop / maxS)) : 0);
+        setMinimalScrollStats((prev) => ({ ...prev, scrollPos: targetTop }));
+      } else {
+        scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
+      }
+    },
+    [
+      activeMinimalTileIndex,
+      emitMinimalJumpCue,
+      getStartSectionNodes,
+      markProgrammaticScroll,
+      minimalSimScroll,
+      startSectionCount,
+      uiScrollModeState.effectiveBehavior,
+      uiScrollModeState.simulatedActive,
+    ],
+  );
+
+  const stepMinimalByOffset = React.useCallback(
+    (nextOffsetPx: number, effectiveMax: number, forceInstant = false, emitJump = false) => {
+      const scroller = minimalScrollRef.current;
+      const clamped = Math.max(0, Math.min(effectiveMax, nextOffsetPx));
+      const effectiveBehavior: ScrollBehavior = forceInstant ? 'auto' : uiScrollModeState.effectiveBehavior;
+      if (scroller && minimalScrollStats.maxScroll > 4) {
+        markProgrammaticScroll(
+          !forceInstant && (effectiveBehavior === 'smooth' || uiScrollModeState.simulatedActive)
+            ? 480
+            : 80,
+        );
+        if (forceInstant) {
+          minimalSimScroll.cancelMomentum();
+          scroller.scrollTop = clamped;
+        } else if (uiScrollModeState.simulatedActive) {
+          minimalSimScroll.scrollToTarget(clamped);
+        } else if (effectiveBehavior === 'auto') {
+          scroller.scrollTop = clamped;
+        } else {
+          scroller.scrollTo({ top: clamped, behavior: 'smooth' });
+        }
+        const scrollerRect = scroller.getBoundingClientRect();
+        const nodes = getStartSectionNodes();
+        const offsets = nodes.map((el) =>
+          Math.max(0, Math.min(effectiveMax, Math.round(el.getBoundingClientRect().top - scrollerRect.top + clamped))),
+        );
+        const nextIdx =
+          offsets.length > 0
+            ? resolveActiveTileIndexFromOffsets(offsets, clamped, effectiveMax)
+            : resolveTileIndexFromFraction(effectiveMax > 0 ? clamped / effectiveMax : 0, startSectionCount);
+        if (emitJump && nextIdx !== activeMinimalTileIndex) {
+          emitMinimalJumpCue(activeMinimalTileIndex, nextIdx);
+        }
+        setActiveMinimalTileIndex(nextIdx);
+        // Only snap scrollPos/progress immediately when NOT driven frame-by-frame by the physics integrator
+        if (forceInstant || !uiScrollModeState.simulatedActive) {
+          setStartScrollProgress(effectiveMax > 0 ? clamped / effectiveMax : 0);
+          setMinimalScrollStats((prev) => ({ ...prev, scrollPos: clamped }));
+        }
+      } else {
+        const frac = effectiveMax > 0 ? clamped / effectiveMax : 0;
+        const nextIdx = resolveTileIndexFromFraction(frac, startSectionCount);
+        if (emitJump && nextIdx !== activeMinimalTileIndex) {
+          emitMinimalJumpCue(activeMinimalTileIndex, nextIdx);
+        }
+        setActiveMinimalTileIndex(nextIdx);
+        setStartScrollProgress(frac);
+        setMinimalScrollStats((prev) => ({ ...prev, scrollPos: clamped }));
+      }
+    },
+    [
+      activeMinimalTileIndex,
+      emitMinimalJumpCue,
+      getStartSectionNodes,
+      markProgrammaticScroll,
+      minimalScrollStats.maxScroll,
+      minimalSimScroll,
+      startSectionCount,
+      uiScrollModeState.effectiveBehavior,
+      uiScrollModeState.simulatedActive,
+    ],
+  );
+
+  const minimalTileBridge = useMemo<PagedScrollBridge>(() => {
+    const canScroll = minimalScrollStats.maxScroll > 4;
+    const effectiveMax = canScroll ? minimalScrollStats.maxScroll : 1000;
+    const strategy = scrubberRailState.prefs.scrollStrategy;
+    const stepPx = scrubberRailState.prefs.stepPx;
+    const fallbackDefs = minimalTileIndexItems.map((item, idx) => {
+      const frac = computeTileIndexProgress(idx, minimalTileCount);
+      return {
+        id: item.id,
+        label: `${item.indexNum}·${item.label}`,
+        offsetPx: Math.round(frac * effectiveMax),
+        spanPx: idx === 0 ? 180 : 120,
+      };
+    });
+    const activeDefs =
+      minimalScrollStats.sections.length > 0 ? minimalScrollStats.sections : fallbackDefs;
+    const count = activeDefs.length;
+    const totalSpan = canScroll
+      ? minimalScrollStats.scrollSize
+      : Math.max(1, activeDefs.reduce((acc, s) => acc + s.spanPx, 0));
+    const stops = buildSectionStops(
+      activeDefs.map((s, idx) => ({
+        id: s.id,
+        label: s.label,
+        offsetPx: canScroll
+          ? s.offsetPx
+          : Math.round(computeTileIndexProgress(idx, count) * effectiveMax),
+        spanPx: s.spanPx,
+      })),
+      effectiveMax,
+      totalSpan,
+    );
+
+    const activeStopIdx = clampTileIndex(activeMinimalTileIndex, count);
+    const activeProg = canScroll
+      ? Math.max(0, Math.min(1, minimalScrollStats.scrollPos / Math.max(1, minimalScrollStats.maxScroll)))
+      : Math.max(0, Math.min(1, minimalScrollStats.scrollPos / effectiveMax));
+    const activeOffsetPx = activeProg * effectiveMax;
+    const rawMetrics = computePagedScrollMetrics({
+      scrollPos: activeOffsetPx,
+      clientSize: canScroll ? minimalScrollStats.clientSize : 250,
+      scrollSize: canScroll ? minimalScrollStats.scrollSize : 250 + effectiveMax,
+    });
+    const metrics = {
+      ...rawMetrics,
+      hasOverflow: true,
+      maxScroll: effectiveMax,
+      progress: activeProg,
+      currentPageIndex: activeStopIdx,
+      currentPage: activeStopIdx + 1,
+      totalPages: count,
+    };
+
+    return {
+      metrics,
+      sectionStops: stops,
+      activeSectionIndex: activeStopIdx,
+      activeSectionLabel: activeDefs[activeStopIdx]?.label ?? null,
+      usesSections: true,
+      jumpCue: minimalJumpCue,
+      goToPage: (idx: number) => scrollToMinimalTile(idx),
+      stepPage: (delta: number) => {
+        const dir: -1 | 1 = delta < 0 ? -1 : 1;
+        if (strategy === 'continuous_px') {
+          if (uiScrollModeState.simulatedActive && canScroll) {
+            markProgrammaticScroll(560);
+            minimalSimScroll.applyImpulse(dir * stepPx);
+            return;
+          }
+          const nextOffset = computeFixedPixelStepOffset(
+            minimalScrollStats.scrollPos,
+            effectiveMax,
+            dir,
+            stepPx,
+          );
+          stepMinimalByOffset(nextOffset, effectiveMax);
+          return;
+        }
+        if (strategy === 'page') {
+          const pageStride = Math.max(64, (canScroll ? minimalScrollStats.clientSize : 250) - 16);
+          const nextOffset = computeFixedPixelStepOffset(
+            minimalScrollStats.scrollPos,
+            effectiveMax,
+            dir,
+            pageStride,
+          );
+          stepMinimalByOffset(nextOffset, effectiveMax, false, true);
+          return;
+        }
+        scrollToMinimalTile(activeStopIdx + dir);
+      },
+      scrubToFraction: (frac: number) => {
+        const clamped = Math.max(0, Math.min(1, frac));
+        const nextOffset = clamped * effectiveMax;
+        if (strategy === 'continuous_px') {
+          stepMinimalByOffset(nextOffset, effectiveMax, true);
+          const approxIdx = resolveTileIndexFromFraction(clamped, count);
+          return {
+            fraction: clamped,
+            targetScrollOffset: nextOffset,
+            targetPageIndex: approxIdx,
+            targetPage: approxIdx + 1,
+            progressPercent: Math.round(clamped * 100),
+          };
+        }
+        const nextIdx = canScroll
+          ? resolveActiveSectionIndex(stops, nextOffset, effectiveMax)
+          : resolveTileIndexFromFraction(clamped, count);
+        if (nextIdx !== activeStopIdx) {
+          emitMinimalJumpCue(activeStopIdx, nextIdx);
+        }
+        setActiveMinimalTileIndex(nextIdx);
+        setStartScrollProgress(clamped);
+        setMinimalScrollStats((prev) => ({ ...prev, scrollPos: nextOffset }));
+        const scroller = minimalScrollRef.current;
+        if (scroller && canScroll) {
+          markProgrammaticScroll(80);
+          scroller.scrollTop = nextOffset;
+        }
+        return {
+          fraction: clamped,
+          targetScrollOffset: nextOffset,
+          targetPageIndex: nextIdx,
+          targetPage: nextIdx + 1,
+          progressPercent: Math.round(clamped * 100),
+        };
+      },
+    };
+  }, [
+    activeMinimalTileIndex,
+    emitMinimalJumpCue,
+    markProgrammaticScroll,
+    minimalJumpCue,
+    minimalScrollStats,
+    minimalTileCount,
+    minimalTileIndexItems,
+    scrollToMinimalTile,
+    scrubberRailState.prefs.scrollStrategy,
+    scrubberRailState.prefs.stepPx,
+    stepMinimalByOffset,
+  ]);
+
+  // Level 2 (worlds / browser / help) section measurement & universal scrubber bridge
+  const measureSubmenuSections = React.useCallback(() => {
+    if (activeSubmenu === null || activeSubmenu === 'settings') return;
+    const scroller = submenuBodyScrollRef.current;
+    if (!scroller) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const clientSize = Math.max(1, Math.round(scroller.clientHeight));
+    const scrollSize = Math.max(clientSize, Math.round(scroller.scrollHeight));
+    const maxScroll = Math.max(0, scrollSize - clientSize);
+    const scrollPos = Math.max(0, Math.min(maxScroll, Math.round(scroller.scrollTop)));
+
+    const sections: Array<{ id: string; label: string; offsetPx: number; spanPx: number }> = [];
+    scroller.querySelectorAll<HTMLElement>('[data-scrub-section]').forEach((node, idx) => {
+      if (node.offsetParent === null) return;
+      const rect = node.getBoundingClientRect();
+      const rawLabel = node.getAttribute('data-scrub-section')?.trim() || `板块 ${idx + 1}`;
+      sections.push({
+        id: node.id || `submenu-sec-${idx}-${rawLabel}`,
+        label: rawLabel,
+        offsetPx: Math.max(0, Math.min(maxScroll, Math.round(rect.top - scrollerRect.top + scroller.scrollTop))),
+        spanPx: Math.max(18, Math.round(rect.height)),
+      });
+    });
+
+    setSubmenuScrollStats((prev) => {
+      const sectionsSame =
+        prev.sections.length === sections.length &&
+        prev.sections.every(
+          (s, i) =>
+            s.id === sections[i].id &&
+            s.label === sections[i].label &&
+            s.offsetPx === sections[i].offsetPx &&
+            s.spanPx === sections[i].spanPx,
+        );
+      if (
+        prev.scrollPos === scrollPos &&
+        prev.clientSize === clientSize &&
+        prev.scrollSize === scrollSize &&
+        prev.maxScroll === maxScroll &&
+        sectionsSame
+      ) {
+        return prev;
+      }
+      return {
+        scrollPos,
+        clientSize,
+        scrollSize,
+        maxScroll,
+        sections: sectionsSame ? prev.sections : sections,
+      };
+    });
+  }, [activeSubmenu]);
+
+  useEffect(() => {
+    if (activeSubmenu === null || activeSubmenu === 'settings') return;
+    const scroller = submenuBodyScrollRef.current;
+    if (!scroller) return;
+    measureSubmenuSections();
+    const rafId = window.requestAnimationFrame(() => measureSubmenuSections());
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => measureSubmenuSections())
+        : null;
+    ro?.observe(scroller);
+    const mo =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => measureSubmenuSections())
+        : null;
+    mo?.observe(scroller, { childList: true, subtree: true, attributes: false });
+    window.addEventListener('resize', measureSubmenuSections);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener('resize', measureSubmenuSections);
+    };
+  }, [activeSubmenu, worldsTab, advancedOpen, measureSubmenuSections]);
+
+  const emitSubmenuJumpCue = React.useCallback(
+    (fromIdx: number, toIdx: number, fromFrac: number, toFrac: number, total: number) => {
+      const cue = computeScrollJumpCue({
+        fromIndex: fromIdx,
+        toIndex: toIdx,
+        fromFraction: fromFrac,
+        toFraction: toFrac,
+        totalCount: total,
+      });
+      if (!cue) return;
+      setSubmenuJumpCue(cue);
+      if (submenuJumpCueTimerRef.current !== null) {
+        window.clearTimeout(submenuJumpCueTimerRef.current);
+      }
+      submenuJumpCueTimerRef.current = window.setTimeout(() => {
+        setSubmenuJumpCue(null);
+        submenuJumpCueTimerRef.current = null;
+      }, 2000);
+    },
+    [],
+  );
+
+  const markProgrammaticSubmenuScroll = React.useCallback((durationMs = 120) => {
+    programmaticSubmenuScrollRef.current = true;
+    if (programmaticSubmenuScrollTimerRef.current !== null) {
+      window.clearTimeout(programmaticSubmenuScrollTimerRef.current);
+    }
+    programmaticSubmenuScrollTimerRef.current = window.setTimeout(() => {
+      programmaticSubmenuScrollRef.current = false;
+      programmaticSubmenuScrollTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const submenuTileBridge = useMemo<PagedScrollBridge | null>(() => {
+    if (activeSubmenu === null || activeSubmenu === 'settings') return null;
+    const strategy = scrubberRailState.prefs.scrollStrategy;
+    const stepPx = scrubberRailState.prefs.stepPx;
+    const canScroll = submenuScrollStats.maxScroll > 4;
+    const effectiveMax = canScroll ? submenuScrollStats.maxScroll : 1000;
+    const rawSections = submenuScrollStats.sections;
+    const hasSections = rawSections.length > 1;
+    const metrics = computePagedScrollMetrics({
+      scrollPos: canScroll ? submenuScrollStats.scrollPos : submenuScrollStats.scrollPos,
+      clientSize: canScroll ? submenuScrollStats.clientSize : 250,
+      scrollSize: canScroll ? submenuScrollStats.scrollSize : 250 + effectiveMax,
+    });
+    const resolvedMetrics = {
+      ...metrics,
+      hasOverflow: true,
+      maxScroll: effectiveMax,
+      progress: canScroll
+        ? Math.max(0, Math.min(1, submenuScrollStats.scrollPos / Math.max(1, submenuScrollStats.maxScroll)))
+        : Math.max(0, Math.min(1, submenuScrollStats.scrollPos / effectiveMax)),
+    };
+    const totalSpan = canScroll
+      ? submenuScrollStats.scrollSize
+      : Math.max(1, rawSections.reduce((acc, s) => acc + s.spanPx, 0));
+    const sectionStops = hasSections
+      ? buildSectionStops(
+          rawSections.map((s, idx) => ({
+            ...s,
+            offsetPx: canScroll
+              ? s.offsetPx
+              : Math.round(computeTileIndexProgress(idx, rawSections.length) * effectiveMax),
+          })),
+          effectiveMax,
+          totalSpan,
+        )
+      : [];
+    const activeSecIdx = hasSections
+      ? canScroll
+        ? resolveActiveSectionIndex(sectionStops, submenuScrollStats.scrollPos, effectiveMax)
+        : clampTileIndex(activeSubmenuSectionIndex, sectionStops.length)
+      : resolvedMetrics.currentPageIndex;
+
+    const scrollSubmenuToOffset = (targetOffset: number, nextIdx: number, forceInstant = false) => {
+      const scroller = submenuBodyScrollRef.current;
+      const clamped = Math.max(0, Math.min(effectiveMax, targetOffset));
+      const effectiveBehavior = forceInstant ? 'auto' : uiScrollModeState.effectiveBehavior;
+      const fromFrac = resolvedMetrics.progress;
+      const toFrac = effectiveMax > 0 ? clamped / effectiveMax : 0;
+      const total = hasSections ? sectionStops.length : resolvedMetrics.totalPages;
+      emitSubmenuJumpCue(activeSecIdx, nextIdx, fromFrac, toFrac, total);
+      setActiveSubmenuSectionIndex(nextIdx);
+      if (forceInstant || !uiScrollModeState.simulatedActive || !canScroll) {
+        setSubmenuScrollProgress(toFrac);
+        setSubmenuScrollStats((prev) => ({ ...prev, scrollPos: clamped }));
+      }
+      if (scroller && canScroll) {
+        markProgrammaticSubmenuScroll(
+          !forceInstant && (effectiveBehavior === 'smooth' || uiScrollModeState.simulatedActive)
+            ? 560
+            : 80,
+        );
+        if (forceInstant) {
+          submenuSimScroll.cancelMomentum();
+          scroller.scrollTop = clamped;
+        } else if (uiScrollModeState.simulatedActive) {
+          submenuSimScroll.scrollToTarget(clamped);
+        } else if (effectiveBehavior === 'auto') {
+          scroller.scrollTop = clamped;
+        } else {
+          scroller.scrollTo({ top: clamped, behavior: 'smooth' });
+        }
+      }
+    };
+
+    return {
+      metrics: {
+        ...resolvedMetrics,
+        currentPageIndex: activeSecIdx,
+        currentPage: activeSecIdx + 1,
+        totalPages: hasSections ? sectionStops.length : resolvedMetrics.totalPages,
+      },
+      sectionStops,
+      activeSectionIndex: activeSecIdx,
+      activeSectionLabel: hasSections ? (sectionStops[activeSecIdx]?.label ?? null) : null,
+      usesSections: hasSections,
+      jumpCue: submenuJumpCue,
+      goToPage: (idx: number) => {
+        const count = hasSections ? sectionStops.length : resolvedMetrics.totalPages;
+        const targetIdx = clampTileIndex(idx, count);
+        const offset = hasSections
+          ? (sectionStops[targetIdx]?.offsetPx ?? 0)
+          : Math.round(computeTileIndexProgress(targetIdx, count) * effectiveMax);
+        scrollSubmenuToOffset(offset, targetIdx);
+      },
+      stepPage: (delta: number) => {
+        const dir: -1 | 1 = delta < 0 ? -1 : 1;
+        const count = hasSections ? sectionStops.length : resolvedMetrics.totalPages;
+        if (strategy === 'continuous_px') {
+          if (uiScrollModeState.simulatedActive && canScroll) {
+            markProgrammaticSubmenuScroll(560);
+            submenuSimScroll.applyImpulse(dir * stepPx);
+            return;
+          }
+          const offset = computeFixedPixelStepOffset(
+            submenuScrollStats.scrollPos,
+            effectiveMax,
+            dir,
+            stepPx,
+          );
+          const nextIdx = hasSections
+            ? resolveActiveSectionIndex(sectionStops, offset, effectiveMax)
+            : resolveTileIndexFromFraction(effectiveMax > 0 ? offset / effectiveMax : 0, count);
+          scrollSubmenuToOffset(offset, nextIdx);
+          return;
+        }
+        if (strategy === 'page' || !hasSections) {
+          const pageStride = Math.max(64, (canScroll ? submenuScrollStats.clientSize : 250) - 24);
+          const offset = computeFixedPixelStepOffset(
+            submenuScrollStats.scrollPos,
+            effectiveMax,
+            dir,
+            pageStride,
+          );
+          const nextIdx = hasSections
+            ? resolveActiveSectionIndex(sectionStops, offset, effectiveMax)
+            : clampTileIndex(activeSecIdx + dir, count);
+          scrollSubmenuToOffset(offset, nextIdx);
+          return;
+        }
+        const targetIdx = clampTileIndex(activeSecIdx + dir, count);
+        const offset = sectionStops[targetIdx]?.offsetPx ?? 0;
+        scrollSubmenuToOffset(offset, targetIdx);
+      },
+      scrubToFraction: (frac: number) => {
+        const clamped = Math.max(0, Math.min(1, frac));
+        const offset = clamped * effectiveMax;
+        const count = hasSections ? sectionStops.length : resolvedMetrics.totalPages;
+        const nextIdx = hasSections
+          ? resolveActiveSectionIndex(sectionStops, offset, effectiveMax)
+          : resolveTileIndexFromFraction(clamped, count);
+        scrollSubmenuToOffset(offset, nextIdx, true);
+        return {
+          fraction: clamped,
+          targetScrollOffset: offset,
+          targetPageIndex: nextIdx,
+          targetPage: nextIdx + 1,
+          progressPercent: Math.round(clamped * 100),
+        };
+      },
+    };
+  }, [
+    activeSubmenu,
+    activeSubmenuSectionIndex,
+    emitSubmenuJumpCue,
+    markProgrammaticSubmenuScroll,
+    scrubberRailState.prefs.scrollStrategy,
+    scrubberRailState.prefs.stepPx,
+    submenuJumpCue,
+    submenuScrollStats,
+    submenuSimScroll,
+    uiScrollModeState.effectiveBehavior,
+    uiScrollModeState.simulatedActive,
+  ]);
+
+  const activeLevel2Bridge: PagedScrollBridge | null =
+    activeSubmenu === 'settings' ? (settingsBridge?.scrollBridge ?? null) : submenuTileBridge;
+  const displayLevel2JumpCue = jumpTrackingRule.showSeamAndBannerCues
+    ? (activeLevel2Bridge?.jumpCue ?? null)
+    : null;
+
+  useEffect(() => {
+    const cue = activeLevel2Bridge?.jumpCue;
+    if (!cue || cue.direction === 'none' || !jumpTrackingRule.animateLeftAnchorOnly) return;
+    if (cue.timestamp === lastSubmenuJumpTsRef.current) return;
+    lastSubmenuJumpTsRef.current = cue.timestamp;
+    setSubmenuJumpSlide((prev) => ({
+      direction: cue.direction === 'backward' ? 'backward' : 'forward',
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    if (submenuJumpSlideTimerRef.current !== null) {
+      window.clearTimeout(submenuJumpSlideTimerRef.current);
+    }
+    submenuJumpSlideTimerRef.current = window.setTimeout(() => {
+      setSubmenuJumpSlide(null);
+      submenuJumpSlideTimerRef.current = null;
+    }, 600);
+  }, [activeLevel2Bridge?.jumpCue, jumpTrackingRule.animateLeftAnchorOnly]);
+
+  const handleSettingsBridgeChange = React.useCallback(
+    (state: SettingsHeaderBridgeState | null) => {
+      setSettingsBridge(state);
+    },
+    [],
+  );
 
   useEffect(() => {
     saveSeedTiles(tiles);
   }, [tiles]);
 
   useEffect(() => {
-    if (!activeSubmenu) return;
+    setSubmenuMoreOpen(false);
+    setLogoMenuOpen(false);
+    setStyleDropdownOpen(false);
+    setSubmenuScrollProgress(0);
+    setActiveSubmenuSectionIndex(0);
+    setSubmenuJumpCue(null);
+    setSubmenuScrollStats({ scrollPos: 0, clientSize: 100, scrollSize: 100, maxScroll: 0, sections: [] });
+    if (submenuBodyScrollRef.current) {
+      submenuBodyScrollRef.current.scrollTop = 0;
+    }
+    if (activeSubmenu !== 'settings') {
+      setSettingsBridge(null);
+    }
+  }, [activeSubmenu]);
+
+  useEffect(() => {
+    if (!isHeaderCompact) {
+      setLogoMenuOpen(false);
+      setStyleDropdownOpen(false);
+    }
+  }, [isHeaderCompact]);
+
+  useEffect(() => {
+    if (activeSubmenu !== null) return;
+    const headerEl = startHeaderRef.current;
+    const measureEl = startHeaderMeasureRef.current;
+    if (!headerEl || !measureEl) return;
+
+    const evaluate = () => {
+      const available = headerEl.clientWidth;
+      const required = measureEl.scrollWidth + 24;
+      setIsHeaderCompact((prev) => {
+        if (available < 768) return true;
+        if (prev) {
+          return available < required + 28;
+        }
+        return available < required;
+      });
+    };
+
+    evaluate();
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => evaluate()) : null;
+    ro?.observe(headerEl);
+    window.addEventListener('resize', evaluate);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', evaluate);
+    };
+  }, [activeSubmenu, iconOnlyMode, appearanceMode, densityMode, config?.muted, zenViewport, hasSubmenuUpdate]);
+
+  useEffect(() => {
+    if (!logoMenuOpen && !styleDropdownOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (logoMenuOpen && logoMenuRef.current && !logoMenuRef.current.contains(target)) {
+        setLogoMenuOpen(false);
+      }
+      if (
+        styleDropdownOpen &&
+        styleDropdownRef.current &&
+        !styleDropdownRef.current.contains(target)
+      ) {
+        setStyleDropdownOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [logoMenuOpen, styleDropdownOpen]);
+
+  useEffect(() => {
+    if (!submenuMoreOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (submenuMoreRef.current && !submenuMoreRef.current.contains(e.target as Node)) {
+        setSubmenuMoreOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [submenuMoreOpen]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (logoMenuOpen) {
+          e.preventDefault();
+          setLogoMenuOpen(false);
+          return;
+        }
+        if (styleDropdownOpen) {
+          e.preventDefault();
+          setStyleDropdownOpen(false);
+          return;
+        }
+        if (!activeSubmenu) return;
         e.preventDefault();
+        if (submenuMoreOpen) {
+          setSubmenuMoreOpen(false);
+          return;
+        }
         setActiveSubmenu(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSubmenu]);
+  }, [activeSubmenu, submenuMoreOpen, logoMenuOpen, styleDropdownOpen]);
 
   const activePlanetTile = useMemo(
     () =>
@@ -574,9 +1623,32 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     ? 'rounded-sm border border-amber-500/45 bg-[#161009]/95'
                     : 'rounded-sm border border-slate-700/70 bg-[#0b1222]/95';
 
+  const dockSide = scrubberRailState.prefs.dockSide;
+  const isSideDocked = dockSide === 'left' || dockSide === 'right';
+  const isFullWidthScrubber =
+    scrubberRailState.prefs.variant === 'fullwidth' ||
+    scrubberRailState.prefs.variant === 'ruler';
+  const edgeMarginCls =
+    dockSide === 'right'
+      ? 'ml-auto mr-0'
+      : dockSide === 'left'
+        ? 'mr-auto ml-0'
+        : 'mx-auto';
+  const startViewportSpanFraction =
+    minimalScrollStats.maxScroll > 4
+      ? Math.max(0.08, Math.min(1, minimalScrollStats.clientSize / Math.max(1, minimalScrollStats.scrollSize)))
+      : 0.25;
+  const level2ViewportSpanFraction =
+    activeLevel2Bridge && activeLevel2Bridge.metrics.scrollSize > 0
+      ? Math.max(0.06, Math.min(1, activeLevel2Bridge.metrics.clientSize / activeLevel2Bridge.metrics.scrollSize))
+      : 0.25;
+  const level2RawScrollPos = activeLevel2Bridge?.metrics.scrollPos ?? 0;
+  const level2RawMaxScroll = activeLevel2Bridge?.metrics.maxScroll ?? 0;
+
   return (
     <div
       data-testid="title-launcher"
+      data-ts-ui-zoom-layer="true"
       data-ui-style={densityMode}
       data-appearance={appearanceMode}
       className={`fixed inset-0 z-20 flex flex-col overflow-hidden select-none transition-colors ${rootBgClass}`}
@@ -634,242 +1706,922 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
       {/* LEVEL 1: INTERACTIVE START DESKTOP (Zero 3D / Zero GPU Cost) */}
       {activeSubmenu === null ? (
-        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto flex flex-col justify-between px-2 sm:px-3 py-1.5 sm:py-2">
-          <div className="max-w-[1440px] w-full mx-auto flex-1 flex flex-col gap-1.5">
-            {/* Compact Full-Width Masthead with Always-Visible Version, 12 UI Styles, Light/Dark & PWA Install */}
-            <header
-              className={`shrink-0 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 transition-colors ${headerChromeClass}`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <svg viewBox="0 0 48 48" className="w-7 h-7 shrink-0" aria-hidden="true">
-                  <circle cx="24" cy="24" r="15" fill="#0b1528" stroke="#38bdf8" strokeWidth="1.6" />
-                  <ellipse
-                    cx="24"
-                    cy="24"
-                    rx="21"
-                    ry="6.5"
-                    transform="rotate(-24 24 24)"
-                    fill="none"
-                    stroke="#f59e0b"
-                    strokeWidth="1.3"
-                    strokeDasharray="3 3"
-                  />
-                  <path
-                    d="M12 22 Q22 15, 35 21"
-                    fill="none"
-                    stroke="#34d399"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <div className="min-w-0 flex items-baseline gap-2 flex-wrap">
+        <div
+          data-scrubber-dock={dockSide}
+          data-jump-tracking={scrubberRailState.prefs.jumpTrackingMode}
+          data-jump-slide={
+            startJumpSlide && jumpTrackingRule.animateLeftAnchorOnly
+              ? `${startJumpSlide.direction}-${startJumpSlide.seq % 2}`
+              : undefined
+          }
+          className={`relative z-10 flex-1 min-h-0 flex overflow-hidden ${
+            isSideDocked ? 'flex-row' : 'flex-col'
+          }`}
+        >
+          {/* Left Docked Vertical Precision Scrubber Rail (Universal across all 12 styles) */}
+          {dockSide === 'left' && (
+            <DockablePrecisionScrubber
+              bridge={minimalTileBridge}
+              prefs={scrubberRailState.prefs}
+              onUpdatePrefs={scrubberRailState.updatePrefs}
+              viewportSpanFraction={startViewportSpanFraction}
+              rawScrollPos={minimalScrollStats.scrollPos}
+              rawMaxScroll={minimalScrollStats.maxScroll}
+              jumpCue={minimalJumpCue}
+              isLight={isLight}
+              testId="minimal-tile-scrubber"
+              onDragStateChange={(dragging) => {
+                if (dragging) {
+                  setLogoMenuOpen(false);
+                  setStyleDropdownOpen(false);
+                }
+              }}
+            />
+          )}
+
+          {/* Main Column (Header + Independent Scrollable Content + Optional Bottom Scrubber) */}
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          {/* Pinned Single-Row Header Wrapper (stays fixed while content below scrolls independently) */}
+          <div
+            className={`shrink-0 relative z-30 ${
+              densityMode === 'minimal' ? 'px-1 pt-0.5' : 'px-2 sm:px-3 pt-1.5 sm:pt-2'
+            }`}
+          >
+            <div className={`max-w-[1440px] w-full ${edgeMarginCls}`}>
+              {/* Single-Row Adaptive Masthead (sibling UI shifts naturally toward docked side rail!) */}
+              <header
+                ref={startHeaderRef}
+                data-header-compact={effectiveHeaderCompact ? 'true' : 'false'}
+                data-header-align={dockSide}
+                className={`relative z-30 shrink-0 flex flex-nowrap items-center overflow-visible ${
+                  dockSide === 'right'
+                    ? 'justify-between sm:justify-start sm:flex-row-reverse gap-1.5'
+                    : dockSide === 'left'
+                      ? 'justify-start gap-1.5'
+                      : 'justify-between'
+                } ${
+                  densityMode === 'minimal'
+                    ? 'px-1 py-0.5 gap-1'
+                    : 'px-2 sm:px-3 py-1.5 gap-2'
+                } ${headerChromeClass}`}
+              >
+              {/* Hidden single-row natural-width probe (no duplicate live update/PWA hooks) */}
+              <div
+                ref={startHeaderMeasureRef}
+                aria-hidden="true"
+                className="pointer-events-none invisible fixed -top-[9999px] left-0 flex flex-nowrap items-center gap-3 whitespace-nowrap text-xs"
+              >
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="w-7 h-7 inline-block" />
+                  <span className="font-display text-lg font-bold tracking-tight">Metabolism</span>
+                  <span className="text-[11px]">
+                    行星与细胞多尺度耗散体素沙盒 · {activeStyleSpec.label} · {isLight ? '白天' : '黑夜'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-0.5 p-0.5 shrink-0">
+                  {TITLE_UI_STYLE_SPECS.map((spec) => (
+                    <span key={spec.id} className="h-6 px-2 text-[11px] font-medium inline-flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 inline-block" />
+                      <span>{spec.shortLabel}</span>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="h-7 px-2 text-[11px] inline-flex items-center gap-1">
+                    <span className="w-3.5 h-3.5 inline-block" />
+                    {!iconOnlyMode && <span>{isLight ? '白天' : '黑夜'}</span>}
+                  </span>
+                  <span className="h-7 px-2.5 text-[11px] inline-flex items-center gap-1">
+                    v{CURRENT_VERSION_INFO.version}{hasSubmenuUpdate ? ' · 有更新' : ''}
+                  </span>
+                  <span className="h-7 px-2.5 text-[11px] inline-flex items-center gap-1">安装 PWA</span>
+                  {onUpdateConfig && (
+                    <span className="h-7 px-2 text-[11px] inline-flex items-center gap-1">
+                      <span className="w-3.5 h-3.5 inline-block" />
+                      {!iconOnlyMode && <span>{activeMuted ? '已静音' : '音效'}</span>}
+                    </span>
+                  )}
+                  {onToggleZenViewport && (
+                    <span className="h-7 px-2 text-[11px] inline-flex items-center gap-1">
+                      <span className="w-3.5 h-3.5 inline-block" />
+                      {!iconOnlyMode && <span>{zenViewport ? '净空已开' : '净空'}</span>}
+                    </span>
+                  )}
+                  {onToggleIconOnlyMode && (
+                    <span className="h-7 px-2 text-[11px] inline-flex items-center gap-1">
+                      <span className="w-3.5 h-3.5 inline-block" />
+                      {!iconOnlyMode && <span>标准标签</span>}
+                    </span>
+                  )}
+                  {onOpenShare && (
+                    <span className="h-7 px-2 text-[11px] inline-flex items-center gap-1">
+                      <span className="w-3.5 h-3.5 inline-block" />
+                      {!iconOnlyMode && <span>分享</span>}
+                    </span>
+                  )}
+                  <span className="h-7 px-2 text-[11px] inline-flex items-center gap-1">
+                    <span className="w-3.5 h-3.5 inline-block" />
+                    {!iconOnlyMode && <span>架构蓝图</span>}
+                  </span>
+                </div>
+              </div>
+
+              {/* Brand Zone (clickable planet icon becomes secondary actions menu in compact/minimal mode) */}
+              <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+                {effectiveHeaderCompact ? (
+                  <div ref={logoMenuRef} className="relative shrink-0">
+                    <button
+                      type="button"
+                      data-testid="title-logo-menu-btn"
+                      aria-expanded={logoMenuOpen}
+                      aria-haspopup="menu"
+                      aria-label="打开功能与二级操作菜单"
+                      title="点击展开外观、更新、安装、音效与工具菜单"
+                      onClick={() => {
+                        setStyleDropdownOpen(false);
+                        setLogoMenuOpen((v) => !v);
+                      }}
+                      className={`relative h-7 px-0.5 rounded-xs flex items-center gap-0.5 cursor-pointer transition-colors ${
+                        logoMenuOpen
+                          ? isLight
+                            ? 'bg-slate-200/90 ring-1 ring-sky-600/60'
+                            : 'bg-slate-800/90 ring-1 ring-sky-400/70'
+                          : isLight
+                            ? 'hover:bg-slate-200/70'
+                            : 'hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <svg viewBox="0 0 48 48" className="w-6 h-6 shrink-0" aria-hidden="true">
+                        <circle cx="24" cy="24" r="15" fill="#0b1528" stroke="#38bdf8" strokeWidth="1.6" />
+                        <ellipse
+                          cx="24"
+                          cy="24"
+                          rx="21"
+                          ry="6.5"
+                          transform="rotate(-24 24 24)"
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeWidth="1.3"
+                          strokeDasharray="3 3"
+                        />
+                        <path
+                          d="M12 22 Q22 15, 35 21"
+                          fill="none"
+                          stroke="#34d399"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                      <ChevronDown
+                        className={`w-3 h-3 shrink-0 transition-transform ${
+                          logoMenuOpen ? 'rotate-180' : ''
+                        } ${isLight ? 'text-slate-600' : 'text-slate-300'}`}
+                      />
+                      {hasSubmenuUpdate && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-0.5 left-5 w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.95)]"
+                        />
+                      )}
+                    </button>
+
+                    {logoMenuOpen && (
+                      <>
+                        <div
+                          aria-hidden="true"
+                          onClick={() => setLogoMenuOpen(false)}
+                          className="fixed inset-0 z-40 bg-black/25"
+                        />
+                        <div
+                          role="menu"
+                          data-testid="title-logo-menu"
+                          className={`absolute top-full mt-1 z-50 w-[min(308px,calc(100vw-16px))] p-2 space-y-2 shadow-2xl ${
+                            dockSide === 'right' ? 'left-0 sm:left-auto sm:right-0' : 'left-0'
+                          } ${headerChromeClass}`}
+                        >
+                          {/* Display & Quick Switches */}
+                          <div className="space-y-1">
+                            <div className={`text-[10px] font-medium px-0.5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                              显示与开关
+                            </div>
+                            <div className="grid grid-cols-2 gap-1">
+                              <button
+                                type="button"
+                                data-testid="title-appearance-toggle-btn"
+                                onClick={toggleAppearanceMode}
+                                title={isLight ? '切换到黑夜模式' : '切换到白天模式'}
+                                className={`h-8 px-2 rounded-xs border text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                                  isLight
+                                    ? 'border-amber-600/70 bg-amber-100 hover:bg-amber-200 text-amber-950'
+                                    : 'border-indigo-400/50 bg-[#101830] hover:border-amber-300/70 text-amber-200'
+                                }`}
+                              >
+                                {isLight ? (
+                                  <Sun className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                ) : (
+                                  <Moon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                )}
+                                <span>{isLight ? '白天' : '黑夜'}</span>
+                              </button>
+
+                              {onToggleIconOnlyMode && (
+                                <button
+                                  type="button"
+                                  data-testid="title-icon-only-btn"
+                                  onClick={onToggleIconOnlyMode}
+                                  title={iconOnlyMode ? '切换图标与文字显示' : '切换精简无字模式'}
+                                  className={`h-8 px-2 rounded-xs border text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                                    isLight
+                                      ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
+                                      : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
+                                  }`}
+                                >
+                                  {iconOnlyMode ? (
+                                    <Eye className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-teal-700' : 'text-cyan-400'}`} />
+                                  ) : (
+                                    <EyeOff className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-600' : 'text-slate-400'}`} />
+                                  )}
+                                  <span>{iconOnlyMode ? '精简图标' : '标准标签'}</span>
+                                </button>
+                              )}
+
+                              {onUpdateConfig && (
+                                <button
+                                  type="button"
+                                  data-testid="title-mute-btn"
+                                  onClick={() => onUpdateConfig({ muted: !activeMuted })}
+                                  title={activeMuted ? '开启系统音频' : '静音'}
+                                  className={`h-8 px-2 rounded-xs border text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                                    activeMuted
+                                      ? isLight
+                                        ? 'border-rose-700 bg-rose-100 text-rose-900'
+                                        : 'border-rose-500/60 bg-rose-950/60 text-rose-200'
+                                      : isLight
+                                        ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
+                                        : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
+                                  }`}
+                                >
+                                  {activeMuted ? (
+                                    <VolumeX className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-rose-700' : 'text-rose-300'}`} />
+                                  ) : (
+                                    <Volume2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-blue-700' : 'text-sky-300'}`} />
+                                  )}
+                                  <span>{activeMuted ? '已静音' : '音效'}</span>
+                                </button>
+                              )}
+
+                              {onToggleZenViewport && (
+                                <button
+                                  type="button"
+                                  data-testid="title-zen-btn"
+                                  onClick={onToggleZenViewport}
+                                  title="进入世界后启用净空无遮挡视口"
+                                  className={`h-8 px-2 rounded-xs border text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                                    zenViewport
+                                      ? isLight
+                                        ? 'border-violet-800 bg-violet-100 text-violet-950'
+                                        : 'border-violet-400/80 bg-violet-950/70 text-violet-100'
+                                      : isLight
+                                        ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
+                                        : 'border-slate-700 bg-[#0d1425] hover:border-violet-400/60 text-slate-200'
+                                  }`}
+                                >
+                                  <Layers className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-violet-700' : 'text-violet-300'}`} />
+                                  <span>{zenViewport ? '净空已开' : '净空'}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                data-testid="title-ui-scroll-mode-btn"
+                                onClick={uiScrollModeState.toggleMode}
+                                title={
+                                  uiScrollModeState.mode === 'instant'
+                                    ? '当前：即时定位（零动画开销），点击切换为模拟平滑（含加速度与积分）'
+                                    : uiScrollModeState.mode === 'simulated'
+                                      ? '当前：模拟平滑（鼠标滚轮离散输入经加速度/阻尼积分），点击切换为原生平滑'
+                                      : uiScrollModeState.prefersReducedMotion
+                                        ? '系统已开启减少动态效果，原生平滑自动回退即时定位'
+                                        : '当前：原生平滑滚动，点击切换为即时定位'
+                                }
+                                className={`col-span-2 h-8 px-2 rounded-xs border text-[11px] font-medium flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap ${
+                                  uiScrollModeState.mode === 'simulated'
+                                    ? isLight
+                                      ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                                      : 'border-emerald-400/70 bg-emerald-950/60 text-emerald-100'
+                                    : uiScrollModeState.mode === 'smooth' && !uiScrollModeState.prefersReducedMotion
+                                      ? isLight
+                                        ? 'border-sky-600 bg-sky-50 text-sky-950'
+                                        : 'border-sky-400/70 bg-sky-950/60 text-sky-100'
+                                      : isLight
+                                        ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
+                                        : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
+                                }`}
+                              >
+                                <span className="flex items-center gap-1.5">
+                                  <SlidersHorizontal className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
+                                  <span>翻页滚动模式</span>
+                                </span>
+                                <span className="font-mono-tabular text-[10px]">
+                                  {uiScrollModeState.mode === 'simulated'
+                                    ? '模拟平滑'
+                                    : uiScrollModeState.mode === 'instant'
+                                      ? '即时(低负载)'
+                                      : uiScrollModeState.prefersReducedMotion
+                                        ? '即时(减少动态)'
+                                        : '原生平滑'}
+                                </span>
+                              </button>
+                            </div>
+
+                            {/* Scrubber Dock Side & Scroll Strategy quick controls inside logo menu */}
+                            <div className={`pt-1.5 border-t space-y-1 ${isLight ? 'border-slate-200' : 'border-slate-800'}`}>
+                              <div className="flex items-center justify-between text-[10px] px-0.5">
+                                <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>滑块位置</span>
+                                <span className="font-mono-tabular">
+                                  {scrubberRailState.prefs.scrollStrategy === 'continuous_px'
+                                    ? `±${scrubberRailState.prefs.stepPx}px`
+                                    : SCRUBBER_STRATEGY_OPTIONS.find((o) => o.id === scrubberRailState.prefs.scrollStrategy)?.label}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-4 gap-1">
+                                {SCRUBBER_DOCK_OPTIONS.map((opt) => {
+                                  const Icon = opt.Icon;
+                                  const active = scrubberRailState.prefs.dockSide === opt.id;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      data-testid={`logo-menu-dock-${opt.id}`}
+                                      onClick={() => scrubberRailState.setDockSide(opt.id)}
+                                      className={`h-7 px-1 rounded-xs border text-[10.5px] font-medium flex items-center justify-center gap-0.5 cursor-pointer ${
+                                        active
+                                          ? isLight
+                                            ? 'bg-sky-700 border-sky-800 text-white'
+                                            : 'bg-sky-500/25 border-sky-400 text-sky-100'
+                                          : isLight
+                                            ? 'border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-200'
+                                            : 'border-slate-700 bg-[#0d1425] text-slate-300 hover:border-slate-500'
+                                      }`}
+                                    >
+                                      <Icon className="w-3 h-3 shrink-0" />
+                                      <span>{opt.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="grid grid-cols-3 gap-1">
+                                {SCRUBBER_STRATEGY_OPTIONS.map((opt) => {
+                                  const active = scrubberRailState.prefs.scrollStrategy === opt.id;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      data-testid={`logo-menu-strategy-${opt.id}`}
+                                      onClick={() => scrubberRailState.setStrategy(opt.id)}
+                                      className={`h-6.5 px-1 rounded-xs border text-[10px] font-medium cursor-pointer whitespace-nowrap ${
+                                        active
+                                          ? isLight
+                                            ? 'bg-amber-600 border-amber-700 text-white'
+                                            : 'bg-amber-400/25 border-amber-400 text-amber-100'
+                                          : isLight
+                                            ? 'border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-200'
+                                            : 'border-slate-700 bg-[#0d1425] text-slate-300 hover:border-slate-500'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Version Update & PWA Install */}
+                          <div className={`pt-1.5 border-t space-y-1 ${isLight ? 'border-slate-200' : 'border-slate-800'}`}>
+                            <div className={`text-[10px] font-medium px-0.5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                              版本与安装
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <AppUpdateControl
+                                compact
+                                alwaysShowVersionLabel
+                                launchUrl={launchUrl}
+                              />
+                              <PWAInstallButton
+                                compact
+                                alwaysVisible
+                                launchUrl={launchUrl}
+                              />
+                            </div>
+                          </div>
+
+                          {/* Share & Architecture Observatory */}
+                          <div className={`pt-1.5 border-t grid grid-cols-2 gap-1 ${isLight ? 'border-slate-200' : 'border-slate-800'}`}>
+                            {onOpenShare && (
+                              <button
+                                type="button"
+                                data-testid="title-share-btn"
+                                onClick={() => {
+                                  setLogoMenuOpen(false);
+                                  onOpenShare();
+                                }}
+                                className={`h-8 px-2 rounded-xs border text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                                  isLight
+                                    ? 'border-blue-800 bg-blue-700 hover:bg-blue-800 text-white'
+                                    : 'border-sky-500/50 bg-sky-950/50 hover:border-sky-300 text-sky-100'
+                                }`}
+                              >
+                                <Share2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-white' : 'text-sky-300'}`} />
+                                <span>分享</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              data-testid="title-architecture-btn"
+                              onClick={() => {
+                                setLogoMenuOpen(false);
+                                setArchitectureModalOpen(true);
+                              }}
+                              title="打开 Metabolism 自举式引擎架构可视化台（计算机底层 / 精密机械 / 瓶颈热力图）"
+                              className={`${onOpenShare ? '' : 'col-span-2'} h-8 px-2 rounded-xs border text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                                isLight
+                                  ? 'border-slate-900 bg-slate-900 hover:bg-slate-800 text-white'
+                                  : 'border-cyan-400/60 bg-cyan-950/55 hover:border-cyan-300 text-cyan-100'
+                              }`}
+                            >
+                              <Cpu className="w-3.5 h-3.5 shrink-0 text-cyan-300" />
+                              <span>架构蓝图</span>
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <svg viewBox="0 0 48 48" className="w-7 h-7 shrink-0" aria-hidden="true">
+                    <circle cx="24" cy="24" r="15" fill="#0b1528" stroke="#38bdf8" strokeWidth="1.6" />
+                    <ellipse
+                      cx="24"
+                      cy="24"
+                      rx="21"
+                      ry="6.5"
+                      transform="rotate(-24 24 24)"
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeWidth="1.3"
+                      strokeDasharray="3 3"
+                    />
+                    <path
+                      d="M12 22 Q22 15, 35 21"
+                      fill="none"
+                      stroke="#34d399"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                )}
+
+                <div className={`min-w-0 flex items-baseline gap-2 flex-nowrap ${densityMode === 'minimal' ? 'hidden sm:flex' : ''}`}>
                   <h1
-                    className={`font-display text-base sm:text-lg font-bold tracking-tight whitespace-nowrap leading-none ${
+                    className={`font-display text-sm sm:text-base font-bold tracking-tight whitespace-nowrap leading-none truncate ${
                       isLight ? 'text-slate-950' : 'text-white'
                     }`}
                   >
                     Metabolism
                   </h1>
-                  <span
-                    className={`text-[11px] truncate hidden sm:inline ${
-                      isLight ? 'text-slate-600' : 'text-slate-300'
-                    }`}
-                  >
-                    行星与细胞多尺度耗散体素沙盒 · {activeStyleSpec.label} · {isLight ? '白天' : '黑夜'}
-                  </span>
+                  {!effectiveHeaderCompact && (
+                    <span
+                      className={`text-[11px] truncate whitespace-nowrap ${
+                        isLight ? 'text-slate-600' : 'text-slate-300'
+                      }`}
+                    >
+                      行星与细胞多尺度耗散体素沙盒 · {activeStyleSpec.label} · {isLight ? '白天' : '黑夜'}
+                    </span>
+                  )}
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0 text-xs">
-                {/* 12 Selectable UI Design Styles Switcher */}
-                <div
-                  className={`flex flex-wrap items-center gap-0.5 p-0.5 ${
-                    isEditorialLight
-                      ? 'rounded-none border border-stone-900 bg-stone-100'
-                      : isLight
-                        ? 'rounded-xs border border-slate-300 bg-slate-100'
-                        : 'rounded-xs border border-slate-700/80 bg-[#070d1b]'
-                  }`}
-                  role="group"
-                  aria-label="开始界面风格切换"
-                >
-                  {TITLE_UI_STYLE_SPECS.map((spec) => {
-                    const isActive = densityMode === spec.id;
-                    return (
-                      <button
-                        key={spec.id}
-                        type="button"
-                        data-testid={`title-mode-${spec.id}-btn`}
-                        title={spec.desc}
-                        onClick={() => setDensityMode(spec.id)}
-                        className={`h-6 px-1.5 sm:px-2 rounded-xs text-[11px] font-medium cursor-pointer whitespace-nowrap flex items-center gap-1 transition-colors ${
-                          isActive
-                            ? isLight
-                              ? 'bg-slate-900 text-white border border-slate-950'
-                              : 'bg-slate-800/95 border border-slate-400/75 text-white'
-                            : isLight
-                              ? 'border border-transparent text-slate-700 hover:bg-slate-200 hover:text-slate-950'
-                              : 'border border-transparent text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{ backgroundColor: spec.accentHex }}
-                        />
-                        <span>{spec.shortLabel}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Unified Light / Dark Appearance Toggle */}
-                <button
-                  type="button"
-                  data-testid="title-appearance-toggle-btn"
-                  onClick={toggleAppearanceMode}
-                  title={isLight ? '切换到黑夜模式' : '切换到白天模式'}
-                  className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                    isLight
-                      ? 'border-amber-600/70 bg-amber-100 hover:bg-amber-200 text-amber-950'
-                      : 'border-indigo-400/50 bg-[#101830] hover:border-amber-300/70 text-amber-200'
-                  }`}
-                >
-                  {isLight ? (
-                    <Sun className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                  ) : (
-                    <Moon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                  )}
-                  {!iconOnlyMode && <span>{isLight ? '白天' : '黑夜'}</span>}
-                </button>
-
-                <AppUpdateControl
-                  compact
-                  alwaysShowVersionLabel
-                  launchUrl={launchUrl}
+              {/* Center Zone (Universal across all 12 styles when docked TOP; fullwidth variant moves to dedicated edge bar below) */}
+              {dockSide === 'top' && !isFullWidthScrubber ? (
+                <DockablePrecisionScrubber
+                  bridge={minimalTileBridge}
+                  prefs={scrubberRailState.prefs}
+                  onUpdatePrefs={scrubberRailState.updatePrefs}
+                  viewportSpanFraction={startViewportSpanFraction}
+                  rawScrollPos={minimalScrollStats.scrollPos}
+                  rawMaxScroll={minimalScrollStats.maxScroll}
+                  jumpCue={minimalJumpCue}
+                  isLight={isLight}
+                  compact={!effectiveHeaderCompact}
+                  testId="minimal-tile-scrubber"
+                  onDragStateChange={(dragging) => {
+                    if (dragging) {
+                      setLogoMenuOpen(false);
+                      setStyleDropdownOpen(false);
+                    }
+                  }}
                 />
-                <PWAInstallButton
-                  compact
-                  alwaysVisible
-                  launchUrl={launchUrl}
-                />
-                {onUpdateConfig && (
+              ) : isFullWidthScrubber && dockSide === 'top' ? (
+                <div className="flex-1 min-w-0" />
+              ) : null}
+
+              {/* Right Zone: Style Dropdown in compact/minimal mode, OR full single-row strip in spacious mode */}
+              {effectiveHeaderCompact ? (
+                <div ref={styleDropdownRef} className="relative shrink-0">
                   <button
                     type="button"
-                    data-testid="title-mute-btn"
-                    onClick={() => onUpdateConfig({ muted: !activeMuted })}
-                    title={activeMuted ? '开启系统音频' : '静音'}
-                    className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                      activeMuted
+                    data-testid="title-style-dropdown-btn"
+                    aria-expanded={styleDropdownOpen}
+                    aria-haspopup="menu"
+                    aria-label={`切换界面风格，当前：${activeStyleSpec.label}`}
+                    title={`界面风格：${activeStyleSpec.label}`}
+                    onClick={() => {
+                      setLogoMenuOpen(false);
+                      setStyleDropdownOpen((v) => !v);
+                    }}
+                    className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      styleDropdownOpen
                         ? isLight
-                          ? 'border-rose-700 bg-rose-100 text-rose-900'
-                          : 'border-rose-500/60 bg-rose-950/60 text-rose-200'
+                          ? 'border-slate-950 bg-slate-900 text-white'
+                          : 'border-sky-400 bg-sky-950/75 text-sky-100'
+                        : isEditorialLight
+                          ? 'rounded-none border-stone-900 bg-stone-100 text-stone-950 hover:bg-stone-200'
+                          : isLight
+                            ? 'border-slate-300 bg-slate-100 text-slate-900 hover:border-slate-500'
+                            : 'border-slate-700 bg-[#0b111e] text-slate-100 hover:border-sky-400/75'
+                    }`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: activeStyleSpec.accentHex }}
+                    />
+                    <span className="max-w-[92px] truncate">{activeStyleSpec.shortLabel}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                        styleDropdownOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {styleDropdownOpen && (
+                    <>
+                      <div
+                        aria-hidden="true"
+                        onClick={() => setStyleDropdownOpen(false)}
+                        className="fixed inset-0 z-40 bg-black/25"
+                      />
+                      <div
+                        role="menu"
+                        data-testid="title-style-dropdown-menu"
+                        className={`absolute top-full mt-1.5 z-50 w-[min(304px,calc(100vw-20px))] p-2 space-y-1.5 shadow-2xl ${
+                          dockSide === 'right' ? 'right-0 sm:right-auto sm:left-0' : 'right-0'
+                        } ${headerChromeClass}`}
+                      >
+                        <div className="flex items-center justify-between gap-2 px-0.5 text-[10px]">
+                          <span className={`font-medium ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                            风格化 UI 切换（12 种）
+                          </span>
+                          <span className={`font-mono-tabular truncate ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>
+                            {activeStyleSpec.shortLabel}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          {TITLE_UI_STYLE_SPECS.map((spec) => {
+                            const isActive = densityMode === spec.id;
+                            return (
+                              <button
+                                key={spec.id}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={isActive}
+                                data-testid={`title-mode-${spec.id}-btn`}
+                                title={spec.desc}
+                                onClick={() => {
+                                  setDensityMode(spec.id);
+                                  setStyleDropdownOpen(false);
+                                }}
+                                className={`h-8 px-2 rounded-xs border text-[11px] font-medium flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                                  isActive
+                                    ? isLight
+                                      ? 'bg-slate-900 text-white border-slate-950'
+                                      : 'bg-slate-800 border-sky-400/80 text-white'
+                                    : isLight
+                                      ? 'border-slate-200 bg-white/80 text-slate-800 hover:bg-slate-100 hover:border-slate-400'
+                                      : 'border-slate-700/80 bg-[#080d1a] text-slate-300 hover:text-white hover:border-slate-500'
+                                }`}
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: spec.accentHex }}
+                                  />
+                                  <span className="truncate">{spec.shortLabel}</span>
+                                </span>
+                                {isActive && <Check className="w-3 h-3 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-nowrap items-center gap-1.5 shrink-0 text-xs">
+                  {/* 12 Selectable UI Design Styles Switcher */}
+                  <div
+                    className={`flex flex-nowrap items-center gap-0.5 p-0.5 ${
+                      isEditorialLight
+                        ? 'rounded-none border border-stone-900 bg-stone-100'
                         : isLight
+                          ? 'rounded-xs border border-slate-300 bg-slate-100'
+                          : 'rounded-xs border border-slate-700/80 bg-[#070d1b]'
+                    }`}
+                    role="group"
+                    aria-label="开始界面风格切换"
+                  >
+                    {TITLE_UI_STYLE_SPECS.map((spec) => {
+                      const isActive = densityMode === spec.id;
+                      return (
+                        <button
+                          key={spec.id}
+                          type="button"
+                          data-testid={`title-mode-${spec.id}-btn`}
+                          title={spec.desc}
+                          onClick={() => setDensityMode(spec.id)}
+                          className={`h-6 px-1.5 sm:px-2 rounded-xs text-[11px] font-medium cursor-pointer whitespace-nowrap flex items-center gap-1 transition-colors ${
+                            isActive
+                              ? isLight
+                                ? 'bg-slate-900 text-white border border-slate-950'
+                                : 'bg-slate-800/95 border border-slate-400/75 text-white'
+                              : isLight
+                                ? 'border border-transparent text-slate-700 hover:bg-slate-200 hover:text-slate-950'
+                                : 'border border-transparent text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: spec.accentHex }}
+                          />
+                          <span>{spec.shortLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Unified Light / Dark Appearance Toggle */}
+                  <button
+                    type="button"
+                    data-testid="title-appearance-toggle-btn"
+                    onClick={toggleAppearanceMode}
+                    title={isLight ? '切换到黑夜模式' : '切换到白天模式'}
+                    className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      isLight
+                        ? 'border-amber-600/70 bg-amber-100 hover:bg-amber-200 text-amber-950'
+                        : 'border-indigo-400/50 bg-[#101830] hover:border-amber-300/70 text-amber-200'
+                    }`}
+                  >
+                    {isLight ? (
+                      <Sun className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    ) : (
+                      <Moon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    )}
+                    {!iconOnlyMode && <span>{isLight ? '白天' : '黑夜'}</span>}
+                  </button>
+
+                  <AppUpdateControl
+                    compact
+                    alwaysShowVersionLabel
+                    launchUrl={launchUrl}
+                  />
+                  <PWAInstallButton
+                    compact
+                    alwaysVisible
+                    launchUrl={launchUrl}
+                  />
+                  {onUpdateConfig && (
+                    <button
+                      type="button"
+                      data-testid="title-mute-btn"
+                      onClick={() => onUpdateConfig({ muted: !activeMuted })}
+                      title={activeMuted ? '开启系统音频' : '静音'}
+                      className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                        activeMuted
+                          ? isLight
+                            ? 'border-rose-700 bg-rose-100 text-rose-900'
+                            : 'border-rose-500/60 bg-rose-950/60 text-rose-200'
+                          : isLight
+                            ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
+                            : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
+                      }`}
+                    >
+                      {activeMuted ? (
+                        <VolumeX className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-rose-700' : 'text-rose-300'}`} />
+                      ) : (
+                        <Volume2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-blue-700' : 'text-sky-300'}`} />
+                      )}
+                      {!iconOnlyMode && <span>{activeMuted ? '已静音' : '音效'}</span>}
+                    </button>
+                  )}
+                  {onToggleZenViewport && (
+                    <button
+                      type="button"
+                      data-testid="title-zen-btn"
+                      onClick={onToggleZenViewport}
+                      title="进入世界后启用净空无遮挡视口"
+                      className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                        zenViewport
+                          ? isLight
+                            ? 'border-violet-800 bg-violet-100 text-violet-950'
+                            : 'border-violet-400/80 bg-violet-950/70 text-violet-100'
+                          : isLight
+                            ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
+                            : 'border-slate-700 bg-[#0d1425] hover:border-violet-400/60 text-slate-200'
+                      }`}
+                    >
+                      <Layers className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-violet-700' : 'text-violet-300'}`} />
+                      {!iconOnlyMode && <span>{zenViewport ? '净空已开' : '净空'}</span>}
+                    </button>
+                  )}
+                  {onToggleIconOnlyMode && (
+                    <button
+                      type="button"
+                      data-testid="title-icon-only-btn"
+                      onClick={onToggleIconOnlyMode}
+                      title={iconOnlyMode ? '切换图标与文字显示' : '切换精简无字模式'}
+                      className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                        isLight
                           ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
                           : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
-                    }`}
-                  >
-                    {activeMuted ? (
-                      <VolumeX className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-rose-700' : 'text-rose-300'}`} />
-                    ) : (
-                      <Volume2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-blue-700' : 'text-sky-300'}`} />
-                    )}
-                    {!iconOnlyMode && <span>{activeMuted ? '已静音' : '音效'}</span>}
-                  </button>
-                )}
-                {onToggleZenViewport && (
+                      }`}
+                    >
+                      {iconOnlyMode ? (
+                        <Eye className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-teal-700' : 'text-cyan-400'}`} />
+                      ) : (
+                        <EyeOff className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-600' : 'text-slate-400'}`} />
+                      )}
+                      {!iconOnlyMode && <span>{iconOnlyMode ? '精简图标' : '标准标签'}</span>}
+                    </button>
+                  )}
+                  {onOpenShare && (
+                    <button
+                      type="button"
+                      data-testid="title-share-btn"
+                      onClick={onOpenShare}
+                      className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                        isLight
+                          ? 'border-blue-800 bg-blue-700 hover:bg-blue-800 text-white'
+                          : 'border-sky-500/50 bg-sky-950/50 hover:border-sky-300 text-sky-100'
+                      }`}
+                    >
+                      <Share2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-white' : 'text-sky-300'}`} />
+                      {!iconOnlyMode && <span>分享</span>}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    data-testid="title-zen-btn"
-                    onClick={onToggleZenViewport}
-                    title="进入世界后启用净空无遮挡视口"
-                    className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                      zenViewport
-                        ? isLight
-                          ? 'border-violet-800 bg-violet-100 text-violet-950'
-                          : 'border-violet-400/80 bg-violet-950/70 text-violet-100'
-                        : isLight
-                          ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
-                          : 'border-slate-700 bg-[#0d1425] hover:border-violet-400/60 text-slate-200'
-                    }`}
-                  >
-                    <Layers className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-violet-700' : 'text-violet-300'}`} />
-                    {!iconOnlyMode && <span>{zenViewport ? '净空已开' : '净空'}</span>}
-                  </button>
-                )}
-                {onToggleIconOnlyMode && (
-                  <button
-                    type="button"
-                    data-testid="title-icon-only-btn"
-                    onClick={onToggleIconOnlyMode}
-                    title={iconOnlyMode ? '切换图标与文字显示' : '切换精简无字模式'}
-                    className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    data-testid="title-architecture-btn"
+                    onClick={() => setArchitectureModalOpen(true)}
+                    title="打开 Metabolism 自举式引擎架构可视化台（计算机底层 / 精密机械 / 瓶颈热力图）"
+                    className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                       isLight
-                        ? 'border-slate-300 bg-slate-50 hover:bg-slate-200 text-slate-900'
-                        : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
+                        ? 'border-slate-900 bg-slate-900 hover:bg-slate-800 text-white'
+                        : 'border-cyan-400/60 bg-cyan-950/55 hover:border-cyan-300 text-cyan-100'
                     }`}
                   >
-                    {iconOnlyMode ? (
-                      <Eye className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-teal-700' : 'text-cyan-400'}`} />
-                    ) : (
-                      <EyeOff className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-600' : 'text-slate-400'}`} />
-                    )}
-                    {!iconOnlyMode && <span>{iconOnlyMode ? '精简图标' : '标准标签'}</span>}
+                    <Cpu className="w-3.5 h-3.5 shrink-0 text-cyan-300" />
+                    {!iconOnlyMode && <span>架构蓝图</span>}
                   </button>
-                )}
-                {onOpenShare && (
-                  <button
-                    type="button"
-                    data-testid="title-share-btn"
-                    onClick={onOpenShare}
-                    className={`h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                      isLight
-                        ? 'border-blue-800 bg-blue-700 hover:bg-blue-800 text-white'
-                        : 'border-sky-500/50 bg-sky-950/50 hover:border-sky-300 text-sky-100'
-                    }`}
-                  >
-                    <Share2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-white' : 'text-sky-300'}`} />
-                    {!iconOnlyMode && <span>分享</span>}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="title-architecture-btn"
-                  onClick={() => setArchitectureModalOpen(true)}
-                  title="打开 Metabolism 自举式引擎架构可视化台（计算机底层 / 精密机械 / 瓶颈热力图）"
-                  className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                    isLight
-                      ? 'border-slate-900 bg-slate-900 hover:bg-slate-800 text-white'
-                      : 'border-cyan-400/60 bg-cyan-950/55 hover:border-cyan-300 text-cyan-100'
-                  }`}
-                >
-                  <Cpu className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-cyan-300' : 'text-cyan-300'}`} />
-                  {!iconOnlyMode && <span>架构蓝图</span>}
-                </button>
-              </div>
-            </header>
+                </div>
+              )}
+              </header>
+              {dockSide === 'top' && isFullWidthScrubber && (
+                <div className="w-full pt-1">
+                  <DockablePrecisionScrubber
+                    bridge={minimalTileBridge}
+                    prefs={scrubberRailState.prefs}
+                    onUpdatePrefs={scrubberRailState.updatePrefs}
+                    viewportSpanFraction={startViewportSpanFraction}
+                    rawScrollPos={minimalScrollStats.scrollPos}
+                    rawMaxScroll={minimalScrollStats.maxScroll}
+                    jumpCue={minimalJumpCue}
+                    isLight={isLight}
+                    testId="minimal-tile-scrubber"
+                    onDragStateChange={(dragging) => {
+                      if (dragging) {
+                        setLogoMenuOpen(false);
+                        setStyleDropdownOpen(false);
+                      }
+                    }}
+                  />
+                </div>
+              )}
+              {/* Low-GPU 2px Continuity Seam Line pinned directly beneath fixed header */}
+              <ScrollContinuitySeamLine
+                testId="start-header-continuity-seam"
+                progress={minimalTileBridge.metrics.progress || startScrollProgress}
+                jumpCue={displayMinimalJumpCue}
+                tickFractions={minimalTileBridge.sectionStops.map((s) => s.fraction)}
+                activeIndex={activeMinimalTileIndex}
+                isLight={isLight}
+              />
+            </div>
+          </div>
 
+          {/* Independent Scrollable Content Viewport below Pinned Header */}
+          <div
+            ref={minimalScrollRef}
+            className={`relative flex-1 min-h-0 overflow-y-auto flex flex-col justify-between ${
+              isSideDocked ? 'no-scrollbar' : ''
+            } ${
+              densityMode === 'minimal' ? 'px-1 py-0.5' : 'px-2 sm:px-3 py-1.5 sm:py-2'
+            }`}
+          >
+            <div
+              className={`max-w-[1440px] w-full ${edgeMarginCls} flex-1 flex flex-col ${
+                densityMode === 'minimal' ? 'gap-1' : 'gap-1.5'
+              }`}
+            >
             {densityMode === 'minimal' ? (
-              /* MINIMALIST MODE: Clean 5-Tile Color-Blocked Launcher */
-              <div className="flex-1 min-h-0 flex items-center justify-center py-1">
+              /* MINIMALIST MODE: Ultra-Dense 5-Tile Color-Blocked Launcher Indexed 01-05 */
+              <div
+                className={`flex-1 min-h-0 flex items-start sm:items-center py-0 ${
+                  dockSide === 'right'
+                    ? 'justify-end'
+                    : dockSide === 'left'
+                      ? 'justify-start'
+                      : 'justify-center'
+                }`}
+              >
                 <div
                   data-testid="main-tile-mosaic"
-                  className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-2.5 sm:gap-3 items-stretch"
+                  className={`max-w-6xl w-full ${edgeMarginCls} grid grid-cols-1 lg:grid-cols-12 gap-1 items-stretch`}
                 >
                   {/* 01 · SKY BLUE BLOCK: 星球存档 · 开始游戏 */}
                   <article
-                    onClick={() => setActiveSubmenu('worlds')}
-                    className={`lg:col-span-6 group relative rounded-sm border p-5 sm:p-6 flex flex-col justify-between gap-4 cursor-pointer transition-colors ${tileStyle('worlds').surface}`}
+                    ref={(el) => {
+                      minimalTileRefs.current[0] = el;
+                    }}
+                    data-tile-index={0}
+                    data-tile-active={activeMinimalTileIndex === 0 ? 'true' : 'false'}
+                    data-tile-jump-role={
+                      displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 0
+                        ? 'target'
+                        : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 0
+                          ? 'origin'
+                          : undefined
+                    }
+                    onClick={() => {
+                      if (activeMinimalTileIndex !== 0) emitMinimalJumpCue(activeMinimalTileIndex, 0);
+                      setActiveMinimalTileIndex(0);
+                      setActiveSubmenu('worlds');
+                    }}
+                    className={`lg:col-span-6 ${dockSide === 'right' ? 'lg:order-2' : ''} group relative rounded-xs border p-2 sm:p-2.5 flex flex-col justify-between gap-1.5 cursor-pointer ${tileStyle('worlds').surface} ${
+                      activeMinimalTileIndex === 0
+                        ? isLight
+                          ? 'ring-1 ring-sky-700 border-sky-700'
+                          : 'ring-1 ring-amber-400 border-amber-400'
+                        : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 0
+                          ? isLight
+                            ? 'border-dashed border-amber-600'
+                            : 'border-dashed border-amber-300/80'
+                          : ''
+                    }`}
                   >
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="space-y-1">
-                        <span className={`font-mono-tabular text-xs font-bold block ${tileStyle('worlds').index}`}>
-                          {tileWorldSpec.indexNum}
-                        </span>
-                        <div className={`text-xs ${isLight ? 'text-sky-800' : 'text-sky-200/80'}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            data-jump-left-anchor="true"
+                            className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border ${
+                              activeMinimalTileIndex === 0
+                                ? isLight
+                                  ? 'bg-sky-700 text-white border-sky-800'
+                                  : 'bg-amber-400 text-slate-950 border-amber-300'
+                                : isLight
+                                  ? 'bg-sky-100 text-sky-900 border-sky-300'
+                                  : 'bg-sky-950/80 text-sky-200 border-sky-500/40'
+                            }`}
+                          >
+                            {tileWorldSpec.indexNum}
+                          </span>
+                          {displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 0 && displayMinimalJumpCue.toIndex !== 0 && (
+                            <span className={`font-mono-tabular text-[9.5px] font-semibold ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
+                              起点→{String(displayMinimalJumpCue.toIndex + 1).padStart(2, '0')}{displayMinimalJumpCue.arrow}
+                            </span>
+                          )}
+                          {displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 0 && (
+                            <span className={`font-mono-tabular text-[9.5px] font-semibold ${isLight ? 'text-sky-800' : 'text-cyan-300'}`}>
+                              {displayMinimalJumpCue.label}
+                            </span>
+                          )}
+                        </div>
+                        <div className={`text-[11px] leading-tight ${isLight ? 'text-sky-800' : 'text-sky-200/80'}`}>
                           存档 {saves.length} 份 · 星系预设 {planetTiles.length} 颗
                         </div>
                       </div>
-                      <div className="relative shrink-0 flex items-center justify-center w-24 h-24">
+                      <div className="relative shrink-0 flex items-center justify-center w-16 h-16">
                         <svg
                           viewBox="0 0 112 112"
                           className={`absolute inset-0 w-full h-full transition-transform duration-300 group-hover:rotate-12 motion-reduce:transition-none ${
@@ -899,15 +2651,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                           <line x1="2" y1="56" x2="12" y2="56" stroke="#0284c7" strokeWidth="1.2" />
                           <line x1="100" y1="56" x2="110" y2="56" stroke="#0284c7" strokeWidth="1.2" />
                         </svg>
-                        <PlanetPreviewDisc config={planetConfigForLaunch} size={66} />
+                        <PlanetPreviewDisc config={planetConfigForLaunch} size={46} />
                       </div>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${tileStyle('worlds').title}`}>
+                    <div className="space-y-0.5">
+                      <h2 className={`font-display text-lg sm:text-xl font-bold tracking-tight leading-snug ${tileStyle('worlds').title}`}>
                         {tileWorldSpec.title}
                       </h2>
-                      <p className={`text-xs sm:text-sm leading-relaxed max-w-md ${isLight ? 'text-sky-900/90' : 'text-sky-100/80'}`}>
+                      <p className={`text-[11px] sm:text-xs leading-snug max-w-md ${isLight ? 'text-sky-900/90' : 'text-sky-100/80'}`}>
                         {latestSave
                           ? `最近存档「${latestSave.name}」(#${latestSave.seed}) · 进入二级菜单挑选星球、编辑种子或读取进度`
                           : tileWorldSpec.subtitle}
@@ -915,7 +2667,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     </div>
 
                     <div
-                      className={`pt-3 border-t flex flex-wrap items-center justify-between gap-2 ${
+                      className={`pt-1.5 border-t flex flex-wrap items-center justify-between gap-1 ${
+                        dockSide === 'right' ? 'flex-row-reverse' : ''
+                      } ${
                         isLight ? 'border-sky-300' : 'border-sky-400/25'
                       }`}
                     >
@@ -924,31 +2678,33 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         data-testid="main-tile-worlds"
                         onClick={(e) => {
                           e.stopPropagation();
+                          setActiveMinimalTileIndex(0);
                           setActiveSubmenu('worlds');
                         }}
-                        className={`inline-flex items-center gap-1.5 text-sm font-semibold whitespace-nowrap cursor-pointer rounded-xs ${
+                        className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap cursor-pointer rounded-xs ${
                           isLight ? 'text-sky-800 group-hover:text-sky-950' : 'text-sky-200 group-hover:text-white'
                         }`}
                       >
                         <span>打开星球与存档菜单</span>
-                        <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-1" />
+                        <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-1" />
                       </button>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           disabled={isGenerating}
                           onClick={(e) => {
                             e.stopPropagation();
+                            setActiveMinimalTileIndex(0);
                             onGenerateAndEnter(planetConfigForLaunch);
                           }}
-                          className={`h-8 px-3 rounded-xs disabled:opacity-50 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                          className={`h-7 px-2 rounded-xs disabled:opacity-50 text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                             isLight
                               ? 'bg-sky-600 hover:bg-sky-700 text-white'
                               : 'bg-sky-400 hover:bg-sky-300 text-slate-950'
                           }`}
                         >
-                          <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                          <Play className="w-3 h-3 fill-current shrink-0" />
                           <span>立即进入</span>
                         </button>
                         {latestSave && (
@@ -958,15 +2714,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                             disabled={isGenerating}
                             onClick={(e) => {
                               e.stopPropagation();
+                              setActiveMinimalTileIndex(0);
                               onLoadSaveSlot(latestSave.id);
                             }}
-                            className={`h-8 px-3 rounded-xs text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                            className={`h-7 px-2 rounded-xs text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                               isLight
                                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                                 : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
                             }`}
                           >
-                            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                            <Play className="w-3 h-3 fill-current shrink-0" />
                             <span>续玩最近存档</span>
                           </button>
                         )}
@@ -975,135 +2732,331 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   </article>
 
                   {/* Right 2x2 Essential Distinct Color-Blocked Minimal Tiles */}
-                  <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                  <div className={`lg:col-span-6 ${dockSide === 'right' ? 'lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 gap-1`}>
                     {/* 02 · INDIGO BLOCK: 系统设置 */}
                     <button
+                      ref={(el) => {
+                        minimalTileRefs.current[1] = el;
+                      }}
                       type="button"
                       data-testid="main-tile-settings"
-                      onClick={() => setActiveSubmenu('settings')}
-                      className={`group rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-4 text-left cursor-pointer transition-colors ${tileStyle('settings').surface}`}
+                      data-tile-index={1}
+                      data-tile-active={activeMinimalTileIndex === 1 ? 'true' : 'false'}
+                      data-tile-jump-role={
+                        displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 1
+                          ? 'target'
+                          : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 1
+                            ? 'origin'
+                            : undefined
+                      }
+                      onClick={() => {
+                        if (activeMinimalTileIndex !== 1) emitMinimalJumpCue(activeMinimalTileIndex, 1);
+                        setActiveMinimalTileIndex(1);
+                        setActiveSubmenu('settings');
+                      }}
+                      className={`group rounded-xs border p-2 flex flex-col justify-between gap-1.5 text-left cursor-pointer ${tileStyle('settings').surface} ${
+                        activeMinimalTileIndex === 1
+                          ? isLight
+                            ? 'ring-1 ring-sky-700 border-sky-700'
+                            : 'ring-1 ring-amber-400 border-amber-400'
+                          : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 1
+                            ? isLight
+                              ? 'border-dashed border-amber-600'
+                              : 'border-dashed border-amber-300/80'
+                            : ''
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <span className={`font-mono-tabular text-xs font-bold ${tileStyle('settings').index}`}>
-                          {tileSettingsSpec.indexNum}
-                        </span>
-                        <SlidersHorizontal className={`w-4 h-4 shrink-0 ${isLight ? 'text-indigo-700' : 'text-indigo-300'}`} />
+                      <div className="flex items-center justify-between gap-1.5 w-full">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span
+                            data-jump-left-anchor="true"
+                            className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border ${
+                              activeMinimalTileIndex === 1
+                                ? isLight
+                                  ? 'bg-sky-700 text-white border-sky-800'
+                                  : 'bg-amber-400 text-slate-950 border-amber-300'
+                                : isLight
+                                  ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                                  : 'bg-indigo-950/80 text-indigo-200 border-indigo-500/40'
+                            }`}
+                          >
+                            {tileSettingsSpec.indexNum}
+                          </span>
+                          {displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 1 && displayMinimalJumpCue.toIndex !== 1 && (
+                            <span className={`font-mono-tabular text-[9px] font-semibold truncate ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
+                              起点→{String(displayMinimalJumpCue.toIndex + 1).padStart(2, '0')}{displayMinimalJumpCue.arrow}
+                            </span>
+                          )}
+                          {displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 1 && (
+                            <span className={`font-mono-tabular text-[9px] font-semibold truncate ${isLight ? 'text-sky-800' : 'text-cyan-300'}`}>
+                              {displayMinimalJumpCue.label}
+                            </span>
+                          )}
+                        </div>
+                        <SlidersHorizontal className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-indigo-700' : 'text-indigo-300'}`} />
                       </div>
-                      <div className="space-y-1">
-                        <h2 className={`font-display text-lg font-bold ${tileStyle('settings').title}`}>
+                      <div className="space-y-0.5">
+                        <h2 className={`font-display text-sm sm:text-base font-bold leading-snug ${tileStyle('settings').title}`}>
                           {tileSettingsSpec.title}
                         </h2>
-                        <p className={`text-xs leading-relaxed ${isLight ? 'text-indigo-900/80' : 'text-indigo-200/80'}`}>
+                        <p className={`text-[11px] leading-snug ${isLight ? 'text-indigo-900/80' : 'text-indigo-200/80'}`}>
                           {gravityScale}g · {getUiLayoutLabel(uiLayoutMode)} ·{' '}
                           {qualityLabelMap[qualityTier]}
                         </p>
                       </div>
                       <div
-                        className={`flex items-center justify-between text-xs pt-2.5 border-t w-full ${
+                        className={`flex items-center justify-between text-[11px] pt-1 border-t w-full ${
                           isLight
                             ? 'text-indigo-900 border-indigo-300'
                             : 'text-indigo-100/90 group-hover:text-white border-indigo-400/25'
                         }`}
                       >
                         <span>打开设置面板</span>
-                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                        <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
                       </div>
                     </button>
 
                     {/* 03 · FUCHSIA BLOCK: 浏览器专项适配 */}
                     <button
+                      ref={(el) => {
+                        minimalTileRefs.current[2] = el;
+                      }}
                       type="button"
                       data-testid="main-tile-browser"
-                      onClick={() => setActiveSubmenu('browser')}
-                      className={`group rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-4 text-left cursor-pointer transition-colors ${tileStyle('browser').surface}`}
+                      data-tile-index={2}
+                      data-tile-active={activeMinimalTileIndex === 2 ? 'true' : 'false'}
+                      data-tile-jump-role={
+                        displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 2
+                          ? 'target'
+                          : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 2
+                            ? 'origin'
+                            : undefined
+                      }
+                      onClick={() => {
+                        if (activeMinimalTileIndex !== 2) emitMinimalJumpCue(activeMinimalTileIndex, 2);
+                        setActiveMinimalTileIndex(2);
+                        setActiveSubmenu('browser');
+                      }}
+                      className={`group rounded-xs border p-2 flex flex-col justify-between gap-1.5 text-left cursor-pointer ${tileStyle('browser').surface} ${
+                        activeMinimalTileIndex === 2
+                          ? isLight
+                            ? 'ring-1 ring-sky-700 border-sky-700'
+                            : 'ring-1 ring-amber-400 border-amber-400'
+                          : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 2
+                            ? isLight
+                              ? 'border-dashed border-amber-600'
+                              : 'border-dashed border-amber-300/80'
+                            : ''
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <span className={`font-mono-tabular text-xs font-bold ${tileStyle('browser').index}`}>
-                          {tileBrowserSpec.indexNum}
-                        </span>
-                        <ShieldCheck className={`w-4 h-4 shrink-0 ${isLight ? 'text-fuchsia-700' : 'text-fuchsia-300'}`} />
+                      <div className="flex items-center justify-between gap-1.5 w-full">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span
+                            data-jump-left-anchor="true"
+                            className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border ${
+                              activeMinimalTileIndex === 2
+                                ? isLight
+                                  ? 'bg-sky-700 text-white border-sky-800'
+                                  : 'bg-amber-400 text-slate-950 border-amber-300'
+                                : isLight
+                                  ? 'bg-fuchsia-100 text-fuchsia-900 border-fuchsia-300'
+                                  : 'bg-fuchsia-950/80 text-fuchsia-200 border-fuchsia-500/40'
+                            }`}
+                          >
+                            {tileBrowserSpec.indexNum}
+                          </span>
+                          {displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 2 && displayMinimalJumpCue.toIndex !== 2 && (
+                            <span className={`font-mono-tabular text-[9px] font-semibold truncate ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
+                              起点→{String(displayMinimalJumpCue.toIndex + 1).padStart(2, '0')}{displayMinimalJumpCue.arrow}
+                            </span>
+                          )}
+                          {displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 2 && (
+                            <span className={`font-mono-tabular text-[9px] font-semibold truncate ${isLight ? 'text-sky-800' : 'text-cyan-300'}`}>
+                              {displayMinimalJumpCue.label}
+                            </span>
+                          )}
+                        </div>
+                        <ShieldCheck className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-fuchsia-700' : 'text-fuchsia-300'}`} />
                       </div>
-                      <div className="space-y-1">
-                        <h2 className={`font-display text-lg font-bold ${tileStyle('browser').title}`}>
+                      <div className="space-y-0.5">
+                        <h2 className={`font-display text-sm sm:text-base font-bold leading-snug ${tileStyle('browser').title}`}>
                           {tileBrowserSpec.title}
                         </h2>
-                        <p className={`text-xs leading-relaxed font-mono-tabular ${isLight ? 'text-fuchsia-900/80' : 'text-fuchsia-200/80'}`}>
+                        <p className={`text-[11px] leading-snug font-mono-tabular ${isLight ? 'text-fuchsia-900/80' : 'text-fuchsia-200/80'}`}>
                           {containerShort} · {enabledAdaptCount}/7 项防干扰生效
                         </p>
                       </div>
                       <div
-                        className={`flex items-center justify-between text-xs pt-2.5 border-t w-full ${
+                        className={`flex items-center justify-between text-[11px] pt-1 border-t w-full ${
                           isLight
                             ? 'text-fuchsia-900 border-fuchsia-300'
                             : 'text-fuchsia-100/90 group-hover:text-white border-fuchsia-400/25'
                         }`}
                       >
                         <span>浏览器专项配置</span>
-                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                        <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
                       </div>
                     </button>
 
                     {/* 04 · ORANGE BLOCK: 系统帮助 */}
                     <button
+                      ref={(el) => {
+                        minimalTileRefs.current[3] = el;
+                      }}
                       type="button"
                       data-testid="main-tile-help"
-                      onClick={() => setActiveSubmenu('help')}
-                      className={`group rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-4 text-left cursor-pointer transition-colors ${tileStyle('help').surface}`}
+                      data-tile-index={3}
+                      data-tile-active={activeMinimalTileIndex === 3 ? 'true' : 'false'}
+                      data-tile-jump-role={
+                        displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 3
+                          ? 'target'
+                          : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 3
+                            ? 'origin'
+                            : undefined
+                      }
+                      onClick={() => {
+                        if (activeMinimalTileIndex !== 3) emitMinimalJumpCue(activeMinimalTileIndex, 3);
+                        setActiveMinimalTileIndex(3);
+                        setActiveSubmenu('help');
+                      }}
+                      className={`group rounded-xs border p-2 flex flex-col justify-between gap-1.5 text-left cursor-pointer ${tileStyle('help').surface} ${
+                        activeMinimalTileIndex === 3
+                          ? isLight
+                            ? 'ring-1 ring-sky-700 border-sky-700'
+                            : 'ring-1 ring-amber-400 border-amber-400'
+                          : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 3
+                            ? isLight
+                              ? 'border-dashed border-amber-600'
+                              : 'border-dashed border-amber-300/80'
+                            : ''
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <span className={`font-mono-tabular text-xs font-bold ${tileStyle('help').index}`}>
-                          {tileHelpSpec.indexNum}
-                        </span>
-                        <HelpCircle className={`w-4 h-4 shrink-0 ${isLight ? 'text-orange-700' : 'text-orange-300'}`} />
+                      <div className="flex items-center justify-between gap-1.5 w-full">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span
+                            data-jump-left-anchor="true"
+                            className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border ${
+                              activeMinimalTileIndex === 3
+                                ? isLight
+                                  ? 'bg-sky-700 text-white border-sky-800'
+                                  : 'bg-amber-400 text-slate-950 border-amber-300'
+                                : isLight
+                                  ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                  : 'bg-orange-950/80 text-orange-200 border-orange-500/40'
+                            }`}
+                          >
+                            {tileHelpSpec.indexNum}
+                          </span>
+                          {displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 3 && displayMinimalJumpCue.toIndex !== 3 && (
+                            <span className={`font-mono-tabular text-[9px] font-semibold truncate ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
+                              起点→{String(displayMinimalJumpCue.toIndex + 1).padStart(2, '0')}{displayMinimalJumpCue.arrow}
+                            </span>
+                          )}
+                          {displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 3 && (
+                            <span className={`font-mono-tabular text-[9px] font-semibold truncate ${isLight ? 'text-sky-800' : 'text-cyan-300'}`}>
+                              {displayMinimalJumpCue.label}
+                            </span>
+                          )}
+                        </div>
+                        <HelpCircle className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-orange-700' : 'text-orange-300'}`} />
                       </div>
-                      <div className="space-y-1">
-                        <h2 className={`font-display text-lg font-bold ${tileStyle('help').title}`}>
+                      <div className="space-y-0.5">
+                        <h2 className={`font-display text-sm sm:text-base font-bold leading-snug ${tileStyle('help').title}`}>
                           {tileHelpSpec.title}
                         </h2>
-                        <p className={`text-xs leading-relaxed ${isLight ? 'text-orange-900/80' : 'text-orange-200/80'}`}>
+                        <p className={`text-[11px] leading-snug ${isLight ? 'text-orange-900/80' : 'text-orange-200/80'}`}>
                           相机视角 · 径向流畅拖拽 · 工具快捷键
                         </p>
                       </div>
                       <div
-                        className={`flex items-center justify-between text-xs pt-2.5 border-t w-full ${
+                        className={`flex items-center justify-between text-[11px] pt-1 border-t w-full ${
                           isLight
                             ? 'text-orange-900 border-orange-300'
                             : 'text-orange-100/90 group-hover:text-white border-orange-400/25'
                         }`}
                       >
                         <span>查看操作手册</span>
-                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                        <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
                       </div>
                     </button>
 
                     {/* 05 · TEAL JADE BLOCK: 全屏显示 */}
                     <button
+                      ref={(el) => {
+                        minimalTileRefs.current[4] = el;
+                      }}
                       type="button"
                       data-testid="title-fullscreen-btn"
-                      onClick={() => onToggleFullscreen?.()}
-                      className={`group rounded-sm border p-4 sm:p-5 flex flex-col justify-between gap-4 text-left cursor-pointer transition-colors ${
+                      data-tile-index={4}
+                      data-tile-active={activeMinimalTileIndex === 4 ? 'true' : 'false'}
+                      data-tile-jump-role={
+                        displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 4
+                          ? 'target'
+                          : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 4
+                            ? 'origin'
+                            : undefined
+                      }
+                      onClick={() => {
+                        if (activeMinimalTileIndex !== 4) emitMinimalJumpCue(activeMinimalTileIndex, 4);
+                        setActiveMinimalTileIndex(4);
+                        onToggleFullscreen?.();
+                      }}
+                      className={`group rounded-xs border p-2 flex flex-col justify-between gap-1.5 text-left cursor-pointer ${
                         fullscreenMode !== 'off'
                           ? isLight
                             ? 'border-emerald-600 bg-gradient-to-br from-emerald-100 via-emerald-50 to-white'
                             : 'border-emerald-300 bg-gradient-to-br from-[#0b3e2e] via-[#082c21] to-[#061d16]'
                           : tileStyle('fullscreen_pwa').surface
+                      } ${
+                        activeMinimalTileIndex === 4
+                          ? isLight
+                            ? 'ring-1 ring-sky-700 border-sky-700'
+                            : 'ring-1 ring-amber-400 border-amber-400'
+                          : displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 4
+                            ? isLight
+                              ? 'border-dashed border-amber-600'
+                              : 'border-dashed border-amber-300/80'
+                            : ''
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <span className={`font-mono-tabular text-xs font-bold ${tileStyle('fullscreen_pwa').index}`}>
-                          {tileFullscreenSpec.indexNum}
-                        </span>
+                      <div className="flex items-center justify-between gap-1.5 w-full">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span
+                            data-jump-left-anchor="true"
+                            className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border ${
+                              activeMinimalTileIndex === 4
+                                ? isLight
+                                  ? 'bg-sky-700 text-white border-sky-800'
+                                  : 'bg-amber-400 text-slate-950 border-amber-300'
+                                : isLight
+                                  ? 'bg-teal-100 text-teal-900 border-teal-300'
+                                  : 'bg-teal-950/80 text-teal-200 border-teal-500/40'
+                            }`}
+                          >
+                            {tileFullscreenSpec.indexNum}
+                          </span>
+                          {displayMinimalJumpCue && displayMinimalJumpCue.fromIndex === 4 && displayMinimalJumpCue.toIndex !== 4 && (
+                            <span className={`font-mono-tabular text-[9px] font-semibold truncate ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
+                              起点→{String(displayMinimalJumpCue.toIndex + 1).padStart(2, '0')}{displayMinimalJumpCue.arrow}
+                            </span>
+                          )}
+                          {displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 4 && (
+                            <span className={`font-mono-tabular text-[9px] font-semibold truncate ${isLight ? 'text-sky-800' : 'text-cyan-300'}`}>
+                              {displayMinimalJumpCue.label}
+                            </span>
+                          )}
+                        </div>
                         {fullscreenMode !== 'off' ? (
-                          <Minimize2 className={`w-4 h-4 shrink-0 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`} />
+                          <Minimize2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`} />
                         ) : (
-                          <Maximize2 className={`w-4 h-4 shrink-0 ${isLight ? 'text-teal-700' : 'text-teal-300'}`} />
+                          <Maximize2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-teal-700' : 'text-teal-300'}`} />
                         )}
                       </div>
-                      <div className="space-y-1">
-                        <h2 className={`font-display text-lg font-bold ${tileStyle('fullscreen_pwa').title}`}>
+                      <div className="space-y-0.5">
+                        <h2 className={`font-display text-sm sm:text-base font-bold leading-snug ${tileStyle('fullscreen_pwa').title}`}>
                           {fullscreenMode !== 'off' ? '退出全屏模式' : tileFullscreenSpec.title}
                         </h2>
-                        <p className={`text-xs leading-relaxed ${isLight ? 'text-teal-900/80' : 'text-teal-200/80'}`}>
+                        <p className={`text-[11px] leading-snug ${isLight ? 'text-teal-900/80' : 'text-teal-200/80'}`}>
                           {fullscreenMode === 'native'
                             ? '当前处于浏览器原生全屏'
                             : fullscreenMode === 'software'
@@ -1112,14 +3065,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         </p>
                       </div>
                       <div
-                        className={`flex items-center justify-between text-xs pt-2.5 border-t w-full ${
+                        className={`flex items-center justify-between text-[11px] pt-1 border-t w-full ${
                           isLight
                             ? 'text-teal-900 border-teal-300'
                             : 'text-teal-100/90 group-hover:text-white border-teal-400/25'
                         }`}
                       >
                         <span>{fullscreenMode !== 'off' ? '点击恢复窗口' : '点击立即全屏'}</span>
-                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                        <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
                       </div>
                     </button>
                   </div>
@@ -1129,16 +3082,24 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               /* DENSE WORKBENCH CONSOLE MODE: 10 Distinct Color-Blocked Interactive Tiles */
               <div
                 data-testid="main-tile-mosaic"
-                className="grid grid-cols-1 md:grid-cols-6 lg:grid-cols-12 gap-1.5 sm:gap-2 items-stretch flex-1"
+                className={`w-full ${edgeMarginCls} grid grid-cols-1 md:grid-cols-6 lg:grid-cols-12 gap-1.5 sm:gap-2 items-stretch flex-1`}
               >
               {/* TILE 01 · SKY BLUE BLOCK: 星球档案 · 种子与立即启程 */}
               <section
+                data-scrub-section="01·星球"
                 className={`md:col-span-6 lg:col-span-5 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('worlds').surface}`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2 font-mono-tabular text-[11px]">
-                      <span className={`font-bold ${tileStyle('worlds').index}`}>
+                      <span
+                        data-jump-left-anchor="true"
+                        className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                          isLight
+                            ? 'bg-sky-100 text-sky-900 border-sky-300'
+                            : 'bg-sky-950/80 text-sky-200 border-sky-500/40'
+                        }`}
+                      >
                         {START_THEME_MAP.worlds.indexNum}
                       </span>
                       <span className={isLight ? 'text-sky-800' : 'text-sky-200/80'}>
@@ -1221,6 +3182,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
                 <div
                   className={`pt-1.5 border-t flex flex-wrap items-center gap-1.5 ${
+                    dockSide === 'right' ? 'flex-row-reverse' : ''
+                  } ${
                     isLight ? 'border-sky-300' : 'border-sky-400/25'
                   }`}
                 >
@@ -1273,11 +3236,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 02 · CYAN BLOCK: 物理尺度 · 行星引力 · 星球半径 */}
               <section
+                data-scrub-section="02·重力"
                 className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('scale_gravity').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('scale_gravity').index}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-cyan-100 text-cyan-900 border-cyan-300'
+                          : 'bg-cyan-950/80 text-cyan-200 border-cyan-500/40'
+                      }`}
+                    >
                       {START_THEME_MAP.scale_gravity.indexNum}
                     </span>
                     <h2 className={`font-display text-sm font-bold truncate ${tileStyle('scale_gravity').title}`}>
@@ -1356,11 +3327,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 03 · AMBER OCHRE BLOCK: 水圈环境 · 体素分辨率 · 地貌 */}
               <section
+                data-scrub-section="03·水体"
                 className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('hydro_voxel').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('hydro_voxel').index}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-amber-100 text-amber-900 border-amber-300'
+                          : 'bg-amber-950/80 text-amber-200 border-amber-500/40'
+                      }`}
+                    >
                       {START_THEME_MAP.hydro_voxel.indexNum}
                     </span>
                     <h2 className={`font-display text-sm font-bold truncate ${tileStyle('hydro_voxel').title}`}>
@@ -1462,11 +3441,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 04 · VIOLET BLOCK: 界面布局 · 机动 · 镜头模式 */}
               <section
+                data-scrub-section="04·布局"
                 className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('layout_camera').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('layout_camera').index}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-violet-100 text-violet-900 border-violet-300'
+                          : 'bg-violet-950/80 text-violet-200 border-violet-500/40'
+                      }`}
+                    >
                       {START_THEME_MAP.layout_camera.indexNum}
                     </span>
                     <h2 className={`font-display text-sm font-bold truncate ${tileStyle('layout_camera').title}`}>
@@ -1561,11 +3548,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 05 · EMERALD FOREST BLOCK: 渲染管线 · 表面算法 · 画质 */}
               <section
+                data-scrub-section="05·画质"
                 className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('quality_render').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('quality_render').index}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                          : 'bg-emerald-950/80 text-emerald-200 border-emerald-500/40'
+                      }`}
+                    >
                       {START_THEME_MAP.quality_render.indexNum}
                     </span>
                     <h2 className={`font-display text-sm font-bold truncate ${tileStyle('quality_render').title}`}>
@@ -1670,11 +3665,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 06 · ROSE CRIMSON BLOCK: TS3 编码 · 本地存档 · 陪娃直达 */}
               <section
+                data-scrub-section="06·编码"
                 className={`md:col-span-3 lg:col-span-4 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('codec_companion').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('codec_companion').index}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-rose-100 text-rose-900 border-rose-300'
+                          : 'bg-rose-950/80 text-rose-200 border-rose-500/40'
+                      }`}
+                    >
                       {START_THEME_MAP.codec_companion.indexNum}
                     </span>
                     <h2 className={`font-display text-sm font-bold truncate ${tileStyle('codec_companion').title}`}>
@@ -1779,11 +3782,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 07 · INDIGO BLOCK: 全局系统设置 */}
               <section
+                data-scrub-section="07·设置"
                 onClick={() => setActiveSubmenu('settings')}
                 className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${tileStyle('settings').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('settings').index}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                        : 'bg-indigo-950/80 text-indigo-200 border-indigo-500/40'
+                    }`}
+                  >
                     {START_THEME_MAP.settings.indexNum}
                   </span>
                   <SlidersHorizontal className={`w-4 h-4 shrink-0 ${isLight ? 'text-indigo-700' : 'text-indigo-300'}`} />
@@ -1816,11 +3827,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 08 · FUCHSIA PLUM BLOCK: 浏览器专项防护 + 快速开关 */}
               <section
+                data-scrub-section="08·适配"
                 onClick={() => setActiveSubmenu('browser')}
                 className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${tileStyle('browser').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('browser').index}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-fuchsia-100 text-fuchsia-900 border-fuchsia-300'
+                        : 'bg-fuchsia-950/80 text-fuchsia-200 border-fuchsia-500/40'
+                    }`}
+                  >
                     {START_THEME_MAP.browser.indexNum}
                   </span>
                   <ShieldCheck className={`w-4 h-4 shrink-0 ${isLight ? 'text-fuchsia-700' : 'text-fuchsia-300'}`} />
@@ -1836,19 +3855,31 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        patchBrowserAdapt({ disableBrowserZoom: !adaptCfg.disableBrowserZoom })
+                        patchBrowserAdapt(
+                          adaptCfg.smoothUiZoom
+                            ? { smoothUiZoom: false, disableBrowserZoom: true }
+                            : { smoothUiZoom: true, disableBrowserZoom: false },
+                        )
                       }
                       className={`h-6 rounded-xs border text-[10px] cursor-pointer ${
-                        adaptCfg.disableBrowserZoom
+                        adaptCfg.smoothUiZoom
                           ? isLight
-                            ? 'border-fuchsia-700 bg-fuchsia-600 text-white'
-                            : 'border-fuchsia-300 bg-fuchsia-500/35 text-white'
-                          : isLight
-                            ? 'border-fuchsia-300 bg-white/90 text-fuchsia-900'
-                            : 'border-fuchsia-500/30 bg-[#1a0823] text-fuchsia-200/80'
+                            ? 'border-cyan-700 bg-cyan-600 text-white'
+                            : 'border-cyan-300 bg-cyan-500/35 text-white'
+                          : adaptCfg.disableBrowserZoom
+                            ? isLight
+                              ? 'border-fuchsia-700 bg-fuchsia-600 text-white'
+                              : 'border-fuchsia-300 bg-fuchsia-500/35 text-white'
+                            : isLight
+                              ? 'border-fuchsia-300 bg-white/90 text-fuchsia-900'
+                              : 'border-fuchsia-500/30 bg-[#1a0823] text-fuchsia-200/80'
                       }`}
                     >
-                      禁缩放 {adaptCfg.disableBrowserZoom ? '开' : '关'}
+                      {adaptCfg.smoothUiZoom
+                        ? `平滑缩放 ${Math.round((uiZoomDisplayScale ?? 1) * 100)}%`
+                        : adaptCfg.disableBrowserZoom
+                          ? '禁缩放 开'
+                          : '原生缩放'}
                     </button>
                     <button
                       type="button"
@@ -1891,11 +3922,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 09 · ORANGE TERRACOTTA BLOCK: 系统帮助与快捷键速查 */}
               <section
+                data-scrub-section="09·帮助"
                 onClick={() => setActiveSubmenu('help')}
                 className={`md:col-span-3 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${tileStyle('help').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('help').index}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-orange-100 text-orange-900 border-orange-300'
+                        : 'bg-orange-950/80 text-orange-200 border-orange-500/40'
+                    }`}
+                  >
                     {START_THEME_MAP.help.indexNum}
                   </span>
                   <HelpCircle className={`w-4 h-4 shrink-0 ${isLight ? 'text-orange-700' : 'text-orange-300'}`} />
@@ -1939,10 +3978,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
               {/* TILE 10 · TEAL JADE BLOCK: 全屏显示 · 常驻版本 v0.1.0 & PWA 安装 */}
               <section
+                data-scrub-section="10·全屏"
                 className={`md:col-span-6 lg:col-span-3 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('fullscreen_pwa').surface}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`font-mono-tabular text-[11px] font-bold ${tileStyle('fullscreen_pwa').index}`}>
+                  <span
+                    data-jump-left-anchor="true"
+                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                      isLight
+                        ? 'bg-teal-100 text-teal-900 border-teal-300'
+                        : 'bg-teal-950/80 text-teal-200 border-teal-500/40'
+                    }`}
+                  >
                     {START_THEME_MAP.fullscreen_pwa.indexNum}
                   </span>
                   <span className={`font-mono-tabular text-[11px] font-semibold ${isLight ? 'text-teal-800' : 'text-teal-200'}`}>
@@ -1995,6 +4042,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               <TitleUiStyleViews
                 mode={densityMode}
                 appearanceMode={appearanceMode}
+                dockSide={dockSide}
                 saves={saves}
                 planetTiles={planetTiles}
                 activePlanetTile={activePlanetTile}
@@ -2035,7 +4083,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
             {/* Compact Persistent Footer Bar (Always Displays Version & PWA Install) */}
             <footer
-              className={`shrink-0 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs transition-colors ${headerChromeClass}`}
+              className={`shrink-0 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs transition-colors ${
+                dockSide === 'right' ? 'flex-row-reverse' : ''
+              } ${headerChromeClass}`}
             >
               <div className="flex flex-wrap items-center gap-2 font-mono-tabular">
                 <span className={`font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}>
@@ -2077,142 +4127,689 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 </a>
               </div>
             </footer>
+            </div>
           </div>
+
+          {/* Bottom Docked Horizontal Precision Scrubber Bar (Universal across all 12 styles) */}
+          {dockSide === 'bottom' && (
+            <div className={`shrink-0 relative z-30 ${isFullWidthScrubber ? 'px-0 pb-0' : 'px-1 pb-0.5'}`}>
+              <div className={`${isFullWidthScrubber ? 'w-full' : `max-w-[1440px] w-full ${edgeMarginCls}`}`}>
+                <ScrollContinuitySeamLine
+                  testId="start-bottom-continuity-seam"
+                  progress={minimalTileBridge.metrics.progress || startScrollProgress}
+                  jumpCue={displayMinimalJumpCue}
+                  tickFractions={minimalTileBridge.sectionStops.map((s) => s.fraction)}
+                  activeIndex={activeMinimalTileIndex}
+                  isLight={isLight}
+                />
+                <div className="flex items-center gap-1 pt-0.5">
+                  <DockablePrecisionScrubber
+                    bridge={minimalTileBridge}
+                    prefs={scrubberRailState.prefs}
+                    onUpdatePrefs={scrubberRailState.updatePrefs}
+                    viewportSpanFraction={startViewportSpanFraction}
+                    rawScrollPos={minimalScrollStats.scrollPos}
+                    rawMaxScroll={minimalScrollStats.maxScroll}
+                    jumpCue={minimalJumpCue}
+                    isLight={isLight}
+                    testId="minimal-tile-scrubber"
+                    onDragStateChange={(dragging) => {
+                      if (dragging) {
+                        setLogoMenuOpen(false);
+                        setStyleDropdownOpen(false);
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+          </div>
+
+          {/* Right Docked Vertical Precision Scrubber Rail (Universal across all 12 styles) */}
+          {dockSide === 'right' && (
+            <DockablePrecisionScrubber
+              bridge={minimalTileBridge}
+              prefs={scrubberRailState.prefs}
+              onUpdatePrefs={scrubberRailState.updatePrefs}
+              viewportSpanFraction={startViewportSpanFraction}
+              rawScrollPos={minimalScrollStats.scrollPos}
+              rawMaxScroll={minimalScrollStats.maxScroll}
+              jumpCue={minimalJumpCue}
+              isLight={isLight}
+              testId="minimal-tile-scrubber"
+              onDragStateChange={(dragging) => {
+                if (dragging) {
+                  setLogoMenuOpen(false);
+                  setStyleDropdownOpen(false);
+                }
+              }}
+            />
+          )}
         </div>
       ) : (
-        /* LEVEL 2: DEDICATED SECONDARY MENU WORKSPACE */
-        <div className="relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Secondary Navigation Header (Also Keeps Version & PWA Install Always Visible) */}
+        /* LEVEL 2: DEDICATED SECONDARY MENU WORKSPACE (4-Way Scrubber & Dock Alignment Across All Submenus) */
+        <div
+          data-scrubber-dock={dockSide}
+          data-jump-tracking={scrubberRailState.prefs.jumpTrackingMode}
+          data-jump-slide={
+            submenuJumpSlide && jumpTrackingRule.animateLeftAnchorOnly
+              ? `${submenuJumpSlide.direction}-${submenuJumpSlide.seq % 2}`
+              : undefined
+          }
+          className={`relative z-10 flex-1 min-h-0 flex overflow-hidden ${
+            isSideDocked ? 'flex-row' : 'flex-col'
+          }`}
+        >
+          {/* Left Docked Vertical Precision Scrubber Rail (Level 2 Universal) */}
+          {dockSide === 'left' && activeLevel2Bridge && (
+            <DockablePrecisionScrubber
+              bridge={activeLevel2Bridge}
+              prefs={scrubberRailState.prefs}
+              onUpdatePrefs={scrubberRailState.updatePrefs}
+              viewportSpanFraction={level2ViewportSpanFraction}
+              rawScrollPos={level2RawScrollPos}
+              rawMaxScroll={level2RawMaxScroll}
+              jumpCue={activeLevel2Bridge.jumpCue ?? null}
+              isLight={isLight}
+              testId="submenu-scrubber"
+              onDragStateChange={(dragging) => {
+                if (dragging) setSubmenuMoreOpen(false);
+              }}
+            />
+          )}
+
+          {/* Level 2 Main Column */}
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          {/* Secondary Navigation Header */}
           <header
-            className={`shrink-0 px-3 sm:px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${
+            data-header-align={dockSide}
+            className={`relative z-30 shrink-0 border-b ${
+              activeSubmenu === 'settings'
+                ? 'px-1 py-0.5 md:px-2 md:py-1'
+                : 'px-2.5 sm:px-3 md:px-5 py-1.5 md:py-2'
+            } ${
               isLight ? 'border-slate-300 bg-white/95' : 'border-slate-800 bg-[#080c16]/95'
             }`}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
+            {/* Mobile / Narrow Single-Row Top Bar (< md) */}
+            <div
+              className={`flex md:hidden items-center min-h-[30px] ${
+                dockSide === 'right'
+                  ? 'justify-end gap-0.5 flex-row-reverse'
+                  : 'justify-between gap-1'
+              }`}
+            >
+              {/* Merged Return / Close Button */}
               <button
                 type="button"
-                data-testid="submenu-back-btn"
+                data-testid="submenu-back-btn-mobile"
+                aria-label="返回主界面"
+                title="返回主界面"
                 onClick={() => setActiveSubmenu(null)}
-                className={`h-8 px-2.5 rounded-xs border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                className={`h-7 rounded-xs border text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
+                } ${
                   isLight
                     ? 'border-slate-300 bg-slate-50 hover:border-sky-600 text-slate-900'
                     : 'border-slate-700 bg-[#0b111e] hover:border-sky-400 text-slate-100'
                 }`}
               >
                 <ArrowLeft className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
-                <span>返回主界面</span>
+                {!iconOnlyMode && <span>返回</span>}
               </button>
-              <div className="min-w-0 flex items-baseline gap-2">
-                <span className={`font-mono-tabular text-xs shrink-0 ${isLight ? 'text-sky-700 font-semibold' : 'text-sky-400'}`}>
-                  {submenuMeta[activeSubmenu].num}
-                </span>
-                <h2 className={`font-display text-sm sm:text-base font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
-                  Metabolism · {submenuMeta[activeSubmenu].label}
-                </h2>
+
+              {activeSubmenu === 'settings' ? (
+                <>
+                  {/* Global Settings Label / Icon (controlled by start screen iconOnlyMode) */}
+                  <div
+                    data-testid="submenu-settings-title-mobile"
+                    title={`全局系统设置 · ${settingsBridge?.activeCategoryLabel ?? ''}`}
+                    className={`h-7 rounded-xs flex items-center justify-center gap-1 shrink-0 ${
+                      iconOnlyMode ? 'w-6 px-0' : 'px-1'
+                    } ${isLight ? 'text-slate-900' : 'text-slate-100'}`}
+                  >
+                    <SlidersHorizontal className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
+                    {!iconOnlyMode && (
+                      <span className="font-display text-[11px] font-semibold whitespace-nowrap">
+                        设置
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Category Drawer Trigger (controlled by start screen iconOnlyMode) */}
+                  <button
+                    type="button"
+                    data-testid="submenu-settings-cat-btn-mobile"
+                    aria-expanded={Boolean(settingsBridge?.mobileNavOpen)}
+                    aria-controls="settings-mobile-drawer"
+                    aria-label={settingsBridge ? `分类：${settingsBridge.activeCategoryLabel}` : '展开设置分类'}
+                    title={settingsBridge ? `分类：${settingsBridge.activeCategoryLabel}` : '分类'}
+                    onClick={() => settingsBridge?.toggleMobileNav()}
+                    className={`h-7 rounded-xs border text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
+                    } ${
+                      settingsBridge?.mobileNavOpen
+                        ? isLight
+                          ? 'border-sky-600 bg-sky-600 text-white'
+                          : 'border-sky-400 bg-sky-950/80 text-sky-100'
+                        : isLight
+                          ? 'border-slate-300 bg-slate-50 hover:border-sky-600 text-slate-900'
+                          : 'border-slate-700 bg-[#0b111e] hover:border-sky-400 text-slate-100'
+                    }`}
+                  >
+                    <Menu className={`w-3.5 h-3.5 shrink-0 ${settingsBridge?.mobileNavOpen ? 'text-current' : isLight ? 'text-sky-700' : 'text-sky-400'}`} />
+                    {!iconOnlyMode && <span>分类</span>}
+                  </button>
+
+                  {/* Fused Top-Docked Precision Scrubber (inline for compact/standard/ruler; dedicated fullwidth strip below) */}
+                  {dockSide === 'top' && !isFullWidthScrubber && activeLevel2Bridge ? (
+                    <DockablePrecisionScrubber
+                      bridge={activeLevel2Bridge}
+                      prefs={scrubberRailState.prefs}
+                      onUpdatePrefs={scrubberRailState.updatePrefs}
+                      viewportSpanFraction={level2ViewportSpanFraction}
+                      rawScrollPos={level2RawScrollPos}
+                      rawMaxScroll={level2RawMaxScroll}
+                      jumpCue={activeLevel2Bridge.jumpCue ?? null}
+                      isLight={isLight}
+                      compact
+                      testId="submenu-scrubber"
+                      onDragStateChange={(dragging) => {
+                        if (dragging) setSubmenuMoreOpen(false);
+                      }}
+                    />
+                  ) : (
+                    <div className="flex-1 min-w-0" />
+                  )}
+
+                  {/* Reset Defaults (controlled by start screen iconOnlyMode) */}
+                  <button
+                    type="button"
+                    data-testid="submenu-settings-reset-btn-mobile"
+                    aria-label="恢复默认设置"
+                    title="清空自定义偏好并恢复全局默认设置"
+                    onClick={() => settingsBridge?.resetDefaults()}
+                    className={`h-7 rounded-xs border text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
+                    } ${
+                      isLight
+                        ? 'border-slate-300 bg-slate-50 hover:border-amber-600 text-slate-800 hover:text-amber-900'
+                        : 'border-slate-700 bg-[#0b111e] hover:border-amber-400/80 text-slate-200 hover:text-amber-200'
+                    }`}
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-amber-700' : 'text-amber-300'}`} />
+                    {!iconOnlyMode && <span>恢复</span>}
+                  </button>
+                </>
+              ) : dockSide === 'top' && !isFullWidthScrubber && activeLevel2Bridge ? (
+                <DockablePrecisionScrubber
+                  bridge={activeLevel2Bridge}
+                  prefs={scrubberRailState.prefs}
+                  onUpdatePrefs={scrubberRailState.updatePrefs}
+                  viewportSpanFraction={level2ViewportSpanFraction}
+                  rawScrollPos={level2RawScrollPos}
+                  rawMaxScroll={level2RawMaxScroll}
+                  jumpCue={activeLevel2Bridge.jumpCue ?? null}
+                  isLight={isLight}
+                  compact
+                  testId="submenu-scrubber"
+                  onDragStateChange={(dragging) => {
+                    if (dragging) setSubmenuMoreOpen(false);
+                  }}
+                />
+              ) : (
+                <div className="flex-1 min-w-0 flex items-baseline justify-center gap-1.5 px-1">
+                  <span className={`font-mono-tabular text-[11px] shrink-0 ${isLight ? 'text-sky-700 font-semibold' : 'text-sky-400'}`}>
+                    {submenuMeta[activeSubmenu].num}
+                  </span>
+                  <h2 className={`font-display text-sm font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
+                    {submenuMeta[activeSubmenu].label}
+                  </h2>
+                </div>
+              )}
+
+              <div ref={submenuMoreRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-testid="submenu-more-btn"
+                  aria-expanded={submenuMoreOpen}
+                  aria-haspopup="menu"
+                  aria-label="更多操作与菜单切换"
+                  title="更多操作与菜单切换"
+                  onClick={() => setSubmenuMoreOpen((v) => !v)}
+                  className={`relative h-7 rounded-xs border text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                    iconOnlyMode ? 'w-7 px-0' : 'px-1.5'
+                  } ${
+                    submenuMoreOpen
+                      ? isLight
+                        ? 'border-sky-600 bg-sky-600 text-white'
+                        : 'border-sky-400 bg-sky-500/25 text-sky-100'
+                      : isLight
+                        ? 'border-slate-300 bg-slate-50 hover:border-sky-600 text-slate-900'
+                        : 'border-slate-700 bg-[#0b111e] hover:border-sky-400 text-slate-100'
+                  }`}
+                >
+                  <MoreHorizontal className="w-4 h-4 shrink-0" />
+                  {!iconOnlyMode && <span>更多</span>}
+                  {hasSubmenuUpdate && (
+                    <span
+                      aria-hidden="true"
+                      className={`rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)] ${
+                        iconOnlyMode ? 'w-1.5 h-1.5 absolute top-1 right-1' : 'w-2 h-2'
+                      }`}
+                    />
+                  )}
+                </button>
+
+                {submenuMoreOpen && (
+                  <>
+                    <div
+                      aria-hidden="true"
+                      onClick={() => setSubmenuMoreOpen(false)}
+                      className="fixed inset-0 z-40 bg-black/30"
+                    />
+                    <div
+                      role="menu"
+                      data-testid="submenu-more-menu"
+                      className={`absolute top-full mt-1.5 z-50 w-[min(312px,calc(100vw-20px))] rounded-sm border p-2.5 space-y-2.5 shadow-2xl ${
+                        dockSide === 'right' ? 'left-0 right-auto' : 'right-0'
+                      } ${
+                        isLight
+                          ? 'border-slate-300 bg-white/98 text-slate-900'
+                          : 'border-slate-700 bg-[#0a1020]/98 text-slate-100'
+                      }`}
+                    >
+                      {/* Secondary Page Switcher (All 4 Tabs Preserved) */}
+                      <div className="space-y-1">
+                        <div className={`text-[10px] font-medium px-0.5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                          菜单切换
+                        </div>
+                        <nav className="grid grid-cols-2 gap-1.5">
+                          {(
+                            [
+                              { id: 'worlds', label: '星球与存档' },
+                              { id: 'settings', label: '系统设置' },
+                              { id: 'browser', label: '浏览器适配' },
+                              { id: 'help', label: '系统帮助' },
+                            ] as const
+                          ).map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              data-testid={`submenu-nav-mobile-${item.id}`}
+                              onClick={() => {
+                                setActiveSubmenu(item.id);
+                                setSubmenuMoreOpen(false);
+                              }}
+                              className={`h-8 px-2 rounded-xs border text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                                activeSubmenu === item.id
+                                  ? isLight
+                                    ? 'bg-sky-600 border-sky-700 text-white'
+                                    : 'bg-sky-500/20 border-sky-400/70 text-sky-100'
+                                  : isLight
+                                    ? 'border-slate-300 bg-slate-50 text-slate-700 hover:border-sky-500'
+                                    : 'border-slate-800 bg-[#070b14] text-slate-300 hover:border-slate-600 hover:text-white'
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </nav>
+                      </div>
+
+                      {/* Appearance, Icon-Only Toggle & Architecture Actions */}
+                      <div className={`grid grid-cols-2 gap-1.5 pt-2 border-t ${isLight ? 'border-slate-200' : 'border-slate-800'}`}>
+                        <button
+                          type="button"
+                          data-testid="submenu-appearance-toggle-btn-mobile"
+                          onClick={toggleAppearanceMode}
+                          title={isLight ? '切换到黑夜模式' : '切换到白天模式'}
+                          className={`h-8 px-2 rounded-xs border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                            isLight
+                              ? 'border-amber-600/70 bg-amber-100 hover:bg-amber-200 text-amber-950'
+                              : 'border-indigo-400/50 bg-[#101830] hover:border-amber-300/70 text-amber-200'
+                          }`}
+                        >
+                          {isLight ? (
+                            <Sun className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          ) : (
+                            <Moon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                          )}
+                          <span>{isLight ? '白天' : '黑夜'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="submenu-architecture-btn-mobile"
+                          onClick={() => {
+                            setSubmenuMoreOpen(false);
+                            setArchitectureModalOpen(true);
+                          }}
+                          title="打开 Metabolism 自举式引擎架构可视化台"
+                          className={`h-8 px-2 rounded-xs border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                            isLight
+                              ? 'border-slate-900 bg-slate-900 hover:bg-slate-800 text-white'
+                              : 'border-cyan-400/60 bg-cyan-950/55 hover:border-cyan-300 text-cyan-100'
+                          }`}
+                        >
+                          <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                          <span>架构蓝图</span>
+                        </button>
+
+                        {onToggleIconOnlyMode && (
+                          <button
+                            type="button"
+                            data-testid="submenu-icon-only-btn-mobile"
+                            onClick={onToggleIconOnlyMode}
+                            title={iconOnlyMode ? '切换图标与文字显示' : '切换精简无字模式'}
+                            className={`col-span-2 h-8 px-2 rounded-xs border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                              iconOnlyMode
+                                ? isLight
+                                  ? 'border-teal-600 bg-teal-50 text-teal-900'
+                                  : 'border-cyan-400/70 bg-cyan-950/50 text-cyan-100'
+                                : isLight
+                                  ? 'border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-900'
+                                  : 'border-slate-700 bg-[#0d1425] hover:border-slate-500 text-slate-200'
+                            }`}
+                          >
+                            {iconOnlyMode ? (
+                              <Eye className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-teal-700' : 'text-cyan-400'}`} />
+                            ) : (
+                              <EyeOff className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-600' : 'text-slate-400'}`} />
+                            )}
+                            <span>{iconOnlyMode ? '当前：精简图标（点按显示文字）' : '当前：标准标签（点按隐藏文字）'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Version Update & PWA Install (All Original Actions Intact) */}
+                      <div className={`pt-2 border-t space-y-1.5 ${isLight ? 'border-slate-200' : 'border-slate-800'}`}>
+                        <div className={`text-[10px] font-medium px-0.5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                          版本与安装
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <AppUpdateControl
+                            compact
+                            alwaysShowVersionLabel
+                            launchUrl={launchUrl}
+                          />
+                          <PWAInstallButton
+                            compact
+                            alwaysVisible
+                            launchUrl={launchUrl}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                data-testid="submenu-appearance-toggle-btn"
-                onClick={toggleAppearanceMode}
-                title={isLight ? '切换到黑夜模式' : '切换到白天模式'}
-                className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                  isLight
-                    ? 'border-amber-600/70 bg-amber-100 hover:bg-amber-200 text-amber-950'
-                    : 'border-indigo-400/50 bg-[#101830] hover:border-amber-300/70 text-amber-200'
-                }`}
-              >
-                {isLight ? (
-                  <Sun className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                ) : (
-                  <Moon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                )}
-                <span>{isLight ? '白天' : '黑夜'}</span>
-              </button>
+            {/* Desktop Full Header (md:+) */}
+            <div
+              className={`hidden md:flex flex-wrap items-center justify-between gap-2 ${
+                dockSide === 'right' ? 'md:flex-row-reverse' : ''
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  data-testid="submenu-back-btn"
+                  onClick={() => setActiveSubmenu(null)}
+                  className={`h-8 px-2.5 rounded-xs border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                    isLight
+                      ? 'border-slate-300 bg-slate-50 hover:border-sky-600 text-slate-900'
+                      : 'border-slate-700 bg-[#0b111e] hover:border-sky-400 text-slate-100'
+                  }`}
+                >
+                  <ArrowLeft className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
+                  <span>返回主界面</span>
+                </button>
+                <div className="min-w-0 flex items-baseline gap-2">
+                  <span className={`font-mono-tabular text-xs shrink-0 ${isLight ? 'text-sky-700 font-semibold' : 'text-sky-400'}`}>
+                    {submenuMeta[activeSubmenu].num}
+                  </span>
+                  <h2 className={`font-display text-sm sm:text-base font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
+                    Metabolism · {submenuMeta[activeSubmenu].label}
+                  </h2>
+                </div>
+              </div>
 
-              <AppUpdateControl
-                compact
-                alwaysShowVersionLabel
-                launchUrl={launchUrl}
-              />
-              <PWAInstallButton
-                compact
-                alwaysVisible
-                launchUrl={launchUrl}
-              />
+              {dockSide === 'top' && !isFullWidthScrubber && activeLevel2Bridge && (
+                <DockablePrecisionScrubber
+                  bridge={activeLevel2Bridge}
+                  prefs={scrubberRailState.prefs}
+                  onUpdatePrefs={scrubberRailState.updatePrefs}
+                  viewportSpanFraction={level2ViewportSpanFraction}
+                  rawScrollPos={level2RawScrollPos}
+                  rawMaxScroll={level2RawMaxScroll}
+                  jumpCue={activeLevel2Bridge.jumpCue ?? null}
+                  isLight={isLight}
+                  compact
+                  testId="submenu-scrubber"
+                  className="min-w-[160px]"
+                  onDragStateChange={(dragging) => {
+                    if (dragging) setSubmenuMoreOpen(false);
+                  }}
+                />
+              )}
 
-              <button
-                type="button"
-                data-testid="submenu-architecture-btn"
-                onClick={() => setArchitectureModalOpen(true)}
-                title="打开 Metabolism 自举式引擎架构可视化台"
-                className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                  isLight
-                    ? 'border-slate-900 bg-slate-900 hover:bg-slate-800 text-white'
-                    : 'border-cyan-400/60 bg-cyan-950/55 hover:border-cyan-300 text-cyan-100'
-                }`}
-              >
-                <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                <span>架构蓝图</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="submenu-appearance-toggle-btn"
+                  onClick={toggleAppearanceMode}
+                  title={isLight ? '切换到黑夜模式' : '切换到白天模式'}
+                  className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    isLight
+                      ? 'border-amber-600/70 bg-amber-100 hover:bg-amber-200 text-amber-950'
+                      : 'border-indigo-400/50 bg-[#101830] hover:border-amber-300/70 text-amber-200'
+                  }`}
+                >
+                  {isLight ? (
+                    <Sun className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  ) : (
+                    <Moon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  )}
+                  <span>{isLight ? '白天' : '黑夜'}</span>
+                </button>
 
-              {/* Clean Single-Line Secondary Switcher */}
-              <nav
-                className={`flex items-center gap-1 p-1 rounded-xs border overflow-x-auto ${
-                  isLight ? 'border-slate-300 bg-slate-100' : 'border-slate-800 bg-[#0b111e]'
-                }`}
-              >
-                {(
-                  [
-                    { id: 'worlds', label: '星球与存档' },
-                    { id: 'settings', label: '系统设置' },
-                    { id: 'browser', label: '浏览器适配' },
-                    { id: 'help', label: '系统帮助' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`submenu-nav-${item.id}`}
-                    onClick={() => setActiveSubmenu(item.id)}
-                    className={`h-7 px-2.5 rounded-xs text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      activeSubmenu === item.id
-                        ? isLight
-                          ? 'bg-sky-600 border border-sky-700 text-white'
-                          : 'bg-sky-500/20 border border-sky-400/60 text-sky-100'
-                        : isLight
-                          ? 'border border-transparent text-slate-600 hover:text-slate-950'
-                          : 'border border-transparent text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </nav>
+                <AppUpdateControl
+                  compact
+                  alwaysShowVersionLabel
+                  launchUrl={launchUrl}
+                />
+                <PWAInstallButton
+                  compact
+                  alwaysVisible
+                  launchUrl={launchUrl}
+                />
+
+                <button
+                  type="button"
+                  data-testid="submenu-architecture-btn"
+                  onClick={() => setArchitectureModalOpen(true)}
+                  title="打开 Metabolism 自举式引擎架构可视化台"
+                  className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    isLight
+                      ? 'border-slate-900 bg-slate-900 hover:bg-slate-800 text-white'
+                      : 'border-cyan-400/60 bg-cyan-950/55 hover:border-cyan-300 text-cyan-100'
+                  }`}
+                >
+                  <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span>架构蓝图</span>
+                </button>
+
+                {/* Clean Single-Line Secondary Switcher */}
+                <nav
+                  className={`flex items-center gap-1 p-1 rounded-xs border overflow-x-auto ${
+                    isLight ? 'border-slate-300 bg-slate-100' : 'border-slate-800 bg-[#0b111e]'
+                  }`}
+                >
+                  {(
+                    [
+                      { id: 'worlds', label: '星球与存档' },
+                      { id: 'settings', label: '系统设置' },
+                      { id: 'browser', label: '浏览器适配' },
+                      { id: 'help', label: '系统帮助' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`submenu-nav-${item.id}`}
+                      onClick={() => setActiveSubmenu(item.id)}
+                      className={`h-7 px-2.5 rounded-xs text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        activeSubmenu === item.id
+                          ? isLight
+                            ? 'bg-sky-600 border border-sky-700 text-white'
+                            : 'bg-sky-500/20 border border-sky-400/60 text-sky-100'
+                          : isLight
+                            ? 'border border-transparent text-slate-600 hover:text-slate-950'
+                            : 'border border-transparent text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </nav>
+              </div>
             </div>
+            {dockSide === 'top' && isFullWidthScrubber && activeLevel2Bridge && (
+              <div className="w-full pt-1">
+                <DockablePrecisionScrubber
+                  bridge={activeLevel2Bridge}
+                  prefs={scrubberRailState.prefs}
+                  onUpdatePrefs={scrubberRailState.updatePrefs}
+                  viewportSpanFraction={level2ViewportSpanFraction}
+                  rawScrollPos={level2RawScrollPos}
+                  rawMaxScroll={level2RawMaxScroll}
+                  jumpCue={activeLevel2Bridge.jumpCue ?? null}
+                  isLight={isLight}
+                  testId="submenu-scrubber"
+                  onDragStateChange={(dragging) => {
+                    if (dragging) setSubmenuMoreOpen(false);
+                  }}
+                />
+              </div>
+            )}
           </header>
+          {activeLevel2Bridge ? (
+            <ScrollContinuitySeamLine
+              testId={
+                activeSubmenu === 'settings'
+                  ? 'settings-header-continuity-seam'
+                  : 'submenu-header-continuity-seam'
+              }
+              progress={activeLevel2Bridge.metrics.progress}
+              jumpCue={displayLevel2JumpCue}
+              tickFractions={
+                activeLevel2Bridge.usesSections
+                  ? activeLevel2Bridge.sectionStops.map((s) => s.fraction)
+                  : []
+              }
+              activeIndex={
+                activeLevel2Bridge.usesSections
+                  ? activeLevel2Bridge.activeSectionIndex
+                  : activeLevel2Bridge.metrics.currentPageIndex
+              }
+              isLight={isLight}
+            />
+          ) : (
+            <ScrollContinuitySeamLine
+              testId="submenu-header-continuity-seam"
+              progress={submenuScrollProgress}
+              isLight={isLight}
+            />
+          )}
 
           {/* Secondary View Body */}
-          <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-3.5">
+          <div
+            ref={activeSubmenu === 'settings' ? undefined : submenuBodyScrollRef}
+            onScroll={
+              activeSubmenu === 'settings'
+                ? undefined
+                : (e) => {
+                    const el = e.currentTarget;
+                    const clientSize = Math.max(1, Math.round(el.clientHeight));
+                    const scrollSize = Math.max(clientSize, Math.round(el.scrollHeight));
+                    const maxS = Math.max(0, scrollSize - clientSize);
+                    const scrollPos = Math.max(0, Math.min(maxS, Math.round(el.scrollTop)));
+                    const nextProg = maxS > 1 ? Math.max(0, Math.min(1, scrollPos / maxS)) : 0;
+                    setSubmenuScrollProgress((prev) =>
+                      Math.abs(prev - nextProg) < 0.004 ? prev : nextProg,
+                    );
+                    setSubmenuScrollStats((prev) =>
+                      prev.scrollPos === scrollPos &&
+                      prev.clientSize === clientSize &&
+                      prev.scrollSize === scrollSize &&
+                      prev.maxScroll === maxS
+                        ? prev
+                        : { ...prev, scrollPos, clientSize, scrollSize, maxScroll: maxS },
+                    );
+                    if (!programmaticSubmenuScrollRef.current && maxS > 4) {
+                      const scrollerRect = el.getBoundingClientRect();
+                      const offsets: number[] = [];
+                      el.querySelectorAll<HTMLElement>('[data-scrub-section]').forEach((node) => {
+                        if (node.offsetParent === null) return;
+                        offsets.push(
+                          Math.max(
+                            0,
+                            Math.min(maxS, Math.round(node.getBoundingClientRect().top - scrollerRect.top + el.scrollTop)),
+                          ),
+                        );
+                      });
+                      if (offsets.length > 0) {
+                        setActiveSubmenuSectionIndex(
+                          resolveActiveTileIndexFromOffsets(offsets, el.scrollTop, maxS),
+                        );
+                      }
+                    }
+                  }
+            }
+            className={
+              activeSubmenu === 'settings'
+                ? 'flex-1 min-h-0 flex flex-col overflow-hidden p-0 md:p-1'
+                : `flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-3.5 ${
+                    isSideDocked ? 'no-scrollbar' : ''
+                  }`
+            }
+          >
             {activeSubmenu === 'worlds' && (
               <div
                 data-testid="submenu-worlds-view"
-                className="max-w-5xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-5"
+                className={`max-w-5xl ${edgeMarginCls} w-full grid grid-cols-1 lg:grid-cols-12 gap-5`}
               >
                 {/* Left 7 Cols: Saved Worlds & Preset Galaxies */}
-                <div className="lg:col-span-7 space-y-4">
+                <div
+                  data-scrub-section={worldsTab === 'saves' ? '01·存档列表' : '01·星系预设'}
+                  className={`lg:col-span-7 ${dockSide === 'left' ? 'lg:order-2' : ''} space-y-4`}
+                >
                   <div
                     className={`flex flex-wrap items-center justify-between gap-2 pb-2 border-b ${
+                      dockSide === 'right' ? 'flex-row-reverse' : ''
+                    } ${
                       isLight ? 'border-slate-300' : 'border-slate-800/80'
                     }`}
                   >
-                    <div
-                      className={`flex items-center gap-1 p-1 rounded-xs border ${
-                        isLight ? 'border-slate-300 bg-white' : 'border-slate-800 bg-[#0b111e]'
-                      }`}
-                    >
+                    <div className="flex items-center gap-2">
+                      <span
+                        data-jump-left-anchor="true"
+                        className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                          isLight
+                            ? 'bg-sky-100 text-sky-900 border-sky-300'
+                            : 'bg-sky-950/80 text-sky-200 border-sky-500/40'
+                        }`}
+                      >
+                        01
+                      </span>
+                      <div
+                        className={`flex items-center gap-1 p-1 rounded-xs border ${
+                          isLight ? 'border-slate-300 bg-white' : 'border-slate-800 bg-[#0b111e]'
+                        }`}
+                      >
                       <button
                         type="button"
                         data-testid="worlds-tab-saves"
@@ -2230,7 +4827,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                               : 'border border-transparent text-slate-400 hover:text-white'
                         }`}
                       >
-                        <Save className="w-3.5 h-3.5 shrink-0" />
+                        <Save data-jump-left-anchor="true" className="w-3.5 h-3.5 shrink-0" />
                         <span>本地存档 ({saves.length})</span>
                       </button>
                       <button
@@ -2252,6 +4849,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       >
                         <span>星球预设 ({planetTiles.length})</span>
                       </button>
+                      </div>
                     </div>
 
                     {worldsTab === 'presets' && (
@@ -2514,14 +5112,27 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 {/* Right 5 Cols: Active Planet Seed Engineering & Launch Controls */}
                 {activePlanetTile && (
                   <aside
-                    className={`lg:col-span-5 rounded-sm border p-4 flex flex-col justify-between gap-4 ${
+                    data-scrub-section="02·种子配置"
+                    className={`lg:col-span-5 ${dockSide === 'left' ? 'lg:order-1' : ''} rounded-sm border p-4 flex flex-col justify-between gap-4 ${
                       isLight ? 'border-slate-300 bg-white shadow-xs' : 'border-slate-800 bg-[#0b111e]'
                     }`}
                   >
                     <div className="space-y-3">
                       <div className={`flex items-center justify-between gap-2 pb-2 border-b ${isLight ? 'border-slate-200' : 'border-slate-800/80'}`}>
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <PlanetPreviewDisc config={activePlanetTile.config} size={44} />
+                          <span
+                            data-jump-left-anchor="true"
+                            className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                              isLight
+                                ? 'bg-cyan-100 text-cyan-900 border-cyan-300'
+                                : 'bg-cyan-950/80 text-cyan-200 border-cyan-500/40'
+                            }`}
+                          >
+                            02
+                          </span>
+                          <span className="shrink-0 inline-flex">
+                            <PlanetPreviewDisc config={activePlanetTile.config} size={44} />
+                          </span>
                           <div className="min-w-0">
                             <h3 className={`font-display text-sm font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
                               {activePlanetTile.title}
@@ -2839,7 +5450,25 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       </div>
                     </div>
 
-                    <div className={`space-y-2 pt-3 border-t ${isLight ? 'border-slate-200' : 'border-slate-800'}`}>
+                    <div
+                      data-scrub-section="03·启程操作"
+                      className={`space-y-2 pt-3 border-t ${isLight ? 'border-slate-200' : 'border-slate-800'}`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          data-jump-left-anchor="true"
+                          className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                            isLight
+                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                              : 'bg-emerald-950/80 text-emerald-200 border-emerald-500/40'
+                          }`}
+                        >
+                          03
+                        </span>
+                        <span className={`text-[11px] font-semibold ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                          世界生成与启程
+                        </span>
+                      </div>
                       <button
                         type="button"
                         data-testid="enter-selected-world-btn"
@@ -2893,12 +5522,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             {activeSubmenu === 'settings' && (
               <div
                 data-testid="submenu-settings-view"
-                className={`max-w-4xl mx-auto w-full rounded-sm border overflow-hidden flex flex-col max-h-[calc(100vh-110px)] ${
+                className={`max-w-4xl ${edgeMarginCls} w-full flex-1 min-h-0 rounded-none md:rounded-xs border-0 md:border overflow-hidden flex flex-col ${
                   isLight ? 'border-slate-300 bg-white' : 'border-slate-800'
                 }`}
               >
                 {renderSystemSettings ? (
-                  renderSystemSettings(() => setActiveSubmenu(null))
+                  renderSystemSettings(() => setActiveSubmenu(null), {
+                    fusedMobileHeader: true,
+                    onHeaderBridgeChange: handleSettingsBridgeChange,
+                  })
                 ) : (
                   <div className={`p-6 text-sm ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
                     系统设置模块已就绪，请从主应用入口打开完整参数台。
@@ -2910,21 +5542,86 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             {activeSubmenu === 'browser' && (
               <TitleBrowserAdaptView
                 appearanceMode={appearanceMode}
+                dockSide={dockSide}
                 browserAdaptConfig={config?.browserAdapt}
                 browserCaps={resolvedCaps}
+                browserZoomScale={browserZoomScale}
+                manualUiZoomScale={manualUiZoomScale}
+                uiZoomDisplayScale={uiZoomDisplayScale}
                 fullscreenMode={fullscreenMode}
                 launchUrl={launchUrl}
                 onPatchBrowserAdapt={patchBrowserAdapt}
                 onResetBrowserAdapt={() =>
                   onUpdateConfig?.({ browserAdapt: { ...DEFAULT_BROWSER_ADAPT_CONFIG } })
                 }
+                onSetManualUiZoomScale={onSetManualUiZoomScale}
+                onResetUiZoom={onResetUiZoom}
                 onToggleFullscreen={onToggleFullscreen}
                 onOpenShare={onOpenShare}
               />
             )}
 
-            {activeSubmenu === 'help' && <TitleHelpView appearanceMode={appearanceMode} />}
+            {activeSubmenu === 'help' && <TitleHelpView appearanceMode={appearanceMode} dockSide={dockSide} />}
           </div>
+
+          {/* Bottom Docked Horizontal Precision Scrubber Bar (Level 2 Universal) */}
+          {dockSide === 'bottom' && activeLevel2Bridge && (
+            <div className={`shrink-0 relative z-30 ${isFullWidthScrubber ? 'px-0 pb-0' : 'px-1 pb-0.5'}`}>
+              <div className={`${isFullWidthScrubber ? 'w-full' : `max-w-[1440px] w-full ${edgeMarginCls}`}`}>
+                <ScrollContinuitySeamLine
+                  testId="submenu-bottom-continuity-seam"
+                  progress={activeLevel2Bridge.metrics.progress}
+                  jumpCue={displayLevel2JumpCue}
+                  tickFractions={
+                    activeLevel2Bridge.usesSections
+                      ? activeLevel2Bridge.sectionStops.map((s) => s.fraction)
+                      : []
+                  }
+                  activeIndex={
+                    activeLevel2Bridge.usesSections
+                      ? activeLevel2Bridge.activeSectionIndex
+                      : activeLevel2Bridge.metrics.currentPageIndex
+                  }
+                  isLight={isLight}
+                />
+                <div className="flex items-center gap-1 pt-0.5">
+                  <DockablePrecisionScrubber
+                    bridge={activeLevel2Bridge}
+                    prefs={scrubberRailState.prefs}
+                    onUpdatePrefs={scrubberRailState.updatePrefs}
+                    viewportSpanFraction={level2ViewportSpanFraction}
+                    rawScrollPos={level2RawScrollPos}
+                    rawMaxScroll={level2RawMaxScroll}
+                    jumpCue={activeLevel2Bridge.jumpCue ?? null}
+                    isLight={isLight}
+                    testId="submenu-scrubber"
+                    onDragStateChange={(dragging) => {
+                      if (dragging) setSubmenuMoreOpen(false);
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+          </div>
+
+          {/* Right Docked Vertical Precision Scrubber Rail (Level 2 Universal) */}
+          {dockSide === 'right' && activeLevel2Bridge && (
+            <DockablePrecisionScrubber
+              bridge={activeLevel2Bridge}
+              prefs={scrubberRailState.prefs}
+              onUpdatePrefs={scrubberRailState.updatePrefs}
+              viewportSpanFraction={level2ViewportSpanFraction}
+              rawScrollPos={level2RawScrollPos}
+              rawMaxScroll={level2RawMaxScroll}
+              jumpCue={activeLevel2Bridge.jumpCue ?? null}
+              isLight={isLight}
+              testId="submenu-scrubber"
+              onDragStateChange={(dragging) => {
+                if (dragging) setSubmenuMoreOpen(false);
+              }}
+            />
+          )}
         </div>
       )}
 

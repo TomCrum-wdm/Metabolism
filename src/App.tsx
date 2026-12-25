@@ -5,6 +5,7 @@ import {
   resolveBrowserAdaptConfig,
 } from './engine/browserAdapt';
 import { useBrowserPrecisionAdapt } from './hooks/useBrowserPrecisionAdapt';
+import { useGamepadNavigation } from './hooks/useGamepadNavigation';
 import { SmartShareModal } from './components/SmartShareModal';
 import { CustomContextMenu } from './components/CustomContextMenu';
 import { RadialMarkingMenu } from './components/RadialMarkingMenu';
@@ -2485,7 +2486,13 @@ export default function App() {
     });
   }, [architectureOpen, config, currentSeedConfig, phase, telemetry]);
 
-  const renderSystemSettingsContent = (onCloseCallback: () => void): React.ReactNode => (
+  const renderSystemSettingsContent = (
+    onCloseCallback: () => void,
+    fusedBridge?: {
+      fusedMobileHeader: boolean;
+      onHeaderBridgeChange: (state: any) => void;
+    },
+  ): React.ReactNode => (
     <SystemSettingsPanel
       config={config}
       telemetry={telemetry}
@@ -2519,10 +2526,14 @@ export default function App() {
       pointerPrefs={pointerPrefs}
       onUpdatePointerPrefs={handleUpdatePointerPrefs}
       onSelectPointerPreset={handleSelectPointerPreset}
+      getGamepadDiagnostics={() => engineRef.current?.getGamepadRuntimeDiagnostics() ?? null}
+      onResetGamepadDiagnostics={() => engineRef.current?.resetGamepadRuntimeDiagnostics()}
       onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
       onToggleZenViewport={() => void browserAdapt.toggleZenViewport()}
       onOpenShareModal={() => setShareModalOpen(true)}
       onOpenCompanion={() => selectRightTab('companion')}
+      fusedMobileHeader={fusedBridge?.fusedMobileHeader}
+      onHeaderBridgeChange={fusedBridge?.onHeaderBridgeChange}
       onClose={onCloseCallback}
     />
   );
@@ -3006,6 +3017,117 @@ export default function App() {
     studioCtrl.shortcutsHelpOpen,
     uiBlocksViewport,
   ]);
+
+  const radialGamepadConfirmRef = useRef<(() => boolean) | null>(null);
+  const handleRegisterRadialGamepadConfirm = useCallback((fn: (() => boolean) | null) => {
+    radialGamepadConfirmRef.current = fn;
+  }, []);
+
+  const handleCycleToolGamepad = useCallback(
+    (delta: number) => {
+      if (allTools.length === 0) return;
+      const curIdx = allTools.findIndex((t) => t.id === configRef.current.tool);
+      const base = curIdx >= 0 ? curIdx : 0;
+      const next = allTools[(base + delta + allTools.length) % allTools.length];
+      if (next) {
+        handleSelectTool(next);
+        notifyPrecisionToast(`工具：${next.name}`);
+      }
+    },
+    [allTools, handleSelectTool, notifyPrecisionToast],
+  );
+
+  const handleCloseTopOverlayGamepad = useCallback((): boolean => {
+    if (browserAdapt.radialMenu) {
+      browserAdapt.closeRadialMenu();
+      return true;
+    }
+    if (browserAdapt.nativeMenuPanel) {
+      browserAdapt.closeNativeMenuPanel();
+      browserAdapt.cancelNativeContextArm();
+      return true;
+    }
+    if (browserAdapt.contextMenu) {
+      browserAdapt.closeContextMenu();
+      return true;
+    }
+    if (shareModalOpen) {
+      setShareModalOpen(false);
+      return true;
+    }
+    if (seedModalOpen) {
+      setSeedModalOpen(false);
+      return true;
+    }
+    if (architectureOpen) {
+      setArchitectureOpen(false);
+      return true;
+    }
+    if (mapsOpen) {
+      setMapsOpen(false);
+      return true;
+    }
+    if (directorOpen) {
+      setDirectorOpen(false);
+      setDirectorProgramRect(null);
+      return true;
+    }
+    if (mobileSheet) {
+      setMobileSheet(null);
+      return true;
+    }
+    if (studioCtrl.quickPopupOpen || studioCtrl.quickManagerOpen || studioCtrl.shortcutsHelpOpen) {
+      studioCtrl.setQuickPopupOpen?.(false);
+      studioCtrl.setQuickManagerOpen?.(false);
+      studioCtrl.setShortcutsHelpOpen?.(false);
+      return true;
+    }
+    if (rightTab !== null) {
+      setRightTab(null);
+      return true;
+    }
+    return false;
+  }, [
+    architectureOpen,
+    browserAdapt,
+    directorOpen,
+    mapsOpen,
+    mobileSheet,
+    rightTab,
+    seedModalOpen,
+    shareModalOpen,
+    studioCtrl,
+  ]);
+
+  const gamepadNav = useGamepadNavigation({
+    gamepadConfig: config.gamepadConfig,
+    phase,
+    hasBlockingOverlay: uiBlocksViewport || directorOpen || debugInspectorOpen,
+    hasAnyPanelOpen: rightTab !== null,
+    radialMenu: browserAdapt.radialMenu,
+    onOpenRadialMenu: (group, x, y) => browserAdapt.openRadialMenu(group, x, y, 'gamepad'),
+    onUpdateRadialPointer: browserAdapt.updateRadialPointer,
+    onSwitchRadialGroup: browserAdapt.switchRadialGroup,
+    onConfirmRadialSector: () => radialGamepadConfirmRef.current?.() ?? false,
+    onCloseRadialMenu: browserAdapt.closeRadialMenu,
+    onTogglePause: () => {
+      if (phaseRef.current === 'title') return;
+      const nextPhase: GamePhase = phaseRef.current === 'playing' ? 'paused' : 'playing';
+      setPhase(nextPhase);
+      document.body.dataset.state = nextPhase;
+      engineRef.current?.setPhase(nextPhase);
+    },
+    onNextCameraMode: () => {
+      const nextCam = NEXT_CAMERA[configRef.current.cameraMode];
+      handleUpdateConfig({ cameraMode: nextCam });
+      notifyPrecisionToast(`视角：${nextCam}`);
+    },
+    onCycleTool: handleCycleToolGamepad,
+    onLevelHorizon: () => engineRef.current?.levelCameraHorizon(),
+    onCloseTopOverlay: handleCloseTopOverlayGamepad,
+    onSetEngineUiBlocked: (blocked) => engineRef.current?.setGamepadUiInputBlocked(blocked),
+    onNotify: notifyPrecisionToast,
+  });
 
   useEffect(() => {
     const eng = engineRef.current;
@@ -3666,6 +3788,9 @@ export default function App() {
           isGenerating={Boolean(genProgress?.active)}
           config={config}
           browserCaps={browserAdapt.capabilities}
+          browserZoomScale={browserAdapt.browserZoomScale}
+          manualUiZoomScale={browserAdapt.manualUiZoomScale}
+          uiZoomDisplayScale={browserAdapt.uiZoomDisplayScale}
           backendInfo={telemetry.backendInfo}
           uiLayoutMode={uiLayoutMode}
           locomotionMode={config.locomotionMode}
@@ -3678,9 +3803,13 @@ export default function App() {
           onToggleIconOnlyMode={handleToggleIconOnlyMode}
           onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
           onToggleZenViewport={() => void browserAdapt.toggleZenViewport()}
+          onSetManualUiZoomScale={browserAdapt.setManualUiZoomScale}
+          onResetUiZoom={browserAdapt.resetUiZoom}
           onOpenShare={() => setShareModalOpen(true)}
           onUpdateConfig={handleUpdateConfig}
-          renderSystemSettings={(onBack) => renderSystemSettingsContent(onBack)}
+          renderSystemSettings={(onBack, fusedBridge) =>
+            renderSystemSettingsContent(onBack, fusedBridge)
+          }
           onGenerateAndEnter={(cfg, openComp) => void handleGenerateWithSeed(cfg, openComp)}
           onLoadSaveSlot={(id) => void handleLoadSlot(id)}
           onDeleteSaveSlot={(id) => void handleDeleteSlot(id)}
@@ -3952,6 +4081,7 @@ export default function App() {
         }}
         onSwitchGroup={browserAdapt.switchRadialGroup}
         onRegisterGestureCallbacks={browserAdapt.registerRadialGestureCallbacks}
+        onRegisterGamepadConfirm={handleRegisterRadialGamepadConfirm}
         onReleaseGesturePin={browserAdapt.releaseRadialGesturePin}
         terrainRenderMode={config.terrainRenderMode}
         smoothMeshAlgorithm={config.smoothMeshAlgorithm}
@@ -4066,6 +4196,15 @@ export default function App() {
         }}
         onClose={() => setDebugInspectorOpen(false)}
       />
+
+      {gamepadNav.uiFocusActive && (
+        <div
+          data-testid="gamepad-ui-focus-banner"
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[70] pointer-events-none px-3 py-1 rounded-xs border border-amber-400/80 bg-[#080d18]/95 text-[11px] font-mono-tabular text-amber-200 shadow-lg whitespace-nowrap"
+        >
+          手柄 UI 焦点：{gamepadNav.focusedLabel || '已激活'} · [十字键/摇杆]选 · [LB/RB]切 · [A]确认 · [B]返回 · [LT/Select/LB+RB]轮盘 · [RS]退出
+        </div>
+      )}
     </main>
   );
 }

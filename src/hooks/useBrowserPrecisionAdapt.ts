@@ -6,7 +6,11 @@ import {
   BrowserAdaptConfig,
   BrowserCapabilities,
   clampContextMenuPosition,
+  clampUiZoomScale,
+  computeUiZoomCompensationScale,
+  createSmoothZoomIntegratorState,
   detectBrowserCapabilities,
+  detectBrowserZoomScale,
   FullscreenRuntimeMode,
   getActiveFullscreenElement,
   isEditableOrSelectableTarget,
@@ -14,10 +18,15 @@ import {
   resolveBrowserAdaptConfig,
   resolveContextMenuTriggerTiming,
   resolveFullscreenStrategy,
+  resolveUiZoomMode,
+  setSmoothZoomTarget,
   shouldAllowRightClickContextTrigger,
   shouldBlockEdgeSwipeStart,
   shouldSuppressContextMenuForSwipe,
+  SmoothZoomIntegratorState,
+  stepSmoothZoomIntegrator,
   syncVisualViewportCssVar,
+  UiZoomMode,
 } from '../engine/browserAdapt';
 import {
   canFluidPullRadialFromTarget,
@@ -43,7 +52,7 @@ export interface RadialMenuState {
   pointerY: number;
   gestureActive: boolean;
   activePointerId: number | null;
-  trigger: 'longpress' | 'rightclick' | 'menu' | 'fluid_drag';
+  trigger: 'longpress' | 'rightclick' | 'menu' | 'fluid_drag' | 'gamepad';
 }
 
 export interface RadialGestureCallbacks {
@@ -56,6 +65,12 @@ export interface BrowserPrecisionAdaptState {
   capabilities: BrowserCapabilities;
   fullscreenMode: FullscreenRuntimeMode;
   zenViewport: boolean;
+  uiZoomMode: UiZoomMode;
+  browserZoomScale: number;
+  manualUiZoomScale: number;
+  uiZoomDisplayScale: number;
+  setManualUiZoomScale: (scale: number) => void;
+  resetUiZoom: () => void;
   contextMenu: CustomContextMenuState | null;
   radialMenu: RadialMenuState | null;
   nativeMenuPanel: { x: number; y: number } | null;
@@ -65,8 +80,9 @@ export interface BrowserPrecisionAdaptState {
     group: RadialMenuGroup,
     rawX?: number,
     rawY?: number,
-    trigger?: 'longpress' | 'rightclick' | 'menu' | 'fluid_drag',
+    trigger?: 'longpress' | 'rightclick' | 'menu' | 'fluid_drag' | 'gamepad',
   ) => void;
+  updateRadialPointer: (pointerX: number, pointerY: number) => void;
   switchRadialGroup: (
     group: RadialMenuGroup,
     opts?: { keepGestureActive?: boolean; recenterAtPointer?: boolean },
@@ -110,6 +126,124 @@ export function useBrowserPrecisionAdapt(
     getActiveFullscreenElement() ? 'native' : 'off',
   );
   const [zenViewport, setZenViewport] = useState(false);
+  const baselineDprRef = useRef<number>(
+    typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1,
+  );
+  const [browserZoomScale, setBrowserZoomScale] = useState<number>(() =>
+    detectBrowserZoomScale({ baselineDpr: baselineDprRef.current }),
+  );
+  const [manualUiZoomScale, setManualUiZoomScaleState] = useState<number>(1);
+  const [uiZoomDisplayScale, setUiZoomDisplayScale] = useState<number>(() =>
+    detectBrowserZoomScale({ baselineDpr: baselineDprRef.current }),
+  );
+  const browserZoomRef = useRef<number>(browserZoomScale);
+  browserZoomRef.current = browserZoomScale;
+  const manualZoomRef = useRef<number>(manualUiZoomScale);
+  manualZoomRef.current = manualUiZoomScale;
+  const zoomIntegratorRef = useRef<SmoothZoomIntegratorState>(
+    createSmoothZoomIntegratorState(browserZoomScale),
+  );
+  const zoomRafRef = useRef<number | null>(null);
+  const zoomLastTimeRef = useRef<number>(0);
+
+  const uiZoomMode = resolveUiZoomMode(adaptConfig);
+
+  const applyZoomCssVars = useCallback(
+    (displayScale: number, curBrowserScale: number, activeMode: UiZoomMode) => {
+      if (typeof document === 'undefined') return;
+      const root = document.documentElement;
+      const compensation = computeUiZoomCompensationScale(displayScale, curBrowserScale);
+      root.style.setProperty('--ts-browser-zoom', curBrowserScale.toFixed(4));
+      root.style.setProperty('--ts-ui-zoom', displayScale.toFixed(4));
+      root.style.setProperty('--ts-ui-zoom-scale', compensation.toFixed(4));
+      if (activeMode !== 'locked' && Math.abs(compensation - 1) > 0.001) {
+        root.setAttribute('data-ts-ui-zoom-active', 'true');
+      } else {
+        root.removeAttribute('data-ts-ui-zoom-active');
+      }
+    },
+    [],
+  );
+
+  const stopZoomAnimation = useCallback(() => {
+    if (zoomRafRef.current !== null) {
+      cancelAnimationFrame(zoomRafRef.current);
+      zoomRafRef.current = null;
+    }
+    zoomLastTimeRef.current = 0;
+  }, []);
+
+  const scheduleZoomAnimation = useCallback(
+    (nextTargetZoom: number, curBrowserScale: number) => {
+      const mode = resolveUiZoomMode(adaptRef.current);
+      if (mode !== 'smooth') {
+        stopZoomAnimation();
+        zoomIntegratorRef.current = createSmoothZoomIntegratorState(nextTargetZoom);
+        applyZoomCssVars(nextTargetZoom, curBrowserScale, mode);
+        setUiZoomDisplayScale(nextTargetZoom);
+        return;
+      }
+
+      zoomIntegratorRef.current = setSmoothZoomTarget(zoomIntegratorRef.current, nextTargetZoom);
+      if (!zoomIntegratorRef.current.active) {
+        applyZoomCssVars(zoomIntegratorRef.current.position, curBrowserScale, mode);
+        setUiZoomDisplayScale(zoomIntegratorRef.current.position);
+        return;
+      }
+
+      if (zoomRafRef.current !== null) return;
+      zoomLastTimeRef.current = performance.now();
+
+      const tick = (now: number) => {
+        const dtSec = Math.max(0, (now - zoomLastTimeRef.current) / 1000);
+        zoomLastTimeRef.current = now;
+        const next = stepSmoothZoomIntegrator(zoomIntegratorRef.current, dtSec);
+        zoomIntegratorRef.current = next;
+        const liveMode = resolveUiZoomMode(adaptRef.current);
+        applyZoomCssVars(next.position, browserZoomRef.current, liveMode);
+        setUiZoomDisplayScale(Math.round(next.position * 1000) / 1000);
+
+        if (next.active && liveMode === 'smooth') {
+          zoomRafRef.current = requestAnimationFrame(tick);
+        } else {
+          zoomRafRef.current = null;
+          zoomLastTimeRef.current = 0;
+          if (!next.active) {
+            applyZoomCssVars(next.target, browserZoomRef.current, liveMode);
+          }
+        }
+      };
+
+      zoomRafRef.current = requestAnimationFrame(tick);
+    },
+    [applyZoomCssVars, stopZoomAnimation],
+  );
+
+  const setManualUiZoomScale = useCallback(
+    (scale: number) => {
+      const clamped = clampUiZoomScale(scale, 1);
+      manualZoomRef.current = clamped;
+      setManualUiZoomScaleState(clamped);
+      const target = clampUiZoomScale(browserZoomRef.current * clamped, 1);
+      scheduleZoomAnimation(target, browserZoomRef.current);
+    },
+    [scheduleZoomAnimation],
+  );
+
+  const resetUiZoom = useCallback(() => {
+    if (typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0) {
+      baselineDprRef.current = window.devicePixelRatio;
+    }
+    const nextBrowser = detectBrowserZoomScale({ baselineDpr: baselineDprRef.current });
+    browserZoomRef.current = nextBrowser;
+    setBrowserZoomScale(nextBrowser);
+    manualZoomRef.current = 1;
+    setManualUiZoomScaleState(1);
+    scheduleZoomAnimation(nextBrowser, nextBrowser);
+  }, [scheduleZoomAnimation]);
+
   const [contextMenu, setContextMenu] = useState<CustomContextMenuState | null>(null);
   const [radialMenu, setRadialMenu] = useState<RadialMenuState | null>(null);
   const [nativeMenuPanel, setNativeMenuPanel] = useState<{ x: number; y: number } | null>(null);
@@ -259,7 +393,7 @@ export function useBrowserPrecisionAdapt(
       group: RadialMenuGroup,
       rawX?: number,
       rawY?: number,
-      trigger: 'longpress' | 'rightclick' | 'menu' | 'fluid_drag' = 'menu',
+      trigger: 'longpress' | 'rightclick' | 'menu' | 'fluid_drag' | 'gamepad' = 'menu',
     ) => {
       const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
       const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
@@ -294,6 +428,17 @@ export function useBrowserPrecisionAdapt(
     },
     [],
   );
+
+  const updateRadialPointer = useCallback((pointerX: number, pointerY: number) => {
+    const cur = radialMenuRef.current;
+    if (!cur) return;
+    if (Math.abs(cur.pointerX - pointerX) < 0.5 && Math.abs(cur.pointerY - pointerY) < 0.5) {
+      return;
+    }
+    const next: RadialMenuState = { ...cur, pointerX, pointerY };
+    radialMenuRef.current = next;
+    setRadialMenu(next);
+  }, []);
 
   const switchRadialGroup = useCallback(
     (
@@ -389,10 +534,24 @@ export function useBrowserPrecisionAdapt(
     };
   }, [radialMenu?.gestureActive]);
 
+  // Keep smooth UI zoom CSS variables synced when mode changes
+  useEffect(() => {
+    const target = clampUiZoomScale(browserZoomRef.current * manualZoomRef.current, 1);
+    scheduleZoomAnimation(target, browserZoomRef.current);
+    return () => stopZoomAnimation();
+  }, [scheduleZoomAnimation, stopZoomAnimation, uiZoomMode]);
+
   // Listen to visualViewport / window resize & fullscreen changes
   useEffect(() => {
     const refreshViewport = () => {
       const dims = syncVisualViewportCssVar(adaptRef.current.visualViewportLock);
+      const nextBrowserZoom = detectBrowserZoomScale({ baselineDpr: baselineDprRef.current });
+      if (Math.abs(nextBrowserZoom - browserZoomRef.current) > 0.002) {
+        browserZoomRef.current = nextBrowserZoom;
+        setBrowserZoomScale(nextBrowserZoom);
+        const target = clampUiZoomScale(nextBrowserZoom * manualZoomRef.current, 1);
+        scheduleZoomAnimation(target, nextBrowserZoom);
+      }
       setCapabilities({
         ...detectBrowserCapabilities(),
         viewportWidth: dims.width,
@@ -417,16 +576,18 @@ export function useBrowserPrecisionAdapt(
 
     window.addEventListener('resize', refreshViewport);
     window.visualViewport?.addEventListener('resize', refreshViewport);
+    window.visualViewport?.addEventListener('scroll', refreshViewport);
     document.addEventListener('fullscreenchange', handleFsChange);
     document.addEventListener('webkitfullscreenchange', handleFsChange);
 
     return () => {
       window.removeEventListener('resize', refreshViewport);
       window.visualViewport?.removeEventListener('resize', refreshViewport);
+      window.visualViewport?.removeEventListener('scroll', refreshViewport);
       document.removeEventListener('fullscreenchange', handleFsChange);
       document.removeEventListener('webkitfullscreenchange', handleFsChange);
     };
-  }, []);
+  }, [scheduleZoomAnimation]);
 
   // Global browser precision guards (Zoom, Selection, Gestures, Right-Click Menu, Radial Long-Press)
   useEffect(() => {
@@ -511,7 +672,8 @@ export function useBrowserPrecisionAdapt(
     };
 
     const handleWheel = (e: WheelEvent) => {
-      if (adaptRef.current.disableBrowserZoom && (e.ctrlKey || e.metaKey)) {
+      const zoomLocked = resolveUiZoomMode(adaptRef.current) === 'locked';
+      if (zoomLocked && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         return;
       }
@@ -530,7 +692,8 @@ export function useBrowserPrecisionAdapt(
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (adaptRef.current.disableBrowserZoom && (e.ctrlKey || e.metaKey)) {
+      const zoomLocked = resolveUiZoomMode(adaptRef.current) === 'locked';
+      if (zoomLocked && (e.ctrlKey || e.metaKey)) {
         if (
           (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_' || e.key === '0') &&
           !isEditableOrSelectableTarget(e.target)
@@ -546,21 +709,26 @@ export function useBrowserPrecisionAdapt(
     };
 
     const handleGesture = (e: Event) => {
-      if (adaptRef.current.disableBrowserZoom || adaptRef.current.disableBrowserGestures) {
-        e.preventDefault();
+      const zoomLocked = resolveUiZoomMode(adaptRef.current) === 'locked';
+      if (zoomLocked || adaptRef.current.disableBrowserGestures) {
+        // When smooth/native zoom is active, allow pinch/gesture zoom to sync with browser UI zoom
+        if (zoomLocked) {
+          e.preventDefault();
+        }
       }
     };
 
     const handleTouchStart = (e: TouchEvent) => {
       const cfg = adaptRef.current;
-      if (cfg.disableBrowserZoom && e.touches.length >= 2) {
+      const zoomLocked = resolveUiZoomMode(cfg) === 'locked';
+      if (zoomLocked && e.touches.length >= 2) {
         lastSwipeOrScrollAtRef.current = performance.now();
         clearPendingLongPress();
         clearPendingRightHold();
         e.preventDefault();
         return;
       }
-      if (!cfg.disableBrowserZoom && !cfg.disableBrowserGestures) return;
+      if (!zoomLocked && !cfg.disableBrowserGestures) return;
       if (cfg.disableBrowserGestures && e.touches.length === 1) {
         const touch = e.touches[0];
         const vw = window.innerWidth || document.documentElement.clientWidth;
@@ -582,11 +750,12 @@ export function useBrowserPrecisionAdapt(
         return;
       }
       const cfg = adaptRef.current;
+      const zoomLocked = resolveUiZoomMode(cfg) === 'locked';
       if (e.touches.length >= 2) {
         lastSwipeOrScrollAtRef.current = performance.now();
         clearPendingLongPress();
         clearPendingRightHold();
-        if (cfg.disableBrowserZoom) {
+        if (zoomLocked) {
           e.preventDefault();
         }
       }
@@ -1242,12 +1411,19 @@ export function useBrowserPrecisionAdapt(
     capabilities,
     fullscreenMode,
     zenViewport,
+    uiZoomMode,
+    browserZoomScale,
+    manualUiZoomScale,
+    uiZoomDisplayScale,
+    setManualUiZoomScale,
+    resetUiZoom,
     contextMenu,
     radialMenu,
     nativeMenuPanel,
     nativeContextArmed,
     closeContextMenu,
     openRadialMenu,
+    updateRadialPointer,
     switchRadialGroup,
     registerRadialGestureCallbacks,
     releaseRadialGesturePin,

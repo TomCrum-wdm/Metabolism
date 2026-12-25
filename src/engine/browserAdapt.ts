@@ -1,8 +1,12 @@
 import { buildNewTabLaunchUrl } from './persistence';
 import { PlanetSeedConfig } from './voxelPlanet';
 
+export type UiZoomMode = 'locked' | 'native' | 'smooth';
+
 export interface BrowserAdaptConfig {
   disableBrowserZoom: boolean;
+  /** Smoothly animate UI zoom transitions and sync with browser UI zoom (pinch / Ctrl+± / viewport scale) */
+  smoothUiZoom: boolean;
   disableTextSelection: boolean;
   customContextMenu: boolean;
   disableBrowserGestures: boolean;
@@ -22,7 +26,8 @@ export interface BrowserAdaptConfig {
 }
 
 export const DEFAULT_BROWSER_ADAPT_CONFIG: BrowserAdaptConfig = {
-  disableBrowserZoom: true,
+  disableBrowserZoom: false,
+  smoothUiZoom: true,
   disableTextSelection: true,
   customContextMenu: true,
   disableBrowserGestures: true,
@@ -95,6 +100,7 @@ export function resolveBrowserAdaptConfig(
   return {
     disableBrowserZoom:
       partial?.disableBrowserZoom ?? DEFAULT_BROWSER_ADAPT_CONFIG.disableBrowserZoom,
+    smoothUiZoom: partial?.smoothUiZoom ?? DEFAULT_BROWSER_ADAPT_CONFIG.smoothUiZoom,
     disableTextSelection:
       partial?.disableTextSelection ?? DEFAULT_BROWSER_ADAPT_CONFIG.disableTextSelection,
     customContextMenu:
@@ -307,8 +313,136 @@ export function resolveFullscreenStrategy(
   return forceFullscreenFallback ? 'software_forced' : 'none';
 }
 
-export function buildViewportMetaContent(disableBrowserZoom: boolean): string {
-  if (disableBrowserZoom) {
+export const MIN_UI_ZOOM_SCALE = 0.5;
+export const MAX_UI_ZOOM_SCALE = 2.5;
+
+export function resolveUiZoomMode(
+  cfg: Pick<BrowserAdaptConfig, 'disableBrowserZoom' | 'smoothUiZoom'>,
+): UiZoomMode {
+  if (cfg.smoothUiZoom) return 'smooth';
+  if (cfg.disableBrowserZoom) return 'locked';
+  return 'native';
+}
+
+export function clampUiZoomScale(raw: number | undefined, fallback = 1): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return Math.min(MAX_UI_ZOOM_SCALE, Math.max(MIN_UI_ZOOM_SCALE, fallback));
+  }
+  return Math.min(MAX_UI_ZOOM_SCALE, Math.max(MIN_UI_ZOOM_SCALE, raw));
+}
+
+export function detectBrowserZoomScale(opts?: {
+  visualViewportScale?: number;
+  devicePixelRatio?: number;
+  baselineDpr?: number;
+}): number {
+  const vvScale =
+    opts?.visualViewportScale ??
+    (typeof window !== 'undefined' ? window.visualViewport?.scale : undefined);
+  const currentDpr =
+    opts?.devicePixelRatio ??
+    (typeof window !== 'undefined' ? window.devicePixelRatio : undefined);
+  const baseDpr = opts?.baselineDpr;
+
+  const pinchRatio =
+    typeof vvScale === 'number' && Number.isFinite(vvScale) && vvScale > 0 ? vvScale : 1;
+  const dprRatio =
+    typeof currentDpr === 'number' &&
+    Number.isFinite(currentDpr) &&
+    currentDpr > 0 &&
+    typeof baseDpr === 'number' &&
+    Number.isFinite(baseDpr) &&
+    baseDpr > 0
+      ? currentDpr / baseDpr
+      : 1;
+
+  // Combine desktop browser zoom (DPR delta) with pinch/viewport scale cleanly
+  return clampUiZoomScale(Math.round(pinchRatio * dprRatio * 1000) / 1000, 1);
+}
+
+export interface SmoothZoomIntegratorState {
+  position: number;
+  target: number;
+  velocity: number;
+  active: boolean;
+}
+
+export function createSmoothZoomIntegratorState(initialZoom = 1): SmoothZoomIntegratorState {
+  const z = clampUiZoomScale(initialZoom, 1);
+  return { position: z, target: z, velocity: 0, active: false };
+}
+
+export function setSmoothZoomTarget(
+  state: SmoothZoomIntegratorState,
+  nextTarget: number,
+): SmoothZoomIntegratorState {
+  const target = clampUiZoomScale(nextTarget, state.target);
+  const active = Math.abs(target - state.position) > 0.001 || Math.abs(state.velocity) > 0.002;
+  return { ...state, target, active };
+}
+
+/**
+ * Critically damped semi-implicit Euler integrator for smooth UI zoom transitions.
+ * Sub-steps when dt is large to stay unconditionally stable across dropped frames.
+ */
+export function stepSmoothZoomIntegrator(
+  state: SmoothZoomIntegratorState,
+  dtSec: number,
+  params?: { stiffness?: number; damping?: number; epsilonPos?: number; epsilonVel?: number },
+): SmoothZoomIntegratorState {
+  const stiffness = params?.stiffness ?? 140;
+  const damping = params?.damping ?? 23.7; // ~critically damped for k=140 (2*sqrt(140)≈23.66)
+  const epsPos = params?.epsilonPos ?? 0.001;
+  const epsVel = params?.epsilonVel ?? 0.002;
+
+  const clampedDt = Math.min(0.05, Math.max(0, Number.isFinite(dtSec) ? dtSec : 0));
+  if (clampedDt <= 0) {
+    return state;
+  }
+
+  let pos = state.position;
+  let vel = state.velocity;
+  const target = clampUiZoomScale(state.target, 1);
+  const steps = clampedDt > 0.016 ? Math.ceil(clampedDt / 0.008) : 1;
+  const subDt = clampedDt / steps;
+
+  for (let i = 0; i < steps; i++) {
+    const accel = (target - pos) * stiffness - vel * damping;
+    vel += accel * subDt;
+    pos += vel * subDt;
+  }
+
+  if (Math.abs(target - pos) <= epsPos && Math.abs(vel) <= epsVel) {
+    return { position: target, target, velocity: 0, active: false };
+  }
+
+  return {
+    position: clampUiZoomScale(pos, target),
+    target,
+    velocity: vel,
+    active: true,
+  };
+}
+
+/**
+ * Computes the visual compensation transform scale applied to UI overlay layers while
+ * browser zoom transitions smoothly (e.g. browser jumped 1.0 -> 1.25: starts at 0.80
+ * and springs smoothly to 1.00 so there is no jarring pop).
+ */
+export function computeUiZoomCompensationScale(
+  currentDisplayZoom: number,
+  browserZoomScale: number,
+): number {
+  const safeBrowser = clampUiZoomScale(browserZoomScale, 1);
+  const safeDisplay = clampUiZoomScale(currentDisplayZoom, safeBrowser);
+  return Math.min(MAX_UI_ZOOM_SCALE, Math.max(MIN_UI_ZOOM_SCALE, safeDisplay / safeBrowser));
+}
+
+export function buildViewportMetaContent(
+  disableBrowserZoom: boolean,
+  smoothUiZoom = false,
+): string {
+  if (disableBrowserZoom && !smoothUiZoom) {
     return 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
   }
   return 'width=device-width, initial-scale=1.0, viewport-fit=cover';
@@ -598,13 +732,17 @@ export function applyBrowserAdaptToDocument(
 ): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  const zoomMode = resolveUiZoomMode(cfg);
+  const lockBrowserZoom = zoomMode === 'locked';
 
   const meta = document.querySelector('meta[name="viewport"]');
   if (meta) {
-    meta.setAttribute('content', buildViewportMetaContent(cfg.disableBrowserZoom));
+    meta.setAttribute('content', buildViewportMetaContent(cfg.disableBrowserZoom, cfg.smoothUiZoom));
   }
 
-  root.setAttribute('data-ts-no-zoom', cfg.disableBrowserZoom ? 'true' : 'false');
+  root.setAttribute('data-ts-no-zoom', lockBrowserZoom ? 'true' : 'false');
+  root.setAttribute('data-ts-smooth-zoom', zoomMode === 'smooth' ? 'true' : 'false');
+  root.setAttribute('data-ts-ui-zoom-mode', zoomMode);
   root.setAttribute('data-ts-no-select', cfg.disableTextSelection ? 'true' : 'false');
   root.setAttribute('data-ts-no-gestures', cfg.disableBrowserGestures ? 'true' : 'false');
   root.setAttribute('data-ts-fluid-radial', cfg.fluidRadialDrag ? 'true' : 'false');

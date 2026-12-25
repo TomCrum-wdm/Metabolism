@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Globe,
   Keyboard,
@@ -18,6 +18,7 @@ import {
   UserCheck,
   Flame,
   Orbit,
+  Menu,
 } from 'lucide-react';
 import { ToolIcon } from './ToolIcon';
 import {
@@ -30,7 +31,20 @@ import {
   buildExplicitButtonMarkerProps,
   typesToMarkerColors,
 } from '../engine/buttonColorMarkers';
-import { PagedScrollContainer } from './PagedScrollbar';
+import { PagedScrollBridge, PagedScrollContainer, useUiScrollMode } from './PagedScrollbar';
+import {
+  PIXEL_STEP_PRESETS,
+  SCRUBBER_DOCK_OPTIONS,
+  SCRUBBER_JUMP_TRACKING_OPTIONS,
+  SCRUBBER_STRATEGY_OPTIONS,
+  SCRUBBER_VARIANT_OPTIONS,
+  useScrubberRailPrefs,
+} from './DockablePrecisionScrubber';
+import {
+  MAX_SCRUBBER_STEP_PX,
+  MIN_SCRUBBER_STEP_PX,
+  resolveJumpTrackingRule,
+} from '../engine/customScrollbar';
 import { RenderStyleControls } from './RenderStyleControls';
 import { CompoundEyeControls } from './CompoundEyeControls';
 import {
@@ -86,6 +100,7 @@ import { UiCursorGlyph } from './UiCursorGlyph';
 import {
   assignKeyBinding,
   DEFAULT_KEY_BINDINGS,
+  GamepadRuntimeDiagnostics,
   resolveGamepadConfig,
   resolveKeyBindings,
   resolveMouseConfig,
@@ -111,6 +126,15 @@ export type SettingsCategory =
   | 'remote'
   | 'engine';
 
+export interface SettingsHeaderBridgeState {
+  activeCategoryLabel: string;
+  activeCategoryIcon: React.ReactNode;
+  mobileNavOpen: boolean;
+  toggleMobileNav: () => void;
+  resetDefaults: () => void;
+  scrollBridge: PagedScrollBridge | null;
+}
+
 interface SystemSettingsPanelProps {
   config: SandboxConfig;
   telemetry: SandboxTelemetry;
@@ -129,6 +153,9 @@ interface SystemSettingsPanelProps {
   browserCaps?: BrowserCapabilities;
   fullscreenMode?: FullscreenRuntimeMode;
   zenViewport?: boolean;
+  /** When true, < md hides inner mobile toolbar & bottom floating scrubber so parent top bar fuses them into one row */
+  fusedMobileHeader?: boolean;
+  onHeaderBridgeChange?: (state: SettingsHeaderBridgeState | null) => void;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onChangeLocomotionMode: (mode: PlayerLocomotionMode) => void;
   onChangeUiLayoutMode: (mode: UiLayoutMode) => void;
@@ -148,6 +175,8 @@ interface SystemSettingsPanelProps {
   pointerPrefs?: PointerPrefs;
   onUpdatePointerPrefs?: (partial: Partial<PointerPrefs>) => void;
   onSelectPointerPreset?: (preset: PointerPresetDef) => void;
+  getGamepadDiagnostics?: () => GamepadRuntimeDiagnostics | null;
+  onResetGamepadDiagnostics?: () => void;
   onClose: () => void;
 }
 
@@ -263,6 +292,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   browserCaps,
   fullscreenMode = 'off',
   zenViewport = false,
+  fusedMobileHeader = false,
+  onHeaderBridgeChange,
   onUpdateConfig,
   onChangeLocomotionMode,
   onChangeUiLayoutMode,
@@ -282,17 +313,119 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   pointerPrefs,
   onUpdatePointerPrefs,
   onSelectPointerPreset,
+  getGamepadDiagnostics,
+  onResetGamepadDiagnostics,
   onClose,
 }) => {
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>('general');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [scrollBridge, setScrollBridge] = useState<PagedScrollBridge | null>(null);
+  const uiScrollModeState = useUiScrollMode();
+  const scrubberRailState = useScrubberRailPrefs();
+  const jumpTrackingRule = resolveJumpTrackingRule(scrubberRailState.prefs.jumpTrackingMode);
+  const [settingsJumpSlide, setSettingsJumpSlide] = useState<{
+    direction: 'forward' | 'backward';
+    seq: number;
+  } | null>(null);
+  const lastSettingsJumpTsRef = useRef<number>(0);
+  const settingsJumpTimerRef = useRef<number | null>(null);
   const [bindingKeyId, setBindingKeyId] = useState<string | null>(null);
   const [sliderPrefs, setSliderPrefs] = useState(getGlobalSliderPrefs);
-  
+  const settingsScrollRef = useRef<HTMLDivElement | null>(null);
+  const resetDefaultsRef = useRef(onResetAllDefaults);
+  resetDefaultsRef.current = onResetAllDefaults;
+
+  React.useEffect(() => {
+    const cue = scrollBridge?.jumpCue;
+    if (!cue || cue.direction === 'none' || !jumpTrackingRule.animateLeftAnchorOnly) return;
+    if (cue.timestamp === lastSettingsJumpTsRef.current) return;
+    lastSettingsJumpTsRef.current = cue.timestamp;
+    setSettingsJumpSlide((prev) => ({
+      direction: cue.direction === 'backward' ? 'backward' : 'forward',
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    if (settingsJumpTimerRef.current !== null) {
+      window.clearTimeout(settingsJumpTimerRef.current);
+    }
+    settingsJumpTimerRef.current = window.setTimeout(() => {
+      setSettingsJumpSlide(null);
+      settingsJumpTimerRef.current = null;
+    }, 600);
+  }, [jumpTrackingRule.animateLeftAnchorOnly, scrollBridge?.jumpCue]);
+
+  React.useEffect(() => {
+    return () => {
+      if (settingsJumpTimerRef.current !== null) {
+        window.clearTimeout(settingsJumpTimerRef.current);
+      }
+    };
+  }, []);
+
+  const toggleMobileNav = React.useCallback(() => {
+    setMobileNavOpen((v) => !v);
+  }, []);
+
+  const triggerResetDefaults = React.useCallback(() => {
+    resetDefaultsRef.current();
+  }, []);
+
   React.useEffect(() => subscribeGlobalSliderPrefs(() => setSliderPrefs(getGlobalSliderPrefs())), []);
+
+  React.useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [mobileNavOpen]);
+
+  const handleSelectCategory = (catId: SettingsCategory) => {
+    setActiveCategory(catId);
+    setMobileNavOpen(false);
+    if (settingsScrollRef.current) {
+      settingsScrollRef.current.scrollTop = 0;
+    }
+  };
+
+  const activeCategoryMeta = CATEGORIES.find((c) => c.id === activeCategory) ?? CATEGORIES[0];
 
   const lang = config.language ?? 'zh_CN';
   const dict = I18N_DICT[lang] ?? I18N_DICT['zh_CN'];
   const t = (key: string) => dict[key] ?? I18N_DICT['zh_CN'][key] ?? key;
+
+  const activeCategoryLabel = t(activeCategoryMeta.labelKey);
+
+  React.useEffect(() => {
+    if (!onHeaderBridgeChange) return;
+    onHeaderBridgeChange({
+      activeCategoryLabel,
+      activeCategoryIcon: activeCategoryMeta.icon,
+      mobileNavOpen,
+      toggleMobileNav,
+      resetDefaults: triggerResetDefaults,
+      scrollBridge,
+    });
+  }, [
+    activeCategoryLabel,
+    activeCategoryMeta.icon,
+    mobileNavOpen,
+    onHeaderBridgeChange,
+    scrollBridge,
+    toggleMobileNav,
+    triggerResetDefaults,
+  ]);
+
+  React.useEffect(() => {
+    if (!onHeaderBridgeChange) return;
+    return () => {
+      onHeaderBridgeChange(null);
+    };
+  }, [onHeaderBridgeChange]);
 
   const keyBindings = resolveKeyBindings(config.keyBindings);
   const gamepadCfg = resolveGamepadConfig(config.gamepadConfig);
@@ -313,16 +446,59 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     telemetry.nativeVoxelSize,
   );
 
-  const padClass = workspaceDensity === 'compact' ? 'p-2 space-y-2' : 'p-2.5 space-y-2.5';
+  const padClass = workspaceDensity === 'compact' ? 'p-0.5 space-y-0.5' : 'p-1 space-y-1';
 
   return (
     <section
       data-testid="system-settings-panel"
+      data-jump-tracking={scrubberRailState.prefs.jumpTrackingMode}
+      data-jump-slide={
+        settingsJumpSlide && jumpTrackingRule.animateLeftAnchorOnly
+          ? `${settingsJumpSlide.direction}-${settingsJumpSlide.seq % 2}`
+          : undefined
+      }
       className="flex-1 min-h-0 flex flex-col bg-[#080c15] text-slate-200 overflow-hidden"
     >
-      {/* Panel Header */}
-      <div className="px-3 py-2 border-b border-slate-800 bg-[#0b101d] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Panel Header: hidden on <md when fused into parent top bar; full header always visible on md:+ */}
+      <div
+        className={`px-2 md:px-3 py-1.5 md:py-2 border-b border-slate-800 bg-[#0b101d] items-center justify-between gap-2 shrink-0 ${
+          fusedMobileHeader ? 'hidden md:flex' : 'flex'
+        } ${scrubberRailState.prefs.dockSide === 'right' ? 'md:flex-row-reverse' : ''}`}
+      >
+        {/* Mobile Compact Left (standalone only): [☰ 分类] + Active Category */}
+        <div className="flex md:hidden items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="settings-mobile-nav-toggle"
+            aria-expanded={mobileNavOpen}
+            aria-controls="settings-mobile-drawer"
+            aria-label="展开或收起设置分类"
+            title="分类"
+            onClick={() => setMobileNavOpen((v) => !v)}
+            className={`h-7 rounded-xs border text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              iconOnlyMode ? 'w-7 px-0' : 'px-2'
+            } ${
+              mobileNavOpen
+                ? 'border-sky-400 bg-sky-950/75 text-sky-100'
+                : 'border-slate-700 bg-[#080c15] hover:border-sky-400/80 text-slate-200'
+            }`}
+          >
+            <Menu className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            {!iconOnlyMode && <span>分类</span>}
+          </button>
+          <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-semibold text-white">
+            <span className="shrink-0 flex items-center">{activeCategoryMeta.icon}</span>
+            {!iconOnlyMode && <span className="truncate">{activeCategoryLabel}</span>}
+          </div>
+        </div>
+
+        {/* Desktop Full Header Title & Subtitle (md:+) */}
+        <div
+          className={`hidden md:flex items-center gap-2 min-w-0 ${
+            scrubberRailState.prefs.dockSide === 'right' ? 'flex-row-reverse text-right' : ''
+          }`}
+        >
           <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           <div className="min-w-0">
             <h2 className="font-display text-xs font-semibold text-white truncate">
@@ -333,6 +509,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             </p>
           </div>
         </div>
+
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
@@ -341,28 +518,40 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
               e.currentTarget.blur();
               onResetAllDefaults();
             }}
+            aria-label={t('resetDefaults')}
             title="清空自定义偏好并恢复全局默认设置"
-            className="h-6 px-2 rounded-xs border border-slate-700 bg-[#080c15] hover:border-amber-400/80 text-[10px] text-slate-300 hover:text-amber-200 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className={`h-7 md:h-6 rounded-xs border border-slate-700 bg-[#080c15] hover:border-amber-400/80 text-[10px] text-slate-300 hover:text-amber-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              iconOnlyMode ? 'w-7 md:w-auto px-0 md:px-2' : 'px-2'
+            }`}
           >
             <RotateCcw className="w-3 h-3 shrink-0" />
-            <span>{t('resetDefaults')}</span>
+            <span className={iconOnlyMode ? 'hidden md:inline' : ''}>{t('resetDefaults')}</span>
           </button>
           <button
             type="button"
             tabIndex={-1}
             onClick={onClose}
             aria-label="关闭系统设置"
-            className="w-6 h-6 rounded-xs border border-slate-800 bg-[#080c15] hover:border-slate-500 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+            className="w-7 h-7 md:w-6 md:h-6 rounded-xs border border-slate-800 bg-[#080c15] hover:border-slate-500 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      {/* Main Body: Left Sidebar Category Nav + Right Content Area */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left Category Sidebar */}
-        <nav aria-label="设置分类" className="w-44 bg-[#070a13] border-r border-slate-800 flex flex-col py-2 px-1.5 gap-1 shrink-0 overflow-y-auto no-scrollbar">
+      {/* Main Body: Collapsible Drawer on <md + Permanent Sidebar on md:+ (shifts side to follow dockSide) */}
+      <div
+        className={`relative flex-1 min-h-0 flex overflow-hidden ${
+          scrubberRailState.prefs.dockSide === 'right' ? 'md:flex-row-reverse' : ''
+        }`}
+      >
+        {/* Desktop Permanent Category Sidebar (md:+) */}
+        <nav
+          aria-label="设置分类"
+          className={`hidden md:flex w-44 bg-[#070a13] border-slate-800 flex-col py-2 px-1.5 gap-1 shrink-0 overflow-y-auto no-scrollbar ${
+            scrubberRailState.prefs.dockSide === 'right' ? 'border-l' : 'border-r'
+          }`}
+        >
           {CATEGORIES.map((cat) => {
             const active = activeCategory === cat.id;
             return (
@@ -370,8 +559,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 key={cat.id}
                 type="button"
                 tabIndex={-1}
-                onClick={() => setActiveCategory(cat.id)}
+                onClick={() => handleSelectCategory(cat.id)}
                 className={`h-8 px-2.5 rounded-xs flex items-center gap-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                  scrubberRailState.prefs.dockSide === 'right' ? 'flex-row-reverse text-right' : ''
+                } ${
                   active
                     ? 'bg-sky-950/70 border border-sky-500/50 text-sky-100 font-semibold'
                     : 'text-slate-300 hover:bg-slate-800/60 hover:text-white border border-transparent'
@@ -384,25 +575,107 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
           })}
         </nav>
 
-        {/* Right Content Area */}
+        {/* Mobile Collapsible Drawer Backdrop (< md) */}
+        <div
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+          className={`md:hidden absolute inset-0 z-30 bg-black/55 backdrop-blur-[1px] transition-opacity duration-200 ${
+            mobileNavOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
+        />
+
+        {/* Mobile Collapsible Category Drawer (< md, follows left/right dockSide) */}
+        <aside
+          id="settings-mobile-drawer"
+          data-testid="settings-mobile-drawer"
+          aria-label="设置分类抽屉"
+          aria-hidden={!mobileNavOpen}
+          className={`md:hidden absolute inset-y-0 z-40 w-56 max-w-[80vw] bg-[#070a13]/98 border-sky-500/35 shadow-2xl flex flex-col transition-transform duration-200 ease-out ${
+            scrubberRailState.prefs.dockSide === 'right' ? 'right-0 border-l' : 'left-0 border-r'
+          } ${
+            mobileNavOpen
+              ? 'translate-x-0'
+              : scrubberRailState.prefs.dockSide === 'right'
+                ? 'translate-x-full pointer-events-none'
+                : '-translate-x-full pointer-events-none'
+          }`}
+        >
+          <div className="px-2.5 py-2 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[11px] font-semibold text-sky-200 flex items-center gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+              <span>设置分类</span>
+            </span>
+            <button
+              type="button"
+              tabIndex={mobileNavOpen ? 0 : -1}
+              aria-label="收起分类菜单"
+              onClick={() => setMobileNavOpen(false)}
+              className="w-6 h-6 rounded-xs border border-slate-700 bg-[#0c111d] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <nav className="flex-1 min-h-0 flex flex-col py-2 px-1.5 gap-1 overflow-y-auto no-scrollbar">
+            {CATEGORIES.map((cat) => {
+              const active = activeCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  tabIndex={mobileNavOpen ? 0 : -1}
+                  data-testid={`settings-mobile-cat-${cat.id}`}
+                  onClick={() => handleSelectCategory(cat.id)}
+                  className={`h-9 px-2.5 rounded-xs flex items-center gap-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-sky-950/80 border border-sky-500/60 text-sky-100 font-semibold'
+                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white border border-transparent'
+                  }`}
+                >
+                  <span className="shrink-0">{cat.icon}</span>
+                  <span className="truncate">{t(cat.labelKey)}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
+
+        {/* Content Area (publishes bridge universally; obeys global scrollStrategy & stepPx) */}
         <PagedScrollContainer
-          outwardSide="left"
-          pagerPlacement="footer"
+          outwardSide={scrubberRailState.prefs.dockSide === 'right' ? 'right' : 'left'}
+          pagerPlacement={fusedMobileHeader ? 'none' : 'footer'}
+          mobileFloatingScrubber
+          hideMobileFloatingScrubber={fusedMobileHeader}
+          sectionSelector="[data-scrub-section]"
+          scrollStrategy={scrubberRailState.prefs.scrollStrategy}
+          stepPx={scrubberRailState.prefs.stepPx}
+          onMetricsBridgeChange={setScrollBridge}
+          scrollRefExternal={settingsScrollRef}
           testId="system-settings-scroller"
           className="flex-1 min-h-0"
-          viewportClassName={`text-[11px] ${padClass}`}
+          viewportClassName={`text-[11px] ${padClass} ${
+            fusedMobileHeader ? 'pb-1 md:pb-0.5' : 'pb-9 md:pb-0.5'
+          }`}
         >
           {/* CATEGORY 1: GENERAL & LOCALIZATION */}
           {activeCategory === 'general' && (
-            <div className="space-y-3">
-              <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-2">
-                <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                  <span className="flex items-center gap-1.5 font-semibold text-white">
+            <div className="space-y-1">
+              <div
+                data-scrub-section="01·多语言"
+                className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-white">
+                    <span
+                      data-jump-left-anchor="true"
+                      className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-sky-400/60 bg-sky-950/80 text-sky-200 shadow-xs shrink-0"
+                    >
+                      01
+                    </span>
                     <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                     <span>多语言与本地化 (Localization)</span>
-                  </span>
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 pt-0.5">
                   {[
                     { id: 'zh_CN', label: '简体中文 (Chinese)' },
                     { id: 'en_US', label: 'English (US)' },
@@ -415,7 +688,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       type="button"
                       tabIndex={-1}
                       onClick={() => onUpdateConfig({ language: item.id as any })}
-                      className={`h-8 px-3 rounded-xs border text-[11px] font-medium flex items-center justify-between cursor-pointer transition-colors ${
+                      className={`h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center justify-between cursor-pointer transition-colors ${
                         lang === item.id
                           ? 'border-sky-400 bg-sky-950/60 text-sky-100'
                           : 'border-slate-800 bg-[#070a13] text-slate-300 hover:border-slate-600'
@@ -428,20 +701,29 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-2">
-                <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                  <span className="flex items-center gap-1.5 font-semibold text-white">
+              <div
+                data-scrub-section="02·持久化"
+                className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1"
+              >
+                <div className="flex items-center justify-between border-b border-slate-800/80 pb-0.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-white">
+                    <span
+                      data-jump-left-anchor="true"
+                      className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-emerald-400/60 bg-emerald-950/80 text-emerald-200 shadow-xs shrink-0"
+                    >
+                      02
+                    </span>
                     <Shield className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span>云端与本地持久化</span>
-                  </span>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between py-1">
+                <div className="flex flex-wrap items-center justify-between gap-1 py-0.5">
                   <span>自动实时云存档与状态同步</span>
                   <button
                     type="button"
                     tabIndex={-1}
                     onClick={() => onToggleAutoSave(!autoSaveEnabled)}
-                    className={`h-6 px-3 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                    className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular whitespace-nowrap shrink-0 cursor-pointer ${
                       autoSaveEnabled
                         ? 'border-emerald-500 bg-emerald-950/60 text-emerald-100'
                         : 'border-slate-700 bg-[#070a13] text-slate-400'
@@ -455,17 +737,24 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
               {/* UI Button Icon Style & Display Mode */}
               <div
                 data-testid="settings-icon-style-section"
-                className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-2.5"
+                data-scrub-section="03·图标风格"
+                className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1"
               >
-                <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                  <span className="flex items-center gap-1.5 font-semibold text-white">
+                <div className="flex items-center justify-between border-b border-slate-800/80 pb-0.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-white">
+                    <span
+                      data-jump-left-anchor="true"
+                      className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-purple-400/60 bg-purple-950/80 text-purple-200 shadow-xs shrink-0"
+                    >
+                      03
+                    </span>
                     <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                     <span>按钮图标风格与文字显隐 (Button Icon Style)</span>
-                  </span>
+                  </div>
                 </div>
 
                 {onChangeIconStyle && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
                     {UI_ICON_STYLES.map((st) => {
                       const active = iconStyle === st.id;
                       const previewColors = typesToMarkerColors(
@@ -481,7 +770,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           data-active={active || undefined}
                           {...buildExplicitButtonMarkerProps(previewColors)}
                           onClick={() => onChangeIconStyle(st.id)}
-                          className={`p-2 rounded-xs border text-left flex flex-col gap-1.5 cursor-pointer transition-colors ${
+                          className={`p-1 rounded-xs border text-left flex flex-col gap-1 cursor-pointer transition-colors ${
                             active
                               ? 'bg-purple-950/35 text-white'
                               : 'border-slate-800 bg-[#070a13] text-slate-300 hover:border-slate-600'
@@ -610,7 +899,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
           {/* CATEGORY 2: KEYBOARD BINDINGS */}
           {activeCategory === 'keyboard' && (
-            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-2.5">
+            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1">
               <KeyboardHardwareTester
                 keyBindings={keyBindings}
                 bindingKeyId={bindingKeyId}
@@ -632,21 +921,32 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
           {/* CATEGORY 3: GAMEPAD / CONTROLLER */}
           {activeCategory === 'gamepad' && (
-            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                <span className="flex items-center gap-1.5 font-semibold text-white">
+            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
+                <span className="flex items-center gap-1 font-semibold text-white min-w-0">
                   <Gamepad2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                   <span>游戏手柄与摇杆适配 (Gamepad / Controller)</span>
                 </span>
-                <span className="text-[10px] text-amber-300 font-mono-tabular">XInput / DualSense 兼容</span>
+                <span className="text-[10px] text-amber-300 font-mono-tabular whitespace-nowrap shrink-0">XInput / DualSense 兼容</span>
               </div>
               <GamepadHardwareTester
                 gamepadCfg={gamepadCfg}
                 onUpdateGamepad={(next) => onUpdateConfig({ gamepadConfig: next })}
+                getGamepadDiagnostics={getGamepadDiagnostics}
+                onResetGamepadDiagnostics={onResetGamepadDiagnostics}
               />
-              <div className="space-y-2.5">
+              <div data-scrub-section="05·摇杆参数" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-amber-400/60 bg-amber-950/80 text-amber-200 shadow-xs shrink-0"
+                  >
+                    05
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">摇杆灵敏度与死区微调</span>
+                </div>
                 <div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
                     <span>摇杆死区阈值 (Deadzone)</span>
                     <span className="font-mono-tabular text-amber-300">{(gamepadCfg.deadzone * 100).toFixed(0)}%</span>
                   </div>
@@ -665,7 +965,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   />
                 </div>
                 <div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
                     <span>摇杆灵敏度 (Sensitivity)</span>
                     <span className="font-mono-tabular text-amber-300">{gamepadCfg.sensitivity.toFixed(1)}×</span>
                   </div>
@@ -683,8 +983,19 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     className="w-full accent-amber-400"
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+              </div>
+              <div data-scrub-section="06·手柄开关" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-amber-400/60 bg-amber-950/80 text-amber-200 shadow-xs shrink-0"
+                  >
+                    06
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">手柄硬件开关与震动</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                     <span>手柄震动反馈</span>
                     <button
                       type="button"
@@ -694,7 +1005,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           gamepadConfig: { ...gamepadCfg, vibration: !gamepadCfg.vibration },
                         })
                       }
-                      className={`h-6 px-2.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
                         gamepadCfg.vibration
                           ? 'border-amber-500 bg-amber-950/60 text-amber-100'
                           : 'border-slate-700 bg-[#070a13] text-slate-400'
@@ -703,7 +1014,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       {gamepadCfg.vibration ? '已启用' : '已关闭'}
                     </button>
                   </div>
-                  <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                     <span>右摇杆 Y 轴反转</span>
                     <button
                       type="button"
@@ -713,13 +1024,57 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           gamepadConfig: { ...gamepadCfg, invertY: !gamepadCfg.invertY },
                         })
                       }
-                      className={`h-6 px-2.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
                         gamepadCfg.invertY
                           ? 'border-amber-500 bg-amber-950/60 text-amber-100'
                           : 'border-slate-700 bg-[#070a13] text-slate-400'
                       }`}
                     >
                       {gamepadCfg.invertY ? '已反转' : '标准'}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
+                    <span>右摇杆 X 轴反转</span>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() =>
+                        onUpdateConfig({
+                          gamepadConfig: {
+                            ...gamepadCfg,
+                            invertRightX: !gamepadCfg.invertRightX,
+                          },
+                        })
+                      }
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                        gamepadCfg.invertRightX
+                          ? 'border-amber-500 bg-amber-950/60 text-amber-100'
+                          : 'border-slate-700 bg-[#070a13] text-slate-400'
+                      }`}
+                    >
+                      {gamepadCfg.invertRightX ? '已反转' : '标准'}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
+                    <span>左摇杆前后反转</span>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() =>
+                        onUpdateConfig({
+                          gamepadConfig: {
+                            ...gamepadCfg,
+                            invertMoveY: !gamepadCfg.invertMoveY,
+                          },
+                        })
+                      }
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                        gamepadCfg.invertMoveY
+                          ? 'border-amber-500 bg-amber-950/60 text-amber-100'
+                          : 'border-slate-700 bg-[#070a13] text-slate-400'
+                      }`}
+                    >
+                      {gamepadCfg.invertMoveY ? '已反转' : '标准'}
                     </button>
                   </div>
                 </div>
@@ -729,18 +1084,38 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
           {/* CATEGORY 4: MOUSE & TRACKPAD */}
           {activeCategory === 'mouse' && (
-            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                <span className="flex items-center gap-1.5 font-semibold text-white">
+            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
+                <span className="flex items-center gap-1 font-semibold text-white">
                   <MousePointer className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span>鼠标与触控板适配 (Mouse & Trackpad)</span>
                 </span>
               </div>
-              <MouseHardwareTester mouseCfg={mouseCfg} />
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div data-scrub-section="01·鼠标测试" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-emerald-400/60 bg-emerald-950/80 text-emerald-200 shadow-xs shrink-0"
+                  >
+                    01
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">鼠标硬件响应与滚轮测试</span>
+                </div>
+                <MouseHardwareTester mouseCfg={mouseCfg} />
+              </div>
+              <div data-scrub-section="02·鼠标参数" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-emerald-400/60 bg-emerald-950/80 text-emerald-200 shadow-xs shrink-0"
+                  >
+                    02
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">鼠标观察灵敏度与反转参数</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
                   <div>
-                    <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
                       <span>鼠标观察灵敏度 (Mouse Sensitivity)</span>
                       <span className="font-mono-tabular text-emerald-300">{mouseCfg.sensitivity.toFixed(2)}×</span>
                     </div>
@@ -759,7 +1134,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     />
                   </div>
                   <div>
-                    <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
                       <span>滚轮缩放倍率 (Wheel Zoom Speed)</span>
                       <span className="font-mono-tabular text-emerald-300">{mouseCfg.wheelZoomSpeed.toFixed(2)}×</span>
                     </div>
@@ -778,8 +1153,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                  <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1">
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                     <span className="text-[10.5px]">垂直视角反转</span>
                     <button
                       type="button"
@@ -798,7 +1173,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       {mouseCfg.invertY ? '已反转' : '标准'}
                     </button>
                   </div>
-                  <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                     <span className="text-[10.5px]">平滑惯性滚动</span>
                     <button
                       type="button"
@@ -817,7 +1192,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       {mouseCfg.smoothScroll ? '平滑' : '步进'}
                     </button>
                   </div>
-                  <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                     <span className="text-[10.5px]">滚轮缩放反向</span>
                     <button
                       type="button"
@@ -836,6 +1211,271 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       {mouseCfg.invertScroll ? '自然反向' : '传统'}
                     </button>
                   </div>
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
+                    <span className="text-[10.5px]">界面翻页滚动</span>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="settings-ui-scroll-mode-btn"
+                      onClick={uiScrollModeState.toggleMode}
+                      title={
+                        uiScrollModeState.mode === 'simulated'
+                          ? '当前：模拟平滑(加速度/积分)；点击切换为原生平滑'
+                          : uiScrollModeState.prefersReducedMotion && uiScrollModeState.mode === 'smooth'
+                            ? '系统开启减少动态效果，原生平滑自动回退即时定位'
+                            : '点击循环切换：即时定位 → 模拟平滑(加速度/积分) → 原生平滑'
+                      }
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                        uiScrollModeState.mode === 'simulated'
+                          ? 'border-emerald-400 bg-emerald-950/60 text-emerald-100'
+                          : uiScrollModeState.mode === 'smooth' && !uiScrollModeState.prefersReducedMotion
+                            ? 'border-sky-400 bg-sky-950/60 text-sky-100'
+                            : 'border-slate-700 bg-[#070a13] text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {uiScrollModeState.mode === 'simulated'
+                        ? '模拟平滑'
+                        : uiScrollModeState.mode === 'instant'
+                          ? '即时(默认)'
+                          : uiScrollModeState.prefersReducedMotion
+                            ? '即时(减少动态)'
+                            : '原生平滑'}
+                    </button>
+                  </div>
+                </div>
+                <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] text-slate-300">
+                    <span>滑块外观样式、位置与手势切换</span>
+                    <span className="font-mono-tabular text-sky-300">
+                      {SCRUBBER_DOCK_OPTIONS.find((d) => d.id === scrubberRailState.prefs.dockSide)?.label}侧 ·{' '}
+                      {SCRUBBER_VARIANT_OPTIONS.find((v) => v.id === scrubberRailState.prefs.variant)?.label} ·{' '}
+                      {scrubberRailState.prefs.scrollStrategy === 'continuous_px'
+                        ? `±${scrubberRailState.prefs.stepPx}px`
+                        : SCRUBBER_STRATEGY_OPTIONS.find((s) => s.id === scrubberRailState.prefs.scrollStrategy)?.label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {SCRUBBER_DOCK_OPTIONS.map((opt) => {
+                      const Icon = opt.Icon;
+                      const active = scrubberRailState.prefs.dockSide === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          tabIndex={-1}
+                          data-testid={`settings-scrubber-dock-${opt.id}`}
+                          onClick={() => scrubberRailState.setDockSide(opt.id)}
+                          className={`h-6 px-1 rounded-xs border text-[10px] flex items-center justify-center gap-1 cursor-pointer ${
+                            active
+                              ? 'border-sky-400 bg-sky-950/70 text-sky-100 font-semibold'
+                              : 'border-slate-700 bg-[#070a13] text-slate-400 hover:border-slate-500'
+                          }`}
+                        >
+                          <Icon className="w-3 h-3 shrink-0" />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {SCRUBBER_VARIANT_OPTIONS.map((opt) => {
+                      const Icon = opt.Icon;
+                      const active = scrubberRailState.prefs.variant === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          tabIndex={-1}
+                          data-testid={`settings-scrubber-variant-${opt.id}`}
+                          title={opt.desc}
+                          onClick={() => scrubberRailState.setVariant(opt.id)}
+                          className={`h-6 px-1 rounded-xs border text-[10px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'border-indigo-400 bg-indigo-950/70 text-indigo-100 font-semibold'
+                              : 'border-slate-700 bg-[#070a13] text-slate-400 hover:border-slate-500'
+                          }`}
+                        >
+                          <Icon className="w-3 h-3 shrink-0" />
+                          <span>{opt.short}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {SCRUBBER_STRATEGY_OPTIONS.map((opt) => {
+                      const active = scrubberRailState.prefs.scrollStrategy === opt.id;
+                      const activeCls =
+                        opt.id === 'snap_tile'
+                          ? 'border-sky-400 bg-sky-950/70 text-sky-100 font-semibold'
+                          : opt.id === 'continuous_px'
+                            ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100 font-semibold'
+                            : 'border-fuchsia-400 bg-fuchsia-950/70 text-fuchsia-100 font-semibold';
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          tabIndex={-1}
+                          data-testid={`settings-scrubber-strategy-${opt.id}`}
+                          onClick={() => scrubberRailState.setStrategy(opt.id)}
+                          className={`h-6 px-1 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap ${
+                            active
+                              ? activeCls
+                              : 'border-slate-700 bg-[#070a13] text-slate-400 hover:border-slate-500'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-slate-400 whitespace-nowrap">像素步长</span>
+                    <input
+                      type="range"
+                      min={MIN_SCRUBBER_STEP_PX}
+                      max={MAX_SCRUBBER_STEP_PX}
+                      step={8}
+                      value={scrubberRailState.prefs.stepPx}
+                      data-testid="settings-scrubber-step-range"
+                      onChange={(e) => scrubberRailState.setStepPx(Number(e.target.value))}
+                      className="flex-1 accent-emerald-400 cursor-pointer"
+                    />
+                    <input
+                      type="number"
+                      min={MIN_SCRUBBER_STEP_PX}
+                      max={MAX_SCRUBBER_STEP_PX}
+                      step={8}
+                      value={scrubberRailState.prefs.stepPx}
+                      aria-label="设置滑块像素步长数值"
+                      data-testid="settings-scrubber-step-input"
+                      onChange={(e) => {
+                        const parsed = Number(e.target.value);
+                        if (Number.isFinite(parsed)) {
+                          scrubberRailState.setStepPx(parsed);
+                        }
+                      }}
+                      className="w-12 h-5 px-1 rounded-xs border border-slate-700 bg-[#070a13] font-mono-tabular text-[10px] text-sky-200 text-right"
+                    />
+                    <span className="font-mono-tabular text-[10px] text-slate-400">px</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {PIXEL_STEP_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => scrubberRailState.setStepPx(preset)}
+                        className={`flex-1 h-5 rounded-xs border font-mono-tabular text-[9.5px] cursor-pointer ${
+                          scrubberRailState.prefs.stepPx === preset
+                            ? 'border-emerald-400 bg-emerald-950/70 text-emerald-100 font-semibold'
+                            : 'border-slate-800 bg-[#070a13] text-slate-400 hover:border-slate-600'
+                        }`}
+                      >
+                        {preset}px
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() =>
+                        scrubberRailState.updatePrefs({
+                          showTileTicks: !scrubberRailState.prefs.showTileTicks,
+                        })
+                      }
+                      className={`h-5.5 px-1 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
+                        scrubberRailState.prefs.showTileTicks
+                          ? 'border-teal-400 bg-teal-950/60 text-teal-100'
+                          : 'border-slate-800 bg-[#070a13] text-slate-500'
+                      }`}
+                    >
+                      跨色相磁贴
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() =>
+                        scrubberRailState.updatePrefs({
+                          showPercentTicks: !scrubberRailState.prefs.showPercentTicks,
+                        })
+                      }
+                      className={`h-5.5 px-1 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
+                        scrubberRailState.prefs.showPercentTicks
+                          ? 'border-teal-400 bg-teal-950/60 text-teal-100'
+                          : 'border-slate-800 bg-[#070a13] text-slate-500'
+                      }`}
+                    >
+                      25/10/2.5%
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() =>
+                        scrubberRailState.updatePrefs({
+                          showQuarterLabels: !scrubberRailState.prefs.showQuarterLabels,
+                        })
+                      }
+                      className={`h-5.5 px-1 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
+                        scrubberRailState.prefs.showQuarterLabels
+                          ? 'border-teal-400 bg-teal-950/60 text-teal-100'
+                          : 'border-slate-800 bg-[#070a13] text-slate-500'
+                      }`}
+                    >
+                      刻度数字
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="settings-scrubber-gesture-toggle"
+                      title="开启后：在滑道上垂直方向拉出（上下栏纵拉/左右栏横拉）或点击滑块模式球，呼出靠近自动放大的模式切换小球"
+                      onClick={() =>
+                        scrubberRailState.updatePrefs({
+                          gestureModeSwitch: !scrubberRailState.prefs.gestureModeSwitch,
+                        })
+                      }
+                      className={`h-5.5 px-1 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
+                        scrubberRailState.prefs.gestureModeSwitch
+                          ? 'border-fuchsia-400 bg-fuchsia-950/60 text-fuchsia-100'
+                          : 'border-slate-800 bg-[#070a13] text-slate-500'
+                      }`}
+                    >
+                      垂直拉出选球
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {SCRUBBER_JUMP_TRACKING_OPTIONS.map((opt) => {
+                      const active = scrubberRailState.prefs.jumpTrackingMode === opt.id;
+                      const activeCls =
+                        opt.id === 'left_anchor_slide'
+                          ? 'border-amber-400 bg-amber-950/70 text-amber-100 font-semibold'
+                          : opt.id === 'seam_banner'
+                            ? 'border-violet-400 bg-violet-950/70 text-violet-100 font-semibold'
+                            : 'border-slate-500 bg-slate-800/80 text-slate-100 font-semibold';
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          tabIndex={-1}
+                          data-testid={`settings-scrubber-jump-${opt.id}`}
+                          title={opt.desc}
+                          onClick={() =>
+                            scrubberRailState.updatePrefs({ jumpTrackingMode: opt.id })
+                          }
+                          className={`h-5.5 px-1 rounded-xs border text-[9.5px] cursor-pointer whitespace-nowrap ${
+                            active
+                              ? activeCls
+                              : 'border-slate-800 bg-[#070a13] text-slate-400 hover:border-slate-600'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="text-[9.5px] text-slate-400 leading-snug">
+                    提示：滑道沿<span className="text-fuchsia-300 font-semibold">垂直方向拉远</span>呼出靠近放大的微缩切换小球；开启<span className="text-amber-300 font-semibold">左标微滑</span>后仅卡片最左侧图标或序号展示滑动。
+                  </div>
                 </div>
               </div>
 
@@ -843,10 +1483,11 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
               {pointerPrefs && onUpdatePointerPrefs && (
                 <div
                   data-testid="settings-pointer-style-section"
-                  className="pt-3 border-t border-slate-800 space-y-3"
+                  data-scrub-section="光标样式"
+                  className="pt-1 border-t border-slate-800 space-y-1"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 font-semibold text-white">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="flex items-center gap-1 font-semibold text-white">
                       <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                       <span>自定义鼠标指针样式与模式</span>
                     </span>
@@ -855,7 +1496,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       tabIndex={-1}
                       data-testid="settings-pointer-enabled-btn"
                       onClick={() => onUpdatePointerPrefs({ enabled: !pointerPrefs.enabled })}
-                      className={`h-6 px-2.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                      className={`h-6 px-2.5 rounded-xs border text-[10px] font-mono-tabular whitespace-nowrap shrink-0 cursor-pointer ${
                         pointerPrefs.enabled
                           ? 'border-cyan-500 bg-cyan-950/60 text-cyan-100'
                           : 'border-slate-700 bg-[#070a13] text-slate-400'
@@ -866,11 +1507,11 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   </div>
 
                   {/* 6 Visual UI Cursor Style Cards with live SVG previews */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     <div className="text-[10px] text-slate-400">
                       UI 光标外观样式（6 种自定义风格，实时预览）
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
                       {UI_CURSOR_STYLES.map((style) => {
                         const active = pointerPrefs.uiCursorStyle === style.id;
                         return (
@@ -887,7 +1528,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                               borderColor: active ? pointerPrefs.accentColor : undefined,
                               backgroundColor: active ? `${pointerPrefs.accentColor}1A` : undefined,
                             }}
-                            className={`p-2 rounded-xs border text-left flex flex-col gap-1.5 cursor-pointer transition-colors ${
+                            className={`p-1 rounded-xs border text-left flex flex-col gap-1 cursor-pointer transition-colors ${
                               active
                                 ? 'text-white'
                                 : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
@@ -1045,8 +1686,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   </div>
 
                   {/* Behavior Toggles */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10.5px]">
-                    <label className="flex items-center justify-between px-2 py-1.5 rounded-xs border border-slate-800 bg-[#080c15] cursor-pointer">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10.5px]">
+                    <label className="flex items-center justify-between px-1.5 py-0.5 rounded-xs border border-slate-800 bg-[#080c15] cursor-pointer">
                       <span>悬停UI自动切换为常规光标</span>
                       <input
                         type="checkbox"
@@ -1057,7 +1698,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                         className="accent-cyan-400"
                       />
                     </label>
-                    <label className="flex items-center justify-between px-2 py-1.5 rounded-xs border border-slate-800 bg-[#080c15] cursor-pointer">
+                    <label className="flex items-center justify-between px-1.5 py-0.5 rounded-xs border border-slate-800 bg-[#080c15] cursor-pointer">
                       <span>点击波纹脉冲反馈</span>
                       <input
                         type="checkbox"
@@ -1066,7 +1707,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                         className="accent-cyan-400"
                       />
                     </label>
-                    <label className="flex items-center justify-between px-2 py-1.5 rounded-xs border border-slate-800 bg-[#080c15] cursor-pointer">
+                    <label className="flex items-center justify-between px-1.5 py-0.5 rounded-xs border border-slate-800 bg-[#080c15] cursor-pointer">
                       <span>显示分类彩色外弧</span>
                       <input
                         type="checkbox"
@@ -1075,7 +1716,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                         className="accent-cyan-400"
                       />
                     </label>
-                    <label className="flex items-center justify-between px-2 py-1.5 rounded-xs border border-slate-800 bg-[#080c15] cursor-pointer">
+                    <label className="flex items-center justify-between px-1.5 py-0.5 rounded-xs border border-slate-800 bg-[#080c15] cursor-pointer">
                       <span>准星旁实时遥测读数</span>
                       <input
                         type="checkbox"
@@ -1092,17 +1733,37 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
           {/* CATEGORY 5: ON-SCREEN TOUCH CONTROLS */}
           {activeCategory === 'touch' && (
-            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                <span className="flex items-center gap-1.5 font-semibold text-white">
+            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
+                <span className="flex items-center gap-1 font-semibold text-white">
                   <Smartphone className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                   <span>触屏虚拟按键与多点测试 (On-Screen Touch)</span>
                 </span>
               </div>
-              <TouchHardwareTester touchCfg={touchCfg} />
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+              <div data-scrub-section="01·触屏测试" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-purple-400/60 bg-purple-950/80 text-purple-200 shadow-xs shrink-0"
+                  >
+                    01
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">触屏虚拟按键与多点触控测试</span>
+                </div>
+                <TouchHardwareTester touchCfg={touchCfg} />
+              </div>
+              <div data-scrub-section="02·触屏参数" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-purple-400/60 bg-purple-950/80 text-purple-200 shadow-xs shrink-0"
+                  >
+                    02
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">虚拟摇杆尺寸与触控震动参数</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                     <span>显示屏幕虚拟摇杆与按钮</span>
                     <button
                       type="button"
@@ -1112,7 +1773,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           touchOverlayConfig: { ...touchCfg, showVirtualPad: !touchCfg.showVirtualPad },
                         })
                       }
-                      className={`h-6 px-2.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
                         touchCfg.showVirtualPad
                           ? 'border-purple-500 bg-purple-950/60 text-purple-100'
                           : 'border-slate-700 bg-[#070a13] text-slate-400'
@@ -1121,7 +1782,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       {touchCfg.showVirtualPad ? '显示' : '隐藏'}
                     </button>
                   </div>
-                  <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                     <span>触觉振动反馈 (Haptics)</span>
                     <button
                       type="button"
@@ -1131,7 +1792,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           touchOverlayConfig: { ...touchCfg, hapticFeedback: !touchCfg.hapticFeedback },
                         })
                       }
-                      className={`h-6 px-2.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
                         touchCfg.hapticFeedback
                           ? 'border-purple-500 bg-purple-950/60 text-purple-100'
                           : 'border-slate-700 bg-[#070a13] text-slate-400'
@@ -1221,20 +1882,40 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
           {/* CATEGORY 6: STYLUS & PEN */}
           {activeCategory === 'stylus' && (
-            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                <span className="flex items-center gap-1.5 font-semibold text-white">
+            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
+                <span className="flex items-center gap-1 font-semibold text-white">
                   <PenTool className="w-3.5 h-3.5 text-pink-400 shrink-0" />
                   <span>触控笔与压感手写适配 (Stylus & Pen)</span>
                 </span>
               </div>
-              <StylusHardwareTester
-                pressureSensitivity={stylusCfg.pressureSensitivity}
-                palmRejection={stylusCfg.palmRejection}
-              />
-              <div className="space-y-2.5">
+              <div data-scrub-section="01·笔迹测试" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-pink-400/60 bg-pink-950/80 text-pink-200 shadow-xs shrink-0"
+                  >
+                    01
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">手写笔压感与轨迹实时测试</span>
+                </div>
+                <StylusHardwareTester
+                  pressureSensitivity={stylusCfg.pressureSensitivity}
+                  palmRejection={stylusCfg.palmRejection}
+                />
+              </div>
+              <div data-scrub-section="02·压感防误触" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-pink-400/60 bg-pink-950/80 text-pink-200 shadow-xs shrink-0"
+                  >
+                    02
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">笔尖压感灵敏度与掌托防误触</span>
+                </div>
                 <div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
                     <span>笔尖压感灵敏度曲线 (Pressure Sensitivity)</span>
                     <span className="font-mono-tabular text-pink-300">{stylusCfg.pressureSensitivity.toFixed(1)}×</span>
                   </div>
@@ -1252,7 +1933,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     className="w-full accent-pink-400"
                   />
                 </div>
-                <div className="flex items-center justify-between py-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 py-1">
                   <span>防误触掌托过滤 (Palm Rejection)</span>
                   <button
                     type="button"
@@ -1262,7 +1943,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                         stylusConfig: { ...stylusCfg, palmRejection: !stylusCfg.palmRejection },
                       })
                     }
-                    className={`h-6 px-3 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                    className={`h-6 px-3 rounded-xs border text-[10px] font-mono-tabular whitespace-nowrap shrink-0 cursor-pointer ${
                       stylusCfg.palmRejection
                         ? 'border-pink-500 bg-pink-950/60 text-pink-100'
                         : 'border-slate-700 bg-[#070a13] text-slate-400'
@@ -1277,17 +1958,37 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
           {/* CATEGORY 7: REMOTE CONTROL */}
           {activeCategory === 'remote' && (
-            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                <span className="flex items-center gap-1.5 font-semibold text-white">
+            <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
+                <span className="flex items-center gap-1 font-semibold text-white">
                   <Tv className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                   <span>电视盒子与遥控器适配 (Remote Control)</span>
                 </span>
               </div>
-              <RemoteHardwareTester remoteCfg={remoteCfg} />
-              <div className="space-y-2.5">
+              <div data-scrub-section="01·遥控测试" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-indigo-400/60 bg-indigo-950/80 text-indigo-200 shadow-xs shrink-0"
+                  >
+                    01
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">红外/蓝牙遥控器响应测试</span>
+                </div>
+                <RemoteHardwareTester remoteCfg={remoteCfg} />
+              </div>
+              <div data-scrub-section="02·遥控参数" className="space-y-1">
+                <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-indigo-400/60 bg-indigo-950/80 text-indigo-200 shadow-xs shrink-0"
+                  >
+                    02
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-200">遥控器方向键速率与按键映射</span>
+                </div>
                 <div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
                     <span>方向键浏览步进速率 (D-Pad Sensitivity)</span>
                     <span className="font-mono-tabular text-indigo-300">{remoteCfg.dpadSensitivity.toFixed(1)}×</span>
                   </div>
@@ -1305,8 +2006,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     className="w-full accent-indigo-400"
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                     <span>空间焦点高亮环</span>
                     <button
                       type="button"
@@ -1316,7 +2017,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           remoteConfig: { ...remoteCfg, focusRing: !remoteCfg.focusRing },
                         })
                       }
-                      className={`h-6 px-2.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
                         remoteCfg.focusRing
                           ? 'border-indigo-500 bg-indigo-950/60 text-indigo-100'
                           : 'border-slate-700 bg-[#070a13] text-slate-400'
@@ -1325,7 +2026,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       {remoteCfg.focusRing ? '已启用' : '关闭'}
                     </button>
                   </div>
-                  <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+                  <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                     <span>遥控操作自动隐藏触屏</span>
                     <button
                       type="button"
@@ -1338,7 +2039,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           },
                         })
                       }
-                      className={`h-6 px-2.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
                         remoteCfg.autoHideTouchOnRemote
                           ? 'border-indigo-500 bg-indigo-950/60 text-indigo-100'
                           : 'border-slate-700 bg-[#070a13] text-slate-400'
@@ -1348,7 +2049,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     </button>
                   </div>
                 </div>
-                <div className="flex items-center justify-between py-1 px-2 rounded-xs border border-slate-800 bg-[#070a13]">
+                <div className="flex flex-wrap items-center justify-between gap-1 py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
                   <span>长按 OK 确认键快捷动作</span>
                   <select
                     value={remoteCfg.okLongPressAction}
@@ -1356,16 +2057,15 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       onUpdateConfig({
                         remoteConfig: {
                           ...remoteCfg,
-                          okLongPressAction: e.target.value as 'menu' | 'radial' | 'inspect' | 'none',
+                          okLongPressAction: e.target.value as 'radial' | 'pause' | 'interact',
                         },
                       })
                     }
-                    className="h-6 px-2 rounded-xs border border-slate-700 bg-[#0c111d] text-[10px] text-indigo-200"
+                    className="h-6 px-2 rounded-xs border border-slate-700 bg-[#0c111d] text-[10px] text-indigo-200 shrink-0"
                   >
-                    <option value="menu">呼出主菜单</option>
                     <option value="radial">呼出环形轮盘</option>
-                    <option value="inspect">开启物理探针</option>
-                    <option value="none">无动作</option>
+                    <option value="pause">暂停 / 恢复模拟</option>
+                    <option value="interact">执行主交互动作</option>
                   </select>
                 </div>
               </div>
@@ -1374,18 +2074,27 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
           {/* CATEGORY 8: ENGINE & RENDER QUALITY */}
           {activeCategory === 'engine' && (
-            <div className="space-y-3">
-              <div className="rounded-xs border border-slate-800 bg-[#0c111d] p-2.5 space-y-2">
-                <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                  <span className="flex items-center gap-1.5 font-semibold text-white">
+            <div className="space-y-1">
+              <div
+                data-scrub-section="01·角色多尺度"
+                className="rounded-xs border border-slate-800 bg-[#0c111d] p-1 space-y-1"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-white">
+                    <span
+                      data-jump-left-anchor="true"
+                      className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+                    >
+                      01
+                    </span>
                     <UserCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                     <span>角色多尺度比例标定</span>
-                  </span>
-                  <span className="font-mono-tabular text-[10.5px] text-cyan-300 font-semibold">
+                  </div>
+                  <span className="font-mono-tabular text-[10.5px] text-cyan-300 font-semibold whitespace-nowrap shrink-0">
                     {formatPlayerScaleLabel(config.playerScale)}×
                   </span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <NumericCadInput
                     value={config.playerScale}
                     minValid={MIN_PLAYER_SCALE}

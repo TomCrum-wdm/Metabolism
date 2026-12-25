@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 
 import { TitleAppearanceMode } from '../engine/seedTiles';
+import { ScrubberDockSide } from '../engine/customScrollbar';
 
 type HelpTopic = 'all' | 'camera' | 'radial' | 'sculpt' | 'shortcuts';
 
@@ -30,11 +31,17 @@ const SHORTCUT_ROWS: ReadonlyArray<ShortcutRow> = [
   { keys: 'V / T / K', action: '渲染 / 场图 / 模拟启停', detail: '切换光滑网格与方块体素、热力/应力场及暂停模拟' },
 ];
 
-export const TitleHelpView: React.FC<{ appearanceMode?: TitleAppearanceMode }> = ({
+export const TitleHelpView: React.FC<{
+  appearanceMode?: TitleAppearanceMode;
+  dockSide?: ScrubberDockSide;
+}> = ({
   appearanceMode = 'dark',
+  dockSide = 'top',
 }) => {
   const [topic, setTopic] = useState<HelpTopic>('all');
   const isLight = appearanceMode === 'light';
+  const isRightDock = dockSide === 'right';
+  const edgeMarginCls = isRightDock ? 'ml-auto mr-0' : dockSide === 'left' ? 'mr-auto ml-0' : 'mx-auto';
 
   const showSection = (id: Exclude<HelpTopic, 'all'>) =>
     topic === 'all' || topic === id;
@@ -51,14 +58,20 @@ export const TitleHelpView: React.FC<{ appearanceMode?: TitleAppearanceMode }> =
   const strongClass = isLight ? 'text-slate-950 font-semibold' : 'text-white font-medium';
 
   return (
-    <div data-testid="submenu-help-view" className="max-w-5xl mx-auto w-full space-y-4">
+    <div
+      data-testid="submenu-help-view"
+      data-dock={dockSide}
+      className={`max-w-5xl ${edgeMarginCls} w-full space-y-4`}
+    >
       {/* Functional Category Filter Tabs */}
       <div
         className={`flex flex-wrap items-center justify-between gap-3 pb-3 border-b ${
+          isRightDock ? 'flex-row-reverse' : ''
+        } ${
           isLight ? 'border-slate-300' : 'border-slate-800/80'
         }`}
       >
-        <div className="flex items-center gap-2">
+        <div className={`flex items-center gap-2 ${isRightDock ? 'flex-row-reverse' : ''}`}>
           <HelpCircle className={`w-4 h-4 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
           <h2 className={headingClass}>
             操作指南与功能说明书
@@ -102,8 +115,14 @@ export const TitleHelpView: React.FC<{ appearanceMode?: TitleAppearanceMode }> =
       {/* Help Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {showSection('camera') && (
-          <article className={cardClass}>
+          <article data-scrub-section="01·相机摇杆" className={cardClass}>
             <div className={`flex items-center gap-2 ${isLight ? 'text-sky-700' : 'text-sky-300'}`}>
+              <span
+                data-jump-left-anchor="true"
+                className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-sky-400/60 bg-sky-950/80 text-sky-200 shadow-xs shrink-0"
+              >
+                01
+              </span>
               <Camera className="w-4 h-4 shrink-0" />
               <h3 className={headingClass}>
                 多视角相机与触控微操
@@ -127,8 +146,14 @@ export const TitleHelpView: React.FC<{ appearanceMode?: TitleAppearanceMode }> =
         )}
 
         {showSection('radial') && (
-          <article className={cardClass}>
+          <article data-scrub-section="02·径向圆盘" className={cardClass}>
             <div className={`flex items-center gap-2 ${isLight ? 'text-cyan-700' : 'text-cyan-300'}`}>
+              <span
+                data-jump-left-anchor="true"
+                className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+              >
+                02
+              </span>
               <MousePointerClick className="w-4 h-4 shrink-0" />
               <h3 className={headingClass}>
                 多功能径向圆盘与流畅模式
@@ -156,8 +181,14 @@ export const TitleHelpView: React.FC<{ appearanceMode?: TitleAppearanceMode }> =
         )}
 
         {showSection('sculpt') && (
-          <article className={cardClass}>
+          <article data-scrub-section="03·雕刻流体" className={cardClass}>
             <div className={`flex items-center gap-2 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`}>
+              <span
+                data-jump-left-anchor="true"
+                className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-emerald-400/60 bg-emerald-950/80 text-emerald-200 shadow-xs shrink-0"
+              >
+                03
+              </span>
               <Hammer className="w-4 h-4 shrink-0" />
               <h3 className={headingClass}>
                 地质雕刻、多相流体与测绘
@@ -181,8 +212,14 @@ export const TitleHelpView: React.FC<{ appearanceMode?: TitleAppearanceMode }> =
         )}
 
         {showSection('camera') && (
-          <article className={cardClass}>
+          <article data-scrub-section="04·启动存档" className={cardClass}>
             <div className={`flex items-center gap-2 ${isLight ? 'text-amber-700' : 'text-amber-300'}`}>
+              <span
+                data-jump-left-anchor="true"
+                className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-amber-400/60 bg-amber-950/80 text-amber-200 shadow-xs shrink-0"
+              >
+                04
+              </span>
               <Compass className="w-4 h-4 shrink-0" />
               <h3 className={headingClass}>
                 零负载启动与本地存档管理
@@ -205,6 +242,7 @@ export const TitleHelpView: React.FC<{ appearanceMode?: TitleAppearanceMode }> =
       {/* Keyboard Shortcuts Table */}
       {showSection('shortcuts') && (
         <div
+          data-scrub-section="05·快捷键"
           className={`rounded-sm border overflow-hidden ${
             isLight ? 'border-slate-300 bg-white shadow-xs' : 'border-slate-800 bg-[#0b111e]'
           }`}
@@ -214,6 +252,12 @@ export const TitleHelpView: React.FC<{ appearanceMode?: TitleAppearanceMode }> =
               isLight ? 'border-slate-200' : 'border-slate-800'
             }`}
           >
+            <span
+              data-jump-left-anchor="true"
+              className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-sky-400/60 bg-sky-950/80 text-sky-200 shadow-xs shrink-0"
+            >
+              05
+            </span>
             <Keyboard className={`w-4 h-4 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-400'}`} />
             <h3 className={headingClass}>
               常用桌面快捷键一览

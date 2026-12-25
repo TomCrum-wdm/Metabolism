@@ -37,8 +37,18 @@ html[data-ts-no-gestures='true'] body {
 }
 
 html[data-ts-no-zoom='true'] body,
-html[data-ts-no-gestures='true'] body {
+html[data-ts-no-gestures='true'][data-ts-no-zoom='true'] body {
   touch-action: manipulation;
+}
+
+html[data-ts-smooth-zoom='true'] body {
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
+html[data-ts-ui-zoom-active='true'] [data-ts-ui-zoom-layer='true'] {
+  transform: scale(var(--ts-ui-zoom-scale, 1));
+  transform-origin: center center;
+  will-change: transform;
 }
 
 html[data-ts-fluid-radial='true'] [data-radial-pull='true'],
@@ -325,5 +335,124 @@ html[data-ts-remote-focus='true'] #root select:focus-visible {
   box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.28) !important;
 }
 
+/* Global Gamepad Spatial UI Focus Indicator (works even on tabIndex=-1 zero-margin buttons) */
+#root [data-gp-focused='true'] {
+  position: relative;
+  z-index: 60 !important;
+  outline: 2.5px solid #f59e0b !important;
+  outline-offset: 1px !important;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.36), 0 0 14px rgba(251, 191, 36, 0.55) !important;
+  filter: brightness(1.22) !important;
+}
 
+/* Scroll Jump Tracking Mode: 'left_anchor_slide'
+ * Animates ONLY the leftmost icon or index number inside each tile / section heading on sudden jumps,
+ * smoothly sliding into place without any jarring bounce or disturbance to surrounding content. */
+@keyframes ts-left-anchor-slide-down-a {
+  0% {
+    transform: translate3d(0, -18px, 0);
+    opacity: 0.35;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes ts-left-anchor-slide-down-b {
+  0% {
+    transform: translate3d(0, -18px, 0);
+    opacity: 0.35;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes ts-left-anchor-slide-up-a {
+  0% {
+    transform: translate3d(0, 18px, 0);
+    opacity: 0.35;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes ts-left-anchor-slide-up-b {
+  0% {
+    transform: translate3d(0, 18px, 0);
+    opacity: 0.35;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-0'] [data-jump-left-anchor='true'],
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-0'] [data-scrub-section] [data-jump-left-anchor='true'],
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-0'] [data-scrub-section] > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-0'] [data-scrub-section] > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-0'] [data-scrub-section] > div:first-child > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-0'] [data-scrub-section] > div:first-child > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-0'] [data-scrub-section] > div:first-child > div:first-child > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-0'] [data-scrub-section] > div:first-child > div:first-child > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-0'] [data-scrub-section] > div:first-child > div:first-child > div:first-child > span.font-mono-tabular:first-child {
+  display: inline-flex;
+  will-change: transform, opacity;
+  animation: ts-left-anchor-slide-down-a 550ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-1'] [data-jump-left-anchor='true'],
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-1'] [data-scrub-section] [data-jump-left-anchor='true'],
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-1'] [data-scrub-section] > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-1'] [data-scrub-section] > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-1'] [data-scrub-section] > div:first-child > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-1'] [data-scrub-section] > div:first-child > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-1'] [data-scrub-section] > div:first-child > div:first-child > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-1'] [data-scrub-section] > div:first-child > div:first-child > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='forward-1'] [data-scrub-section] > div:first-child > div:first-child > div:first-child > span.font-mono-tabular:first-child {
+  display: inline-flex;
+  will-change: transform, opacity;
+  animation: ts-left-anchor-slide-down-b 550ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-0'] [data-jump-left-anchor='true'],
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-0'] [data-scrub-section] [data-jump-left-anchor='true'],
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-0'] [data-scrub-section] > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-0'] [data-scrub-section] > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-0'] [data-scrub-section] > div:first-child > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-0'] [data-scrub-section] > div:first-child > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-0'] [data-scrub-section] > div:first-child > div:first-child > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-0'] [data-scrub-section] > div:first-child > div:first-child > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-0'] [data-scrub-section] > div:first-child > div:first-child > div:first-child > span.font-mono-tabular:first-child {
+  display: inline-flex;
+  will-change: transform, opacity;
+  animation: ts-left-anchor-slide-up-a 550ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-1'] [data-jump-left-anchor='true'],
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-1'] [data-scrub-section] [data-jump-left-anchor='true'],
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-1'] [data-scrub-section] > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-1'] [data-scrub-section] > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-1'] [data-scrub-section] > div:first-child > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-1'] [data-scrub-section] > div:first-child > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-1'] [data-scrub-section] > div:first-child > div:first-child > span.font-mono-tabular:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-1'] [data-scrub-section] > div:first-child > div:first-child > svg.lucide:first-child,
+#root [data-jump-tracking='left_anchor_slide'][data-jump-slide='backward-1'] [data-scrub-section] > div:first-child > div:first-child > div:first-child > span.font-mono-tabular:first-child {
+  display: inline-flex;
+  will-change: transform, opacity;
+  animation: ts-left-anchor-slide-up-b 550ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #root [data-jump-tracking='left_anchor_slide'][data-jump-slide] [data-jump-left-anchor='true'],
+  #root [data-jump-tracking='left_anchor_slide'][data-jump-slide] [data-scrub-section] svg.lucide,
+  #root [data-jump-tracking='left_anchor_slide'][data-jump-slide] [data-scrub-section] span.font-mono-tabular {
+    animation: none !important;
+  }
+}
 

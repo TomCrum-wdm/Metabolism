@@ -143,7 +143,7 @@ export function computeVectorFlightVelocityStep(
   let wy = lookDir[1] * mf + rightDir[1] * mr + upDir[1] * mu;
   let wz = lookDir[2] * mf + rightDir[2] * mr + upDir[2] * mu;
   const wLen = Math.hypot(wx, wy, wz);
-  const thrusting = wLen > 0.02;
+  const thrusting = wLen > 0.005;
 
   let vx = prevVel[0];
   let vy = prevVel[1];
@@ -213,7 +213,7 @@ export function computeXyzOrthoFlightStep(
   let wy = clamp(inputY, -1, 1);
   let wz = clamp(inputZ, -1, 1);
   const wLen = Math.hypot(wx, wy, wz);
-  const thrusting = wLen > 0.02;
+  const thrusting = wLen > 0.005;
 
   let vx = prevVel[0];
   let vy = prevVel[1];

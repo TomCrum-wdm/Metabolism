@@ -326,14 +326,44 @@ import {
   toggleQuickFavoriteId,
 } from './studioWorkspace';
 import {
+  buildSectionStops,
+  clampScrubberStepPx,
+  clampTileIndex,
+  computeCompositeRulerTicks,
   computeDragScrollFromDelta,
   computeExpandedScrollbarThicknessPx,
+  applySmoothScrollImpulse,
+  computeFixedPixelStepOffset,
   computePagedScrollMetrics,
   computeRestingScrollbarThicknessPx,
+  computeScrollJumpCue,
+  computeScrubberMagneticOrbs,
+  computeScrubTargetFromFraction,
+  computeSectionScrubTarget,
   computeSteppedPageOffset,
+  computeTileIndexProgress,
   computeTrackClickPageJump,
+  createSmoothScrollIntegratorState,
+  cycleScrubberStrategy,
+  cycleUiScrollMode,
+  DEFAULT_SMOOTH_SCROLL_PHYSICS,
+  evaluateScrubberDragGesture,
   MAX_SCROLLBAR_CONTENT_RATIO,
+  normalizeScrubberRailPrefs,
+  normalizeSmoothScrollPhysics,
+  parseUiScrollMode,
+  resolveActiveSectionIndex,
+  resolveActiveTileIndexFromOffsets,
+  resolveEffectiveScrollBehavior,
+  resolveJumpTrackingRule,
+  resolveNonAdjacentHueSlot,
   resolvePageTargetOffset,
+  resolveScrubberQuarterTicks,
+  resolveScrubberTrackClickAction,
+  resolveThreeTierPrecisionTicks,
+  resolveTileIndexFromFraction,
+  setSmoothScrollTarget,
+  stepSmoothScrollIntegrator,
 } from './customScrollbar';
 import {
   AUTOSAVE_SLOT_ID,
@@ -437,18 +467,25 @@ import {
   buildSmartSharePayload,
   buildViewportMetaContent,
   clampContextMenuPosition,
+  clampUiZoomScale,
+  computeUiZoomCompensationScale,
+  createSmoothZoomIntegratorState,
   DEFAULT_BROWSER_ADAPT_CONFIG,
   detectBrowserCapabilities,
+  detectBrowserZoomScale,
   isEditableOrSelectableTarget,
   isNoContextMenuTarget,
   resolveBrowserAdaptConfig,
   resolveContextMenuTriggerTiming,
   resolveFullscreenStrategy,
+  resolveUiZoomMode,
+  setSmoothZoomTarget,
   shouldAllowRightClickContextTrigger,
   shouldBlockEdgeSwipeStart,
   shouldBlockViewportMove,
   shouldBlockViewportStartOrWheel,
   shouldSuppressContextMenuForSwipe,
+  stepSmoothZoomIntegrator,
 } from './browserAdapt';
 import {
   computeTapDragAxisValue,
@@ -4429,7 +4466,8 @@ test('AppVersion comparison & remote version manifest parsing handle semver, bui
   });
 
   // 4. Sequential versioning increments patch step by step
-  assert.equal(DEFAULT_APP_VERSION, '0.1.4');
+  assert.equal(DEFAULT_APP_VERSION, '0.1.5');
+  assert.equal(getNextSequentialVersion('0.1.4'), '0.1.5');
   assert.equal(getNextSequentialVersion('0.1.3'), '0.1.4');
   assert.equal(getNextSequentialVersion('0.1.0'), '0.1.1');
   assert.equal(getNextSequentialVersion('v0.1.1'), '0.1.2');
@@ -5782,15 +5820,26 @@ test('Browser precision adaptation: Edge/iOS/PWA capability probing, forced full
   // 1. Default & partial BrowserAdaptConfig resolution
   const def = resolveBrowserAdaptConfig();
   assert.deepEqual(def, DEFAULT_BROWSER_ADAPT_CONFIG);
-  assert.equal(def.disableBrowserZoom, true);
+  assert.equal(def.disableBrowserZoom, false);
+  assert.equal(def.smoothUiZoom, true);
   assert.equal(def.disableTextSelection, true);
   assert.equal(def.customContextMenu, true);
   assert.equal(def.disableBrowserGestures, true);
   assert.equal(def.forceFullscreenFallback, true);
   assert.equal(def.visualViewportLock, true);
 
-  const partial = resolveBrowserAdaptConfig({ disableBrowserZoom: false, customContextMenu: false });
-  assert.equal(partial.disableBrowserZoom, false);
+  assert.equal(resolveUiZoomMode({ disableBrowserZoom: false, smoothUiZoom: true }), 'smooth');
+  assert.equal(resolveUiZoomMode({ disableBrowserZoom: true, smoothUiZoom: true }), 'smooth');
+  assert.equal(resolveUiZoomMode({ disableBrowserZoom: true, smoothUiZoom: false }), 'locked');
+  assert.equal(resolveUiZoomMode({ disableBrowserZoom: false, smoothUiZoom: false }), 'native');
+
+  const partial = resolveBrowserAdaptConfig({
+    disableBrowserZoom: true,
+    smoothUiZoom: false,
+    customContextMenu: false,
+  });
+  assert.equal(partial.disableBrowserZoom, true);
+  assert.equal(partial.smoothUiZoom, false);
   assert.equal(partial.customContextMenu, false);
   assert.equal(partial.forceFullscreenFallback, true);
 
@@ -5837,6 +5886,9 @@ test('Browser precision adaptation: Edge/iOS/PWA capability probing, forced full
   assert.ok(lockedMeta.includes('user-scalable=no'));
   assert.ok(lockedMeta.includes('maximum-scale=1.0'));
   assert.ok(lockedMeta.includes('viewport-fit=cover'));
+  const smoothOverrideMeta = buildViewportMetaContent(true, true);
+  assert.ok(!smoothOverrideMeta.includes('user-scalable=no'));
+  assert.ok(smoothOverrideMeta.includes('viewport-fit=cover'));
   const unlockedMeta = buildViewportMetaContent(false);
   assert.equal(unlockedMeta.includes('user-scalable=no'), false);
 
@@ -5922,6 +5974,7 @@ test('Browser precision adaptation: Edge/iOS/PWA capability probing, forced full
       autoSaveEnabled: true,
       browserAdapt: {
         disableBrowserZoom: true,
+        smoothUiZoom: false,
         disableTextSelection: false,
         customContextMenu: true,
         disableBrowserGestures: true,
@@ -5934,9 +5987,30 @@ test('Browser precision adaptation: Edge/iOS/PWA capability probing, forced full
     assert.equal(reloaded.browserAdapt?.disableTextSelection, false);
     assert.equal(reloaded.browserAdapt?.visualViewportLock, false);
     assert.equal(reloaded.browserAdapt?.disableBrowserZoom, true);
+    assert.equal(reloaded.browserAdapt?.smoothUiZoom, false);
     assert.equal(reloaded.browserAdapt?.fluidRadialDrag, false);
     assert.equal(DEFAULT_BROWSER_ADAPT_CONFIG.fluidRadialDrag, true);
     assert.equal(resolveBrowserAdaptConfig(undefined).fluidRadialDrag, true);
+
+    // Smooth UI zoom browser sync & critically damped integrator tests
+    assert.equal(clampUiZoomScale(0.1), 0.5);
+    assert.equal(clampUiZoomScale(5), 2.5);
+    assert.equal(detectBrowserZoomScale({ visualViewportScale: 1.25, devicePixelRatio: 2, baselineDpr: 2 }), 1.25);
+    assert.equal(detectBrowserZoomScale({ visualViewportScale: 1, devicePixelRatio: 2.5, baselineDpr: 2 }), 1.25);
+    assert.ok(Math.abs(computeUiZoomCompensationScale(1, 1.25) - 0.8) < 1e-4);
+    assert.ok(Math.abs(computeUiZoomCompensationScale(1.25, 1.25) - 1) < 1e-4);
+
+    let zoomState = createSmoothZoomIntegratorState(1.0);
+    zoomState = setSmoothZoomTarget(zoomState, 1.5);
+    assert.equal(zoomState.active, true);
+    let prev = zoomState.position;
+    for (let i = 0; i < 72; i++) {
+      zoomState = stepSmoothZoomIntegrator(zoomState, 1 / 60);
+      assert.ok(zoomState.position >= prev - 1e-3, 'smooth zoom should glide monotonically without big snap back');
+      prev = zoomState.position;
+    }
+    assert.ok(Math.abs(zoomState.position - 1.5) < 0.005, 'smooth zoom should settle cleanly at target');
+    assert.equal(zoomState.active, false);
   } finally {
     if (!hadStorage) {
       delete g.localStorage;
@@ -7406,6 +7480,563 @@ test('Custom paged scrollbar stays <=1% of content width at rest, expands outwar
     maxScroll: m1.maxScroll,
   });
   assert.equal(draggedEnd, 360);
+
+  // 4. Continuous floating mini scrubber mapping: clamping, no-overflow, exact stops & intermediates
+  const scrubNoOv = computeScrubTargetFromFraction(noOv, 0.75);
+  assert.deepEqual(scrubNoOv, {
+    fraction: 0,
+    targetScrollOffset: 0,
+    targetPageIndex: 0,
+    targetPage: 1,
+    progressPercent: 0,
+  });
+
+  const scrubLow = computeScrubTargetFromFraction(m1, -0.4);
+  assert.equal(scrubLow.fraction, 0);
+  assert.equal(scrubLow.targetScrollOffset, 0);
+  assert.equal(scrubLow.targetPage, 1);
+  assert.equal(scrubLow.progressPercent, 0);
+
+  const scrubMid = computeScrubTargetFromFraction(m1, 0.5);
+  assert.equal(scrubMid.fraction, 0.5);
+  assert.equal(scrubMid.targetScrollOffset, 180);
+  assert.equal(scrubMid.targetPageIndex, 1);
+  assert.equal(scrubMid.targetPage, 2);
+  assert.equal(scrubMid.progressPercent, 50);
+
+  const scrubInter = computeScrubTargetFromFraction(m1, 0.85);
+  assert.equal(Math.round(scrubInter.targetScrollOffset), 306);
+  assert.equal(scrubInter.targetPage, 3);
+  assert.equal(scrubInter.progressPercent, 85);
+
+  const scrubHigh = computeScrubTargetFromFraction(m1, 1.8);
+  assert.equal(scrubHigh.fraction, 1);
+  assert.equal(scrubHigh.targetScrollOffset, 360);
+  assert.equal(scrubHigh.targetPage, 3);
+  assert.equal(scrubHigh.progressPercent, 100);
+
+  // 5. Content-block section stops: clamping, sorting, <=2px deduplication, active resolution & scrubbing
+  const stops = buildSectionStops(
+    [
+      { id: 'c', label: '轴位预设', offsetPx: 420 },
+      { id: 'a', label: '摇杆图示', offsetPx: -12 },
+      { id: 'a-dup', label: '重复忽略', offsetPx: 1.5 },
+      { id: 'b', label: '10套方案', offsetPx: 180 },
+      { id: 'd', label: '按键映射', offsetPx: 900 },
+    ],
+    360,
+  );
+  assert.deepEqual(
+    stops.map((s) => ({ id: s.id, offsetPx: s.offsetPx })),
+    [
+      { id: 'a', offsetPx: 0 },
+      { id: 'b', offsetPx: 180 },
+      { id: 'c', offsetPx: 360 },
+    ],
+  );
+  assert.equal(stops[1].fraction, 0.5);
+  assert.equal(stops[2].fraction, 1);
+
+  assert.equal(resolveActiveSectionIndex(stops, 0, 360), 0);
+  assert.equal(resolveActiveSectionIndex(stops, 175, 360), 1);
+  assert.equal(resolveActiveSectionIndex(stops, 358, 360), 2);
+
+  const secScrub = computeSectionScrubTarget(m1, stops, 0.5);
+  assert.equal(secScrub.targetScrollOffset, 180);
+  assert.equal(secScrub.sectionIndex, 1);
+  assert.equal(secScrub.sectionLabel, '10套方案');
+  assert.equal(secScrub.targetPage, 2);
+  assert.equal(secScrub.sectionCount, 3);
+  assert.equal(secScrub.progressPercent, 50);
+
+  const secScrubBottom = computeSectionScrubTarget(m1, stops, 1.2);
+  assert.equal(secScrubBottom.sectionIndex, 2);
+  assert.equal(secScrubBottom.sectionLabel, '轴位预设');
+  assert.equal(secScrubBottom.targetScrollOffset, 360);
+
+  // 6. Start-screen tile index positioning helpers (01..05)
+  assert.equal(clampTileIndex(-2, 5), 0);
+  assert.equal(clampTileIndex(7, 5), 4);
+  assert.equal(clampTileIndex(2.4, 5), 2);
+  assert.equal(resolveTileIndexFromFraction(-0.5, 5), 0);
+  assert.equal(resolveTileIndexFromFraction(0.5, 5), 2);
+  assert.equal(resolveTileIndexFromFraction(1.5, 5), 4);
+  assert.equal(computeTileIndexProgress(0, 5), 0);
+  assert.equal(computeTileIndexProgress(2, 5), 0.5);
+  assert.equal(computeTileIndexProgress(4, 5), 1);
+  assert.equal(resolveActiveTileIndexFromOffsets([0, 120, 240, 360, 480], 0, 480), 0);
+  assert.equal(resolveActiveTileIndexFromOffsets([0, 120, 240, 360, 480], 118, 480), 1);
+  assert.equal(resolveActiveTileIndexFromOffsets([0, 120, 240, 360, 480], 479, 480), 4);
+  assert.equal(resolveActiveTileIndexFromOffsets([0, 120, 240, 360, 480], 0, 0), 0);
+
+  // 7. Low-GPU directional jump continuity cue & instant-by-default scroll behavior
+  const fwdCue = computeScrollJumpCue({
+    fromIndex: 0,
+    toIndex: 3,
+    fromFraction: 0,
+    toFraction: 0.75,
+    totalCount: 5,
+    timestamp: 1000,
+  });
+  assert.ok(fwdCue);
+  assert.equal(fwdCue.direction, 'forward');
+  assert.equal(fwdCue.arrow, '↓');
+  assert.equal(fwdCue.label, '01→04↓');
+  assert.equal(fwdCue.spanStartFraction, 0);
+  assert.equal(fwdCue.spanEndFraction, 0.75);
+
+  const bwdCue = computeScrollJumpCue({
+    fromIndex: 4,
+    toIndex: 1,
+    fromFraction: 1,
+    toFraction: 0.25,
+    totalCount: 5,
+    timestamp: 2000,
+  });
+  assert.ok(bwdCue);
+  assert.equal(bwdCue.direction, 'backward');
+  assert.equal(bwdCue.arrow, '↑');
+  assert.equal(bwdCue.label, '05→02↑');
+  assert.equal(bwdCue.spanStartFraction, 0.25);
+  assert.equal(bwdCue.spanEndFraction, 1);
+
+  assert.equal(
+    computeScrollJumpCue({
+      fromIndex: 2,
+      toIndex: 2,
+      fromFraction: 0.5,
+      toFraction: 0.502,
+      totalCount: 5,
+    }),
+    null,
+  );
+
+  assert.equal(resolveEffectiveScrollBehavior('instant', false), 'auto');
+  assert.equal(resolveEffectiveScrollBehavior('instant', true), 'auto');
+  assert.equal(resolveEffectiveScrollBehavior('smooth', false), 'smooth');
+  assert.equal(resolveEffectiveScrollBehavior('smooth', true), 'auto');
+
+  // 8. Multi-dock scrubber rail prefs, continuous fixed-pixel scrolling, and fused quarter/tile ruler
+  assert.equal(clampScrubberStepPx(2), 8);
+  assert.equal(clampScrubberStepPx(1200), 640);
+  assert.equal(clampScrubberStepPx(96.4), 96);
+
+  const normalizedPrefs = normalizeScrubberRailPrefs({
+    dockSide: 'right',
+    scrollStrategy: 'continuous_px',
+    jumpTrackingMode: 'left_anchor_slide',
+    stepPx: 120,
+    showPercentTicks: true,
+    showTileTicks: true,
+    showQuarterLabels: false,
+  });
+  assert.equal(normalizedPrefs.dockSide, 'right');
+  assert.equal(normalizedPrefs.scrollStrategy, 'continuous_px');
+  assert.equal(normalizedPrefs.jumpTrackingMode, 'left_anchor_slide');
+  assert.equal(normalizedPrefs.stepPx, 120);
+  assert.equal(normalizedPrefs.showQuarterLabels, false);
+
+  const fallbackJumpPrefs = normalizeScrubberRailPrefs({
+    jumpTrackingMode: 'invalid' as any,
+  });
+  assert.equal(fallbackJumpPrefs.jumpTrackingMode, 'left_anchor_slide');
+
+  const seamRule = resolveJumpTrackingRule('seam_banner');
+  assert.equal(seamRule.showSeamAndBannerCues, true);
+  assert.equal(seamRule.animateLeftAnchorOnly, false);
+
+  const leftSlideRule = resolveJumpTrackingRule('left_anchor_slide');
+  assert.equal(leftSlideRule.showSeamAndBannerCues, false);
+  assert.equal(leftSlideRule.animateLeftAnchorOnly, true);
+
+  const offRule = resolveJumpTrackingRule('off');
+  assert.equal(offRule.showSeamAndBannerCues, false);
+  assert.equal(offRule.animateLeftAnchorOnly, false);
+
+  assert.equal(computeFixedPixelStepOffset(100, 500, 1, 96), 196);
+  assert.equal(computeFixedPixelStepOffset(460, 500, 1, 96), 500);
+  assert.equal(computeFixedPixelStepOffset(40, 500, -1, 96), 0);
+
+  const quarters = resolveScrubberQuarterTicks();
+  assert.deepEqual(
+    quarters.filter((q) => q.isMajor).map((q) => q.percent),
+    [0, 25, 50, 75, 100],
+  );
+
+  const composite = computeCompositeRulerTicks({
+    progress: 0.505,
+    viewportSpanFraction: 0.25,
+    tileStops: [
+      { id: 'worlds', label: '01·星球', fraction: 0 },
+      { id: 'settings', label: '02·设置', fraction: 0.25 },
+      { id: 'browser', label: '03·适配', fraction: 0.5 },
+      { id: 'help', label: '04·帮助', fraction: 0.75 },
+      { id: 'fullscreen', label: '05·全屏', fraction: 1 },
+    ],
+    activeIndex: 2,
+    jumpCue: fwdCue,
+  });
+  assert.equal(composite.nearestQuarterPercent, 50);
+  assert.ok(Math.abs(composite.viewportStartFraction - 0.505 * 0.75) < 0.001);
+  assert.ok(Math.abs(composite.viewportEndFraction - (0.505 * 0.75 + 0.25)) < 0.001);
+  assert.equal(composite.tileMarkers.length, 5);
+  assert.equal(composite.tileMarkers[0].isOrigin, true);
+  assert.equal(composite.tileMarkers[2].active, true);
+  assert.equal(composite.tileMarkers[3].isTarget, true);
+  assert.equal(composite.tileMarkers[2].overlapsViewport, true);
+  assert.ok(composite.tileMarkers[2].overlapRatio > 0);
+  assert.equal(composite.tileMarkers[0].overlapsViewport, false);
+
+  // 9. Proportional section range bands + continuous_px track-click fixed-pixel resolution
+  const proportionalStops = buildSectionStops(
+    [
+      { id: 'hero', label: '01·主舱', offsetPx: 0, spanPx: 500 },
+      { id: 'cfg', label: '02·配置', offsetPx: 500, spanPx: 250 },
+      { id: 'foot', label: '03·启程', offsetPx: 750, spanPx: 250 },
+    ],
+    750,
+    1000,
+  );
+  assert.equal(proportionalStops.length, 3);
+  assert.equal(proportionalStops[0].startFraction, 0);
+  assert.equal(proportionalStops[0].endFraction, 0.5);
+  assert.equal(proportionalStops[1].startFraction, 0.5);
+  assert.equal(proportionalStops[1].endFraction, 0.75);
+  assert.equal(proportionalStops[2].startFraction, 0.75);
+  assert.equal(proportionalStops[2].endFraction, 1);
+
+  const clickFwdPx = resolveScrubberTrackClickAction({
+    clickFraction: 0.9,
+    currentProgress: 0.25,
+    strategy: 'continuous_px',
+    currentScrollPos: 200,
+    maxScroll: 1000,
+    stepPx: 96,
+  });
+  assert.equal(clickFwdPx.action, 'step_px');
+  assert.equal(clickFwdPx.delta, 1);
+  assert.equal(clickFwdPx.targetOffsetPx, 296);
+
+  const clickBackPx = resolveScrubberTrackClickAction({
+    clickFraction: 0.1,
+    currentProgress: 0.5,
+    strategy: 'continuous_px',
+    currentScrollPos: 500,
+    maxScroll: 1000,
+    stepPx: 96,
+  });
+  assert.equal(clickBackPx.action, 'step_px');
+  assert.equal(clickBackPx.delta, -1);
+  assert.equal(clickBackPx.targetOffsetPx, 404);
+
+  const clickSnapJump = resolveScrubberTrackClickAction({
+    clickFraction: 0.8,
+    currentProgress: 0.2,
+    strategy: 'snap_tile',
+    currentScrollPos: 200,
+    maxScroll: 1000,
+    stepPx: 96,
+  });
+  assert.equal(clickSnapJump.action, 'scrub_fraction');
+  assert.equal(clickSnapJump.targetFraction, 0.8);
+  assert.equal(clickSnapJump.targetOffsetPx, 800);
+
+  // 10. Four visual variants, 3-tier precision ticks (25%/10%/2.5%), non-adjacent hue separation, and multi-axis gestures
+  for (const variant of ['standard', 'compact', 'fullwidth', 'ruler'] as const) {
+    const vp = normalizeScrubberRailPrefs({ variant, gestureModeSwitch: false });
+    assert.equal(vp.variant, variant);
+    assert.equal(vp.gestureModeSwitch, false);
+  }
+
+  const threeTier = resolveThreeTierPrecisionTicks();
+  assert.equal(threeTier.length, 41); // 0%..100% every 2.5%
+  assert.deepEqual(
+    threeTier.filter((t) => t.tier === 'major').map((t) => t.percent),
+    [0, 25, 50, 75, 100],
+  );
+  assert.deepEqual(
+    threeTier.filter((t) => t.tier === 'medium').map((t) => t.percent),
+    [10, 20, 30, 40, 60, 70, 80, 90],
+  );
+  assert.equal(threeTier.filter((t) => t.tier === 'minor').length, 28);
+
+  // Adjacent band hue separation across 5 slots (including wrap-around 4 -> 0) must stay >= 72 deg
+  for (let i = 0; i < 6; i++) {
+    const cur = resolveNonAdjacentHueSlot(i);
+    const nxt = resolveNonAdjacentHueSlot(i + 1);
+    assert.notEqual(cur.slotId, nxt.slotId);
+    const rawDiff = Math.abs(cur.hueDeg - nxt.hueDeg);
+    const circDiff = Math.min(rawDiff, 360 - rawDiff);
+    assert.ok(circDiff >= 72, `Expected circular hue separation >=72 deg between ${cur.slotId} and ${nxt.slotId}, got ${circDiff}`);
+  }
+  assert.equal(composite.precisionTicks.length, 41);
+  assert.notEqual(composite.tileMarkers[0].bandColorSlot, composite.tileMarkers[1].bandColorSlot);
+  assert.notEqual(composite.tileMarkers[1].bandColorSlot, composite.tileMarkers[2].bandColorSlot);
+
+  const nonPrefixedComposite = computeCompositeRulerTicks({
+    progress: 0.4,
+    viewportSpanFraction: 0.25,
+    tileStops: [
+      { id: 's1', label: '摇杆图示', fraction: 0 },
+      { id: 's2', label: '10套方案', fraction: 0.35 },
+      { id: 's3', label: '直推诊断', fraction: 0.7 },
+    ],
+    activeIndex: 1,
+  });
+  assert.deepEqual(
+    nonPrefixedComposite.tileMarkers.map((m) => m.indexNum),
+    ['01', '02', '03'],
+  );
+  assert.deepEqual(
+    nonPrefixedComposite.tileMarkers.map((m) => m.shortLabel),
+    ['摇杆图示', '10套方案', '直推诊断'],
+  );
+
+  // Multi-axis gesture arbiter: longitudinal scrubbing locks primary axis; orthogonal swipe cycles strategy
+  const deadzone = evaluateScrubberDragGesture({
+    dx: 2,
+    dy: 3,
+    isVerticalRail: true,
+    gestureModeSwitchEnabled: true,
+    currentMode: 'undecided',
+    currentStrategy: 'snap_tile',
+  });
+  assert.equal(deadzone.nextMode, 'undecided');
+
+  const verticalScrub = evaluateScrubberDragGesture({
+    dx: 3,
+    dy: 14,
+    isVerticalRail: true,
+    gestureModeSwitchEnabled: true,
+    currentMode: 'undecided',
+    currentStrategy: 'snap_tile',
+  });
+  assert.equal(verticalScrub.nextMode, 'scrubbing');
+  assert.equal(verticalScrub.previewStrategy, null);
+
+  // Non-orb-side perpendicular movement ALWAYS stays scrubbing (even far past the rail)
+  const nonOrbSideTopPullUp = evaluateScrubberDragGesture({
+    dx: 4,
+    dy: -260,
+    isVerticalRail: false,
+    gestureModeSwitchEnabled: true,
+    currentMode: 'scrubbing',
+    currentStrategy: 'snap_tile',
+    dockSide: 'top',
+    orbDistancePx: 720,
+  });
+  assert.equal(nonOrbSideTopPullUp.nextMode, 'scrubbing');
+  assert.equal(nonOrbSideTopPullUp.previewStrategy, null);
+
+  const nonOrbSideRightPullRight = evaluateScrubberDragGesture({
+    dx: 320,
+    dy: 12,
+    isVerticalRail: true,
+    gestureModeSwitchEnabled: true,
+    currentMode: 'undecided',
+    currentStrategy: 'snap_tile',
+    dockSide: 'right',
+    orbDistancePx: 900,
+  });
+  assert.equal(nonOrbSideRightPullRight.nextMode, 'scrubbing');
+  assert.equal(nonOrbSideRightPullRight.previewStrategy, null);
+
+  // Mid-distance orb-side drag keeps scrubbing until close to the opposite-edge orbs
+  const orbSideTooFar = evaluateScrubberDragGesture({
+    dx: 10,
+    dy: 320,
+    isVerticalRail: false,
+    gestureModeSwitchEnabled: true,
+    currentMode: 'scrubbing',
+    currentStrategy: 'snap_tile',
+    dockSide: 'top',
+    orbDistancePx: 720,
+  });
+  assert.equal(orbSideTooFar.nextMode, 'scrubbing');
+  assert.equal(orbSideTooFar.previewStrategy, null);
+
+  // Approaching close to the opposite-edge orbs switches to gesture_mode_switch
+  const verticalCrossSwipeLeftNearOrbs = evaluateScrubberDragGesture({
+    dx: -640,
+    dy: 4,
+    isVerticalRail: true,
+    gestureModeSwitchEnabled: true,
+    currentMode: 'scrubbing',
+    currentStrategy: 'snap_tile',
+    dockSide: 'right',
+    orbDistancePx: 760,
+  });
+  assert.equal(verticalCrossSwipeLeftNearOrbs.nextMode, 'gesture_mode_switch');
+  assert.equal(verticalCrossSwipeLeftNearOrbs.switchDirection, -1);
+  assert.equal(verticalCrossSwipeLeftNearOrbs.previewStrategy, 'page');
+
+  const horizontalCrossSwipeDownNearOrbs = evaluateScrubberDragGesture({
+    dx: 2,
+    dy: 600,
+    isVerticalRail: false,
+    gestureModeSwitchEnabled: true,
+    currentMode: 'scrubbing',
+    currentStrategy: 'snap_tile',
+    dockSide: 'top',
+    orbDistancePx: 720,
+  });
+  assert.equal(horizontalCrossSwipeDownNearOrbs.nextMode, 'gesture_mode_switch');
+  assert.equal(horizontalCrossSwipeDownNearOrbs.switchDirection, 1);
+  assert.equal(horizontalCrossSwipeDownNearOrbs.previewStrategy, 'continuous_px');
+
+  const cancelledPullBack = evaluateScrubberDragGesture({
+    dx: 6,
+    dy: 4,
+    isVerticalRail: true,
+    gestureModeSwitchEnabled: true,
+    currentMode: 'gesture_mode_switch',
+    currentStrategy: 'continuous_px',
+    dockSide: 'right',
+    orbDistancePx: 760,
+  });
+  assert.equal(cancelledPullBack.nextMode, 'gesture_mode_switch');
+  assert.equal(cancelledPullBack.switchDirection, 0);
+  assert.equal(cancelledPullBack.previewStrategy, null);
+
+  assert.equal(cycleScrubberStrategy('snap_tile', 1), 'continuous_px');
+  assert.equal(cycleScrubberStrategy('continuous_px', 1), 'page');
+  assert.equal(cycleScrubberStrategy('page', 1), 'snap_tile');
+
+  // Bottom rail dragging upward close to top-edge orbs transitions from scrubbing -> gesture_mode_switch
+  const bottomNearTopOrbs = evaluateScrubberDragGesture({
+    dx: 12,
+    dy: -590,
+    isVerticalRail: false,
+    gestureModeSwitchEnabled: true,
+    currentMode: 'scrubbing',
+    currentStrategy: 'snap_tile',
+    dockSide: 'bottom',
+    orbDistancePx: 720,
+  });
+  assert.equal(bottomNearTopOrbs.nextMode, 'gesture_mode_switch');
+
+  // 11. Magnetic 3-orb hemisphere field: edge-flush lines/hemispheres on opposite border expand & reveal text on pointer approach
+  const topOrbPull = computeScrubberMagneticOrbs({
+    anchorX: 400,
+    anchorY: 50,
+    pointerX: 400,
+    pointerY: 794,
+    dockSide: 'top',
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    currentStrategy: 'snap_tile',
+    crossDeltaPx: 744,
+  });
+  assert.equal(topOrbPull.pullDir, 'down');
+  assert.equal(topOrbPull.highlightedStrategy, 'continuous_px');
+  const pxOrb = topOrbPull.orbs.find((o) => o.strategy === 'continuous_px')!;
+  const tileOrb = topOrbPull.orbs.find((o) => o.strategy === 'snap_tile')!;
+  assert.equal(pxOrb.highlighted, true);
+  assert.equal(pxOrb.y, 800);
+  assert.ok(pxOrb.scale > tileOrb.scale && pxOrb.scale >= 1.24);
+  assert.equal(pxOrb.contentOpacity, 1);
+  assert.equal(pxOrb.labelOpacity, 1);
+
+  // Moving diagonally toward the opposite-edge right hemisphere highlights 'page'
+  const topOrbRight = computeScrubberMagneticOrbs({
+    anchorX: 400,
+    anchorY: 50,
+    pointerX: 484,
+    pointerY: 794,
+    dockSide: 'top',
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    currentStrategy: 'snap_tile',
+    crossDeltaPx: 744,
+  });
+  assert.equal(topOrbRight.highlightedStrategy, 'page');
+
+  // Resting at anchor leaves orbs as flush edge lines (scale <= 0.35) with hidden text & labels
+  const cancelAtAnchor = computeScrubberMagneticOrbs({
+    anchorX: 400,
+    anchorY: 50,
+    pointerX: 400,
+    pointerY: 50,
+    dockSide: 'top',
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    currentStrategy: 'snap_tile',
+    crossDeltaPx: 0,
+  });
+  assert.equal(cancelAtAnchor.highlightedStrategy, null);
+  assert.ok(cancelAtAnchor.orbs.every((o) => o.scale <= 0.35));
+  assert.ok(cancelAtAnchor.orbs.every((o) => o.contentOpacity === 0 && o.labelOpacity === 0));
+
+  // Right-docked rail places hemispheres flush on the absolute left edge (x === 0)
+  const rightRailOrbs = computeScrubberMagneticOrbs({
+    anchorX: 1265,
+    anchorY: 400,
+    pointerX: 6,
+    pointerY: 484,
+    dockSide: 'right',
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    currentStrategy: 'snap_tile',
+    crossDeltaPx: -1259,
+  });
+  assert.equal(rightRailOrbs.pullDir, 'left');
+  assert.equal(rightRailOrbs.highlightedStrategy, 'page');
+  assert.ok(rightRailOrbs.orbs.every((o) => o.x === 0));
+
+  // 12. Simulated smooth scroll physics mode (discrete wheel impulse -> acceleration -> velocity/position integration)
+  assert.equal(parseUiScrollMode('simulated'), 'simulated');
+  assert.equal(parseUiScrollMode('unknown'), 'instant');
+  assert.equal(cycleUiScrollMode('instant'), 'simulated');
+  assert.equal(cycleUiScrollMode('simulated'), 'smooth');
+  assert.equal(cycleUiScrollMode('smooth'), 'instant');
+  assert.equal(resolveEffectiveScrollBehavior('simulated', false), 'auto');
+  assert.equal(resolveEffectiveScrollBehavior('simulated', true), 'auto');
+
+  const clampedPhysics = normalizeSmoothScrollPhysics({
+    acceleration: 9999,
+    damping: 1,
+    impulseGain: 10,
+  });
+  assert.equal(clampedPhysics.acceleration, 480);
+  assert.equal(clampedPhysics.damping, 5);
+  assert.equal(clampedPhysics.impulseGain, 2.5);
+
+  // Single discrete 100px mouse wheel tick integrates smoothly without jumping straight to 100px on frame 1
+  let physState = createSmoothScrollIntegratorState(0, 800);
+  physState = applySmoothScrollImpulse(physState, 100, DEFAULT_SMOOTH_SCROLL_PHYSICS);
+  assert.equal(physState.targetPosition, 100);
+  assert.ok(physState.velocity > 0);
+  assert.ok(physState.isMoving);
+
+  const afterFrame1 = stepSmoothScrollIntegrator(physState, 1 / 60, DEFAULT_SMOOTH_SCROLL_PHYSICS);
+  assert.ok(afterFrame1.position > 0 && afterFrame1.position < 100);
+  assert.ok(afterFrame1.isMoving);
+
+  // Rapid second discrete tick stacks momentum cleanly onto both targetPosition and velocity
+  const afterSecondTick = applySmoothScrollImpulse(afterFrame1, 100, DEFAULT_SMOOTH_SCROLL_PHYSICS);
+  assert.equal(afterSecondTick.targetPosition, 200);
+  assert.ok(afterSecondTick.velocity > afterFrame1.velocity);
+
+  // Integrating forward settles precisely at targetPosition with zero residual velocity
+  let settled = afterSecondTick;
+  for (let i = 0; i < 120; i++) {
+    settled = stepSmoothScrollIntegrator(settled, 1 / 60, DEFAULT_SMOOTH_SCROLL_PHYSICS);
+    if (!settled.isMoving) break;
+  }
+  assert.equal(settled.isMoving, false);
+  assert.equal(settled.position, 200);
+  assert.equal(settled.velocity, 0);
+
+  // Boundary clamp prevents overshoot below 0 or beyond maxScroll
+  let overEnd = setSmoothScrollTarget(createSmoothScrollIntegratorState(750, 800), 1200);
+  assert.equal(overEnd.targetPosition, 800);
+  overEnd = applySmoothScrollImpulse(overEnd, 500, DEFAULT_SMOOTH_SCROLL_PHYSICS);
+  for (let i = 0; i < 120; i++) {
+    overEnd = stepSmoothScrollIntegrator(overEnd, 1 / 60, DEFAULT_SMOOTH_SCROLL_PHYSICS);
+    assert.ok(overEnd.position >= 0 && overEnd.position <= 800);
+    if (!overEnd.isMoving) break;
+  }
+  assert.equal(overEnd.position, 800);
 });
 
 test('Genuine multi-viewpoint compound eye lattice, parallax poses, atlas packing, and persistence', () => {
@@ -9908,17 +10539,25 @@ test('Input devices suite: keybinding swap, presets, mouse/wheel/deadzone adapta
   assert.equal(wheel, -200);
 
   // 3. Gamepad radial deadzone rescaling
-  assert.deepEqual(applyRadialDeadzone(0.05, 0.05, 0.15), { x: 0, y: 0, magnitude: 0 });
+  const dzInner = applyRadialDeadzone(0.05, 0.05, 0.15);
+  assert.equal(dzInner.x, 0);
+  assert.equal(dzInner.y, 0);
+  assert.equal(dzInner.normMag, 0);
+  assert.equal(dzInner.inDeadzone, true);
   const dzEdge = applyRadialDeadzone(1, 0, 0.2);
   assert.ok(Math.abs(dzEdge.x - 1) < 1e-6);
-  assert.ok(Math.abs(dzEdge.magnitude - 1) < 1e-6);
+  assert.ok(Math.abs(dzEdge.normMag - 1) < 1e-6);
+  assert.equal(dzEdge.inDeadzone, false);
 
   // 4. Touch layout & Remote helpers
   const touchLeft = resolveTouchConfig({ layout: 'left_handed', padScale: 1.8, hapticFeedback: false });
   assert.equal(touchLeft.layout, 'left_handed');
   assert.equal(touchLeft.padScale, 1.35);
   assert.equal(touchLeft.hapticFeedback, false);
-  assert.match(classifyTouchTestGesture(2, 120), /双指/);
+  assert.match(
+    classifyTouchTestGesture({ pointerCount: 2, movedPx: 120, durationMs: 120, pinchDeltaPx: 20 }),
+    /双指/,
+  );
 
   const remoteCfg = resolveRemoteConfig({ dpadSensitivity: 2.2, okLongPressAction: 'radial', focusRing: false });
   assert.equal(remoteCfg.dpadSensitivity, 2.2);
@@ -9926,6 +10565,414 @@ test('Input devices suite: keybinding swap, presets, mouse/wheel/deadzone adapta
   assert.equal(remoteCfg.focusRing, false);
   assert.equal(matchRemoteButtonFromCode('Enter'), 'ok');
   assert.equal(matchRemoteButtonFromCode('ArrowUp'), 'up');
+});
+
+test('Gamepad HAT D-pad decoding, active pad selection, radial default binding, legacy migration, linear velocity joystick, and spatial UI navigation', async () => {
+  const {
+    applyRadialDeadzone,
+    computeJoystickVelocity,
+    decodeGamepadHatAxis,
+    DEFAULT_GAMEPAD_BUTTON_MAP,
+    findGamepadButtonIdsForRole,
+    pickActiveGamepadCandidate,
+    pickNextSpatialFocusIndex,
+    resolveGamepadConfig,
+  } = await import('./inputDevices');
+
+  // HAT neutral & cardinal directions
+  assert.deepEqual(decodeGamepadHatAxis(3.2857), { up: false, down: false, left: false, right: false });
+  assert.deepEqual(decodeGamepadHatAxis(-1.0), { up: true, down: false, left: false, right: false });
+  assert.deepEqual(decodeGamepadHatAxis(0.143), { up: false, down: true, left: false, right: false });
+  assert.deepEqual(decodeGamepadHatAxis(0.714), { up: false, down: false, left: true, right: false });
+  assert.deepEqual(decodeGamepadHatAxis(-0.429), { up: false, down: false, left: false, right: true });
+
+  // Active pad selection skips phantom idle slot 0 when slot 1 reports input
+  const phantom = { connected: true, index: 0, axes: [0, 0, 0, 0], buttons: [{ pressed: false, value: 0 }] };
+  const active = { connected: true, index: 1, axes: [0, -0.8, 0, 0], buttons: [{ pressed: false, value: 0 }] };
+  assert.equal(pickActiveGamepadCandidate([phantom, active], 0.15, 0)?.index, 1);
+  // Keeps previously active slot 1 when both are idle
+  const activeIdle = { connected: true, index: 1, axes: [0, 0, 0, 0], buttons: [{ pressed: false, value: 0 }] };
+  assert.equal(pickActiveGamepadCandidate([phantom, activeIdle], 0.15, 1)?.index, 1);
+
+  // Default button map includes radial menu on both LT & Select and UI focus toggle on RS
+  assert.deepEqual(findGamepadButtonIdsForRole(DEFAULT_GAMEPAD_BUTTON_MAP, '呼出环形轮盘'), ['LT', 'Select']);
+  assert.deepEqual(findGamepadButtonIdsForRole(DEFAULT_GAMEPAD_BUTTON_MAP, '切换 UI 焦点'), ['RS']);
+
+  // Legacy saved buttonMap without any radial binding auto-migrates Select & LT to open radial wheel
+  const migrated = resolveGamepadConfig({
+    buttonMap: { Select: '平视归正地平线', LT: '精细瞄准 / 悬停' },
+  });
+  assert.equal(migrated.buttonMap.Select, '呼出环形轮盘');
+  assert.equal(migrated.buttonMap.LT, '呼出环形轮盘');
+
+  // Diagonal deadzone normalization never exceeds unit length
+  const diag = applyRadialDeadzone(0.85, 0.85, 0.12);
+  assert.equal(diag.inDeadzone, false);
+  assert.ok(Math.hypot(diag.x, diag.y) <= 1.0001);
+  assert.ok(Math.abs(diag.normMag - 1.0) < 1e-6);
+
+  // Stick power maps strictly linearly to continuous velocity (constant across repeated holds)
+  const idleVel = computeJoystickVelocity(0.05, 0.05, 0.12, 10);
+  assert.equal(idleVel.active, false);
+  assert.equal(idleVel.vx, 0);
+  assert.equal(idleVel.vy, 0);
+  assert.equal(idleVel.power, 0);
+
+  const halfDefl = 0.12 + 0.5 * (1 - 0.12);
+  const halfVel = computeJoystickVelocity(0, -halfDefl, 0.12, 10);
+  assert.equal(halfVel.active, true);
+  assert.ok(Math.abs(halfVel.power - 0.5) < 1e-6);
+  assert.ok(Math.abs(halfVel.vy - -5.0) < 1e-5);
+  assert.ok(Math.abs(halfVel.vx) < 1e-6);
+
+  // 2D spatial navigation over a 2x2 button grid
+  const grid = [
+    { left: 0, top: 0, width: 40, height: 30 }, // 0: top-left
+    { left: 60, top: 0, width: 40, height: 30 }, // 1: top-right
+    { left: 0, top: 50, width: 40, height: 30 }, // 2: bottom-left
+    { left: 60, top: 50, width: 40, height: 30 }, // 3: bottom-right
+  ];
+  assert.equal(pickNextSpatialFocusIndex(grid, 0, 'right'), 1);
+  assert.equal(pickNextSpatialFocusIndex(grid, 0, 'down'), 2);
+  assert.equal(pickNextSpatialFocusIndex(grid, 3, 'left'), 2);
+  assert.equal(pickNextSpatialFocusIndex(grid, 3, 'up'), 1);
+  assert.equal(pickNextSpatialFocusIndex(grid, 0, 'left'), 0);
+});
+
+test('Unified stickCameraControl kernel: axis detection, velocity-bound movement, FPS-independent smoothing, and consistent locked/unlocked camera rotation signs', async () => {
+  const {
+    applyFreeFlightLookRotation,
+    applySurfaceLookRotation,
+    applyTurntableOrbitRotation,
+    combineMoveInputs,
+    computeCameraRelativeMoveVelocity,
+    computePointerLookAngularStep,
+    computeStickLookAngularStep,
+    detectHardwareStickAxes,
+    normalizeStickVector,
+    stepVelocityTowards,
+  } = await import('./stickCameraControl');
+
+  // 1. Non-standard DirectInput/Android Bluetooth trigger-axis detection
+  assert.deepEqual(detectHardwareStickAxes('standard', [0, 0, 0, 0]), {
+    leftX: 0, leftY: 1, rightX: 2, rightY: 3, nonStandardFallback: false,
+  });
+  assert.deepEqual(detectHardwareStickAxes('', [0, 0, -1.0, 0.05, -0.02, -1.0]), {
+    leftX: 0, leftY: 1, rightX: 3, rightY: 4, nonStandardFallback: true,
+  });
+  assert.deepEqual(detectHardwareStickAxes('', [0, 0, 0.1, -1.0, -1.0, 0.05]), {
+    leftX: 0, leftY: 1, rightX: 2, rightY: 5, nonStandardFallback: true,
+  });
+
+  // 2. Circular clamp & linear power -> velocity invariant across diagonals & held ticks
+  const diagStick = normalizeStickVector(0.9, 0.9, 0.12, 1.0);
+  assert.equal(diagStick.active, true);
+  assert.ok(Math.abs(diagStick.power - 1.0) < 1e-6);
+  const velDiag = computeCameraRelativeMoveVelocity(diagStick, [0, 0, -1], [0, 1, 0], 10);
+  assert.ok(Math.abs(velDiag.speed - 10) < 1e-5);
+  assert.ok(velDiag.vx > 0 && velDiag.vz < 0 && Math.abs(velDiag.vy) < 1e-6);
+
+  const half = normalizeStickVector(0, 0.12 + 0.5 * (1 - 0.12), 0.12, 1.0);
+  const velHalf = computeCameraRelativeMoveVelocity(half, [0, 0, -1], [0, 1, 0], 12);
+  assert.ok(Math.abs(velHalf.speed - 6) < 1e-5);
+  assert.ok(Math.abs(velHalf.vz + 6) < 1e-5);
+
+  const merged = combineMoveInputs(0.8, 0.8, 1, 0);
+  assert.ok(merged.power <= 1.0001);
+
+  // 3. Frame-rate independent exponential smoothing (two 1/60 steps === one 1/30 step)
+  const oneBig = stepVelocityTowards([0, 0, 0], [10, 0, 0], true, 12, 16, 1 / 30);
+  const stepA = stepVelocityTowards([0, 0, 0], [10, 0, 0], true, 12, 16, 1 / 60);
+  const stepB = stepVelocityTowards(stepA, [10, 0, 0], true, 12, 16, 1 / 60);
+  assert.ok(Math.abs(oneBig[0] - stepB[0]) < 1e-6);
+
+  // 4. Stick look angular velocity (pure gamepad sens & invertY, independent of mouse)
+  const lookUpRight = normalizeStickVector(0.8, 0.6, 0.05, 1.0);
+  const angNorm = computeStickLookAngularStep(lookUpRight, 1.0, false, 0.016);
+  const angInv = computeStickLookAngularStep(lookUpRight, 1.0, true, 0.016);
+  assert.ok(angNorm.yawRightRad > 0 && angNorm.pitchUpRad > 0);
+  assert.ok(Math.abs(angNorm.pitchUpRad + angInv.pitchUpRad) < 1e-9);
+  const ptrUpRight = computePointerLookAngularStep(20, -15, 1.0, false);
+  assert.ok(ptrUpRight.yawRightRad > 0 && ptrUpRight.pitchUpRad > 0);
+
+  // 5. Locked === Unlocked exact sign agreement for turntable orbit (right turns radial toward camRight -Z)
+  const orbLocked = applyTurntableOrbitRotation(false, [1, 0, 0], [0, 1, 0], 0, 0, 0.2, 0.15);
+  const orbUnlocked = applyTurntableOrbitRotation(true, [1, 0, 0], [0, 1, 0], 0, 0, 0.2, 0.15);
+  assert.ok(orbLocked.radial[2] < 0 && orbUnlocked.radial[2] < 0);
+  assert.ok(orbLocked.radial[1] < 0 && orbUnlocked.radial[1] < 0);
+  assert.ok(Math.hypot(
+    orbLocked.radial[0] - orbUnlocked.radial[0],
+    orbLocked.radial[1] - orbUnlocked.radial[1],
+    orbLocked.radial[2] - orbUnlocked.radial[2],
+  ) < 0.05);
+
+  // 6. Locked === Unlocked exact sign agreement for free-flight FPS (right turns toward +X, up tilts toward +Y)
+  const fpsLocked = applyFreeFlightLookRotation(false, [0, 0, -1], [0, 1, 0], 0, 0, 0.2, 0.15);
+  const fpsUnlocked = applyFreeFlightLookRotation(true, [0, 0, -1], [0, 1, 0], 0, 0, 0.2, 0.15);
+  assert.ok(fpsLocked.forward[0] > 0 && fpsUnlocked.forward[0] > 0);
+  assert.ok(fpsLocked.forward[1] > 0 && fpsUnlocked.forward[1] > 0);
+
+  // 7. Surface look: right turns fwd toward +X; chase cam decreases camPitch when looking UP while FP increases pitch
+  const surfFp = applySurfaceLookRotation([0, 1, 0], [0, 0, -1], 0, 0.2, 0.15, -1.4, 1.4, false);
+  const surfChase = applySurfaceLookRotation([0, 1, 0], [0, 0, -1], 0.2, 0.2, 0.15, -1.4, 1.4, true);
+  assert.ok(surfFp.forward[0] > 0 && surfChase.forward[0] > 0);
+  assert.ok(surfFp.pitchRad > 0);
+  assert.ok(surfChase.pitchRad < 0.2);
+
+  // 8. Latched axis detection must NOT switch axes mid-motion when a stick is slammed to ±1.0
+  const {
+    detectHardwareStickAxesLatched,
+    resetHardwareStickAxisCache,
+    resolveStickAxesForPreset,
+  } = await import('./stickCameraControl');
+  resetHardwareStickAxisCache();
+  const btKey = '1|BT-Pad|6';
+  const idleBt = detectHardwareStickAxesLatched(btKey, '', [0, 0, -1.0, 0.02, -0.01, -1.0]);
+  assert.deepEqual(idleBt, { leftX: 0, leftY: 1, rightX: 3, rightY: 4, nonStandardFallback: true });
+  // Slamming right stick to full tilt (1.0, -1.0) must keep [3, 4] latched
+  const tiltedBt = detectHardwareStickAxesLatched(btKey, '', [0, 0, -1.0, 1.0, -1.0, -1.0]);
+  assert.deepEqual(tiltedBt, { leftX: 0, leftY: 1, rightX: 3, rightY: 4, nonStandardFallback: true });
+  // Manual preset overrides immediately
+  assert.deepEqual(resolveStickAxesForPreset('dual_45', 6), {
+    leftX: 0, leftY: 1, rightX: 4, rightY: 5, nonStandardFallback: true,
+  });
+  assert.deepEqual(resolveStickAxesForPreset('ds_25', 6), {
+    leftX: 0, leftY: 1, rightX: 2, rightY: 5, nonStandardFallback: true,
+  });
+  assert.deepEqual(resolveStickAxesForPreset('standard', 6), {
+    leftX: 0, leftY: 1, rightX: 2, rightY: 3, nonStandardFallback: false,
+  });
+  // Phantom resting trigger on slot 0 must NOT hijack active slot 1 gamepad
+  const { pickActiveGamepadCandidate } = await import('./inputDevices');
+  const chosen = pickActiveGamepadCandidate(
+    [
+      { connected: true, index: 0, id: 'Phantom', mapping: '', axes: [0, 0, -1.0, 0, 0, -1.0], buttons: [] },
+      { connected: true, index: 1, id: 'Real', mapping: 'standard', axes: [0.6, 0, 0, 0], buttons: [] },
+    ],
+    0.12,
+    0,
+  );
+  assert.equal(chosen?.index, 1);
+  // Once slot 1 is preferred and actively held steady, a noisy earlier slot 0 must NOT steal focus
+  const locked = pickActiveGamepadCandidate(
+    [
+      { connected: true, index: 0, id: 'Noisy', mapping: 'standard', axes: [0.5, 0, 0, 0], buttons: [] },
+      { connected: true, index: 1, id: 'Real', mapping: 'standard', axes: [0, -1.0, 0, 0], buttons: [] },
+    ],
+    0.12,
+    1,
+  );
+  assert.equal(locked?.index, 1);
+  resetHardwareStickAxisCache();
+});
+
+test('GamepadMovementControl builds and validates all 10 physical gamepad movement schemes (S01-S10)', async () => {
+  const {
+    GAMEPAD_MOVEMENT_SCHEMES,
+    computePhysicalGamepadMovementStep,
+    resolveGamepadMovementScheme,
+    stepGamepadMovementScheme,
+  } = await import('./gamepadMovementControl');
+  const { resolveGamepadConfig } = await import('./inputDevices');
+  const { stepVelocityTowards } = await import('./stickCameraControl');
+
+  assert.equal(GAMEPAD_MOVEMENT_SCHEMES.length, 10);
+  const ids = GAMEPAD_MOVEMENT_SCHEMES.map((s) => s.id);
+  assert.deepEqual(ids, ['S01', 'S02', 'S03', 'S04', 'S05', 'S06', 'S07', 'S08', 'S09', 'S10']);
+  assert.equal(resolveGamepadMovementScheme('S05'), 'S05');
+  assert.equal(resolveGamepadMovementScheme('unknown'), 'S01');
+  assert.equal(stepGamepadMovementScheme('S01', -1), 'S10');
+  assert.equal(stepGamepadMovementScheme('S10', 1), 'S01');
+
+  const cfg = resolveGamepadConfig({ movementScheme: 'S04' });
+  assert.equal(cfg.movementScheme, 'S04');
+
+  // Every scheme (S01-S10) must maintain steady forward velocity without stalling over 120 frames
+  const slopedNormal: [number, number, number] = [0, Math.cos(0.42), Math.sin(0.42)];
+  for (const scheme of ids) {
+    let vel: [number, number, number] = [0, 0, 0];
+    let posZ = 0;
+    let bodyFwd: [number, number, number] = [0, 0, -1];
+    let minSpeedAfterWarmup = Infinity;
+
+    for (let f = 0; f < 120; f++) {
+      const res = computePhysicalGamepadMovementStep({
+        scheme,
+        inputX: 0,
+        inputY: 1,
+        rawX: 0,
+        rawY: 1,
+        deadzone: 0.12,
+        maxWalkSpeed: 6.0,
+        dt: 1 / 60,
+        grounded: true,
+        walkPhase: f * 0.15,
+        camPitchRad: 0.35,
+        up: [0, 1, 0],
+        surfaceNormal: slopedNormal,
+        explorerCamFwd: [0, 0, -1],
+        liveCameraForward: [0, -0.3, -0.95],
+        playerFwd: bodyFwd,
+      });
+      assert.equal(res.active, true, `${scheme} should stay active during steady push`);
+      if (res.desiredBodyFwd) {
+        bodyFwd = res.desiredBodyFwd;
+      }
+      const dMag = Math.hypot(
+        res.directDisplacement[0],
+        res.directDisplacement[1],
+        res.directDisplacement[2],
+      );
+      if (dMag > 0) {
+        posZ += res.directDisplacement[2];
+        vel = res.targetVel;
+      } else {
+        vel = stepVelocityTowards(vel, res.targetVel, res.active, res.accelRate, res.brakeRate, 1 / 60);
+        posZ += vel[2] * (1 / 60);
+      }
+      if (f >= 25) {
+        const sp = Math.hypot(vel[0], vel[1], vel[2]);
+        if (sp < minSpeedAfterWarmup) minSpeedAfterWarmup = sp;
+      }
+    }
+
+    assert.ok(
+      minSpeedAfterWarmup > 4.5,
+      `${scheme} stalled during 120-frame steady forward hold (minSpeed=${minSpeedAfterWarmup.toFixed(3)})`,
+    );
+    assert.ok(posZ < -2.0, `${scheme} did not displace continuously forward (posZ=${posZ.toFixed(3)})`);
+  }
+
+  // Verify mathematical specialization of distinct schemes:
+  // S01 follows liveCameraForward (+X) even when explorerCamFwd points (-Z)
+  const s01 = computePhysicalGamepadMovementStep({
+    scheme: 'S01',
+    inputX: 0,
+    inputY: 1,
+    rawX: 0,
+    rawY: 1,
+    deadzone: 0.12,
+    maxWalkSpeed: 6.0,
+    dt: 1 / 60,
+    grounded: true,
+    walkPhase: 0,
+    camPitchRad: 0.2,
+    up: [0, 1, 0],
+    surfaceNormal: [0, 1, 0],
+    explorerCamFwd: [0, 0, -1],
+    liveCameraForward: [0.95, -0.3, 0],
+    playerFwd: [0, 0, -1],
+  });
+  assert.ok(s01.targetVel[0] > 5.5 && Math.abs(s01.targetVel[2]) < 0.01);
+
+  // S03 stays strictly orthogonal to tilted surfaceNormal (slope tangent projection)
+  const s03 = computePhysicalGamepadMovementStep({
+    scheme: 'S03',
+    inputX: 0,
+    inputY: 1,
+    rawX: 0,
+    rawY: 1,
+    deadzone: 0.12,
+    maxWalkSpeed: 6.0,
+    dt: 1 / 60,
+    grounded: true,
+    walkPhase: 0,
+    camPitchRad: 0.2,
+    up: [0, 1, 0],
+    surfaceNormal: slopedNormal,
+    explorerCamFwd: [0, 0, -1],
+    liveCameraForward: [0, 0, -1],
+    playerFwd: [0, 0, -1],
+  });
+  const s03DotN =
+    s03.targetVel[0] * slopedNormal[0] +
+    s03.targetVel[1] * slopedNormal[1] +
+    s03.targetVel[2] * slopedNormal[2];
+  assert.ok(Math.abs(s03DotN) < 1e-6 && s03.useSurfaceTangent === true);
+
+  // S05 turns body forward when pushing right even if throttle Y is 0
+  const s05 = computePhysicalGamepadMovementStep({
+    scheme: 'S05',
+    inputX: 1,
+    inputY: 0,
+    rawX: 1,
+    rawY: 0,
+    deadzone: 0.12,
+    maxWalkSpeed: 6.0,
+    dt: 0.1,
+    grounded: true,
+    walkPhase: 0,
+    camPitchRad: 0.2,
+    up: [0, 1, 0],
+    surfaceNormal: [0, 1, 0],
+    explorerCamFwd: [0, 0, -1],
+    liveCameraForward: [0, 0, -1],
+    playerFwd: [0, 0, -1],
+  });
+  assert.ok(s05.desiredBodyFwd && s05.desiredBodyFwd[0] > 0.2);
+
+  // S06 produces camera yaw carve when pushing right diagonally
+  const s06 = computePhysicalGamepadMovementStep({
+    scheme: 'S06',
+    inputX: 0.8,
+    inputY: 0.6,
+    rawX: 0.8,
+    rawY: 0.6,
+    deadzone: 0.12,
+    maxWalkSpeed: 6.0,
+    dt: 1 / 60,
+    grounded: true,
+    walkPhase: 0,
+    camPitchRad: 0.2,
+    up: [0, 1, 0],
+    surfaceNormal: [0, 1, 0],
+    explorerCamFwd: [0, 0, -1],
+    liveCameraForward: [0, 0, -1],
+    playerFwd: [0, 0, -1],
+  });
+  assert.ok(s06.camYawDeltaRad < 0);
+
+  // S07 ignores rotated camera (+X) and still walks fixed compass North (-Z)
+  const s07 = computePhysicalGamepadMovementStep({
+    scheme: 'S07',
+    inputX: 0,
+    inputY: 1,
+    rawX: 0,
+    rawY: 1,
+    deadzone: 0.12,
+    maxWalkSpeed: 6.0,
+    dt: 1 / 60,
+    grounded: true,
+    walkPhase: 0,
+    camPitchRad: 0.2,
+    up: [0, 1, 0],
+    surfaceNormal: [0, 1, 0],
+    explorerCamFwd: [1, 0, 0],
+    liveCameraForward: [1, 0, 0],
+    playerFwd: [1, 0, 0],
+  });
+  assert.ok(s07.targetVel[2] < -5.8 && Math.abs(s07.targetVel[0]) < 1e-6);
+
+  // S08 diagonal corner compensation reaches high target speed even for 0.68 diagonal raw stick
+  const s08 = computePhysicalGamepadMovementStep({
+    scheme: 'S08',
+    inputX: 0.6,
+    inputY: 0.6,
+    rawX: 0.68,
+    rawY: 0.68,
+    deadzone: 0.12,
+    maxWalkSpeed: 6.0,
+    dt: 1 / 60,
+    grounded: true,
+    walkPhase: 0,
+    camPitchRad: 0.2,
+    up: [0, 1, 0],
+    surfaceNormal: [0, 1, 0],
+    explorerCamFwd: [0, 0, -1],
+    liveCameraForward: [0, 0, -1],
+    playerFwd: [0, 0, -1],
+  });
+  assert.ok(s08.speed > 5.0);
 });
 
 

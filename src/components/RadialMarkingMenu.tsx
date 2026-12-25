@@ -88,6 +88,7 @@ interface RadialMarkingMenuProps {
     opts?: { keepGestureActive?: boolean; recenterAtPointer?: boolean },
   ) => void;
   onRegisterGestureCallbacks?: (cbs: RadialGestureCallbacks | null) => void;
+  onRegisterGamepadConfirm?: (fn: (() => boolean) | null) => void;
   onReleaseGesturePin: () => void;
   onClose: () => void;
 }
@@ -212,6 +213,7 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
   onToggleFluidRadialDrag,
   onSwitchGroup,
   onRegisterGestureCallbacks,
+  onRegisterGamepadConfirm,
   onReleaseGesturePin,
   terrainRenderMode,
   smoothMeshAlgorithm,
@@ -384,6 +386,28 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
     });
     return () => onRegisterGestureCallbacks(null);
   }, [onRegisterGestureCallbacks]);
+
+  useEffect(() => {
+    if (!onRegisterGamepadConfirm) return;
+    onRegisterGamepadConfirm(() => {
+      const { state: s, sectors: list, activeDeadzone: dz } = latestRef.current;
+      if (!s || list.length === 0) return false;
+      const res = resolveRadialSelection(
+        s.pointerX,
+        s.pointerY,
+        s.centerX,
+        s.centerY,
+        list.length,
+        dz,
+      );
+      if (res.index >= 0 && list[res.index]) {
+        executeSectorRef.current(list[res.index]);
+        return true;
+      }
+      return false;
+    });
+    return () => onRegisterGamepadConfirm(null);
+  }, [onRegisterGamepadConfirm]);
 
   // Continuous fluid sub-ring drill-down: sweep across outer rim or dwell 220ms on a `sub:*` sector without releasing
   const hoveredSectorId = selection.index >= 0 ? sectors[selection.index]?.id ?? null : null;
@@ -696,10 +720,14 @@ export const RadialMarkingMenu: React.FC<RadialMarkingMenuProps> = ({
       >
         <span>
           {activeSector
-            ? `${GROUP_TITLE[state.group]} · ${activeSector.label}`
-            : state.trigger === 'fluid_drag'
-              ? `${GROUP_TITLE[state.group]} · 流畅拖向目标松手即生效`
-              : `${GROUP_TITLE[state.group]}（滑动松手或点选）`}
+            ? state.trigger === 'gamepad'
+              ? `${GROUP_TITLE[state.group]} · ${activeSector.label} ([A] 确认)`
+              : `${GROUP_TITLE[state.group]} · ${activeSector.label}`
+            : state.trigger === 'gamepad'
+              ? `${GROUP_TITLE[state.group]} · 摇杆/十字键选区 · [A]确认 [B]关闭 [LB/RB]切盘`
+              : state.trigger === 'fluid_drag'
+                ? `${GROUP_TITLE[state.group]} · 流畅拖向目标松手即生效`
+                : `${GROUP_TITLE[state.group]}（滑动松手或点选）`}
         </span>
         {!state.gestureActive && (
           <button

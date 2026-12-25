@@ -29,6 +29,7 @@ import {
   resolveTouchConfig,
   TouchAdaptationConfig,
 } from '../engine/inputDevices';
+import { normalizeStickVector } from '../engine/stickCameraControl';
 import { CameraMode } from '../engine/webgpuScene';
 
 interface TouchControlsOverlayProps {
@@ -196,6 +197,10 @@ const HybridZoomSlider: React.FC<HybridZoomSliderProps> = ({ onZoomDelta, compac
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={(e) => {
+        if (pointerIdRef.current !== e.pointerId) return;
+        resetSlider();
+      }}
+      onLostPointerCapture={(e) => {
         if (pointerIdRef.current !== e.pointerId) return;
         resetSlider();
       }}
@@ -744,7 +749,8 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
         dy *= s;
       }
       setKnobOffset({ x: dx, y: dy });
-      onJoystickMove(dx / maxRadius, -dy / maxRadius);
+      const sample = normalizeStickVector(dx / maxRadius, -dy / maxRadius, 0.06, 1.0);
+      onJoystickMove(sample.x, sample.y);
     },
     [onJoystickMove],
   );
@@ -849,6 +855,10 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
           releaseStick();
         }}
         onPointerCancel={(e) => {
+          if (activePointerId.current !== e.pointerId) return;
+          releaseStick();
+        }}
+        onLostPointerCapture={(e) => {
           if (activePointerId.current !== e.pointerId) return;
           releaseStick();
         }}
@@ -998,6 +1008,10 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
               releaseLookPad();
             }}
             onPointerCancel={(e) => {
+              if (lookPointerId.current !== e.pointerId) return;
+              releaseLookPad();
+            }}
+            onLostPointerCapture={(e) => {
               if (lookPointerId.current !== e.pointerId) return;
               releaseLookPad();
             }}

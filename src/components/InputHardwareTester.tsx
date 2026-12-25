@@ -19,8 +19,9 @@ import {
   DEFAULT_KEY_BINDINGS,
   EMPTY_GAMEPAD_SNAPSHOT,
   formatKeyCodeShort,
+  GAMEPAD_BUTTON_ROLE_OPTIONS,
   GamepadAdaptationConfig,
-  GamepadLiveSnapshot,
+  GamepadRuntimeDiagnostics,
   KEY_BINDING_ACTIONS,
   KEYBOARD_BINDING_PRESETS,
   KEYBOARD_VISUAL_ROWS,
@@ -34,9 +35,20 @@ import {
   resolveMouseConfig,
   resolveRemoteConfig,
   resolveTouchConfig,
+  StandardGamepadSnapshot,
   TouchAdaptationConfig,
   triggerGamepadVibration,
 } from '../engine/inputDevices';
+import {
+  GAMEPAD_MOVEMENT_SCHEMES,
+  resolveGamepadMovementScheme,
+  stepGamepadMovementScheme,
+} from '../engine/gamepadMovementControl';
+import {
+  computeStickLookAngularStep,
+  resetHardwareStickAxisCache,
+  STICK_AXIS_PRESET_OPTIONS,
+} from '../engine/stickCameraControl';
 
 function isTypingElement(el: Element | null): boolean {
   if (!el) return false;
@@ -213,9 +225,9 @@ export const KeyboardHardwareTester: React.FC<KeyboardHardwareTesterProps> = ({
   };
 
   return (
-    <div data-testid="keyboard-hardware-tester" className="space-y-3">
+    <div data-testid="keyboard-hardware-tester" className="space-y-1">
       {/* Preset & Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
         <div className="flex items-center gap-1.5">
           <Keyboard className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
           <span className="font-semibold text-white">键盘硬件交互模型与实时测试</span>
@@ -265,9 +277,18 @@ export const KeyboardHardwareTester: React.FC<KeyboardHardwareTesterProps> = ({
       </div>
 
       {/* Interactive 65% Mechanical Keyboard Hardware Chassis */}
-      <div className="rounded-sm border border-slate-700/80 bg-[#050810] p-2.5 shadow-inner space-y-2">
+      <div
+        data-scrub-section="01·键盘图示"
+        className="rounded-xs border border-slate-700/80 bg-[#050810] p-1 shadow-inner space-y-1"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
           <div className="flex items-center gap-2 font-mono-tabular">
+            <span
+              data-jump-left-anchor="true"
+              className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+            >
+              01
+            </span>
             <span className="inline-flex items-center gap-1 text-cyan-300">
               <span
                 className={`w-2 h-2 rounded-full ${
@@ -399,7 +420,17 @@ export const KeyboardHardwareTester: React.FC<KeyboardHardwareTesterProps> = ({
       )}
 
       {/* Categorized 12-Action Keybinding Editor Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+      <div data-scrub-section="02·按键绑定" className="space-y-1">
+        <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+          <span
+            data-jump-left-anchor="true"
+            className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+          >
+            02
+          </span>
+          <span className="text-[10px] font-semibold text-slate-300">12 动作按键绑定矩阵</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
         {KEY_BINDING_ACTIONS.map((item) => {
           const currentCode = resolvedBindings[item.id] ?? DEFAULT_KEY_BINDINGS[item.id];
           const isBinding = bindingKeyId === item.id;
@@ -407,7 +438,7 @@ export const KeyboardHardwareTester: React.FC<KeyboardHardwareTesterProps> = ({
           return (
             <div
               key={item.id}
-              className={`flex items-center justify-between px-2 py-1.5 rounded-xs border transition-colors ${
+              className={`flex items-center justify-between px-1.5 py-0.5 rounded-xs border transition-colors ${
                 isDown
                   ? 'border-cyan-400 bg-cyan-950/45'
                   : 'border-slate-800 bg-[#070a13]'
@@ -442,6 +473,7 @@ export const KeyboardHardwareTester: React.FC<KeyboardHardwareTesterProps> = ({
             </div>
           );
         })}
+        </div>
       </div>
     </div>
   );
@@ -519,10 +551,10 @@ export const MouseHardwareTester: React.FC<MouseHardwareTesterProps> = ({ mouseC
   return (
     <div
       data-testid="mouse-hardware-tester"
-      className="rounded-sm border border-slate-700/80 bg-[#050810] p-2.5 space-y-2.5"
+      className="rounded-xs border border-slate-700/80 bg-[#050810] p-1 space-y-1"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-1.5">
-        <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
+        <div className="flex items-center gap-1">
           <MousePointer className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span className="text-[11px] font-semibold text-white">鼠标硬件按键与光学传感测试台</span>
         </div>
@@ -541,9 +573,9 @@ export const MouseHardwareTester: React.FC<MouseHardwareTesterProps> = ({ mouseC
         </button>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)] gap-2.5 items-stretch">
+      <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)] gap-1 items-stretch">
         {/* Interactive Sculpted SVG Hardware Mouse */}
-        <div className="rounded-xs border border-slate-800 bg-[#070b14] p-2 flex flex-col items-center justify-between gap-1.5">
+        <div className="rounded-xs border border-slate-800 bg-[#070b14] p-1 flex flex-col items-center justify-between gap-1">
           <svg
             viewBox="0 0 120 156"
             className="w-28 h-36 select-none"
@@ -767,29 +799,237 @@ export const MouseHardwareTester: React.FC<MouseHardwareTesterProps> = ({ mouseC
 interface GamepadHardwareTesterProps {
   gamepadCfg: Required<GamepadAdaptationConfig>;
   onUpdateGamepad: (next: GamepadAdaptationConfig) => void;
+  getGamepadDiagnostics?: () => GamepadRuntimeDiagnostics | null;
+  onResetGamepadDiagnostics?: () => void;
 }
+
+interface LiveHoldDiagState {
+  tsValue: number;
+  tsStallMs: number;
+  disconnectBlips: number;
+  zeroDrops: number;
+  dpadConflicts: number;
+  holdMs: number;
+  maxHoldMs: number;
+  minPowerDuringHold: number;
+  angleSpreadDeg: number;
+}
+
+const EMPTY_LIVE_HOLD_DIAG: LiveHoldDiagState = {
+  tsValue: 0,
+  tsStallMs: 0,
+  disconnectBlips: 0,
+  zeroDrops: 0,
+  dpadConflicts: 0,
+  holdMs: 0,
+  maxHoldMs: 0,
+  minPowerDuringHold: 0,
+  angleSpreadDeg: 0,
+};
 
 export const GamepadHardwareTester: React.FC<GamepadHardwareTesterProps> = ({
   gamepadCfg,
   onUpdateGamepad,
+  getGamepadDiagnostics,
+  onResetGamepadDiagnostics,
 }) => {
   const resolved = useMemo(() => resolveGamepadConfig(gamepadCfg), [gamepadCfg]);
-  const [liveSnap, setLiveSnap] = useState<GamepadLiveSnapshot>(EMPTY_GAMEPAD_SNAPSHOT);
+  const [liveSnap, setLiveSnap] = useState<StandardGamepadSnapshot>(EMPTY_GAMEPAD_SNAPSHOT);
+  const [liveHoldDiag, setLiveHoldDiag] = useState<LiveHoldDiagState>(EMPTY_LIVE_HOLD_DIAG);
+  const [engineDiag, setEngineDiag] = useState<GamepadRuntimeDiagnostics | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [diagCopyText, setDiagCopyText] = useState<string | null>(null);
   const [simButtons, setSimButtons] = useState<Set<string>>(() => new Set());
   const [simRumble, setSimRumble] = useState(false);
   const [rumbleStatus, setRumbleStatus] = useState<string | null>(null);
   const [editingBtn, setEditingBtn] = useState<string | null>(null);
+  const [capturingRole, setCapturingRole] = useState<string | null>(null);
+  const [bindFeedback, setBindFeedback] = useState<string | null>(null);
+  const captureBaselineRef = useRef<Record<string, boolean>>({});
+  const capturingRoleRef = useRef<string | null>(null);
+  capturingRoleRef.current = capturingRole;
+  const resolvedRef = useRef(resolved);
+  resolvedRef.current = resolved;
+  const onUpdateRef = useRef(onUpdateGamepad);
+  onUpdateRef.current = onUpdateGamepad;
+  const getEngineDiagRef = useRef(getGamepadDiagnostics);
+  getEngineDiagRef.current = getGamepadDiagnostics;
+
+  const liveTrackerRef = useRef({
+    wasConnected: false,
+    lastTs: 0,
+    lastTsChangeAt: 0,
+    disconnectBlips: 0,
+    zeroDrops: 0,
+    dpadConflicts: 0,
+    prevPower: 0,
+    lastDropZeroAt: 0,
+    holdStartAt: 0,
+    holdAngle: 0,
+    maxHoldMs: 0,
+    minPowerDuringHold: 0,
+    maxAngleDelta: 0,
+  });
+
+  const resetAllDiagCounters = useCallback(() => {
+    const t = liveTrackerRef.current;
+    t.lastTsChangeAt = 0;
+    t.disconnectBlips = 0;
+    t.zeroDrops = 0;
+    t.dpadConflicts = 0;
+    t.lastDropZeroAt = 0;
+    t.holdStartAt = 0;
+    t.maxHoldMs = 0;
+    t.minPowerDuringHold = 0;
+    t.maxAngleDelta = 0;
+    setLiveHoldDiag(EMPTY_LIVE_HOLD_DIAG);
+    onResetGamepadDiagnostics?.();
+    setEngineDiag(getEngineDiagRef.current?.() ?? null);
+    setDiagCopyText(null);
+  }, [onResetGamepadDiagnostics]);
+
+  const startCaptureRole = useCallback((roleLabel: string) => {
+    setEditingBtn(null);
+    setBindFeedback(null);
+    captureBaselineRef.current = { ...liveSnap.buttons };
+    setCapturingRole((cur) => (cur === roleLabel ? null : roleLabel));
+  }, [liveSnap.buttons]);
 
   useEffect(() => {
     let rafId = 0;
-    const poll = () => {
-      const snap = readPrimaryGamepadSnapshot(resolved);
-      setLiveSnap(snap);
+    let lastUpdateAt = 0;
+    let lastDiagPushAt = 0;
+    let prevSig = '';
+    const poll = (now: number) => {
+      const activeCfg = resolvedRef.current;
+      const snap = readPrimaryGamepadSnapshot(activeCfg);
+      const t = liveTrackerRef.current;
+
+      // Track real-time hold-still & hardware report health directly inside Settings
+      if (!snap.connected) {
+        if (t.wasConnected) t.disconnectBlips++;
+        t.wasConnected = false;
+        t.holdStartAt = 0;
+        t.prevPower = 0;
+      } else {
+        t.wasConnected = true;
+        if (snap.timestamp !== t.lastTs) {
+          t.lastTs = snap.timestamp;
+          t.lastTsChangeAt = now;
+        }
+        const dpadX = (snap.buttons.DRight ? 1 : 0) - (snap.buttons.DLeft ? 1 : 0);
+        const dpadY = (snap.buttons.DUp ? 1 : 0) - (snap.buttons.DDown ? 1 : 0);
+        if (
+          snap.moveStick.power > 0.3 &&
+          (dpadX !== 0 || dpadY !== 0) &&
+          snap.moveStick.x * dpadX + snap.moveStick.y * dpadY < -0.2
+        ) {
+          t.dpadConflicts++;
+        }
+        const p = snap.moveStick.power;
+        if (p > 0.45) {
+          if (t.lastDropZeroAt > 0 && now - t.lastDropZeroAt < 450) {
+            t.zeroDrops++;
+          }
+          t.lastDropZeroAt = 0;
+          const ang = Math.atan2(snap.moveStick.y, snap.moveStick.x);
+          if (t.holdStartAt === 0) {
+            t.holdStartAt = now;
+            t.holdAngle = ang;
+            t.minPowerDuringHold = p;
+            t.maxAngleDelta = 0;
+          } else {
+            let da = Math.abs(ang - t.holdAngle);
+            if (da > Math.PI) da = Math.PI * 2 - da;
+            if (da < 0.14) {
+              const hMs = Math.round(now - t.holdStartAt);
+              if (hMs > t.maxHoldMs) t.maxHoldMs = hMs;
+              if (p < t.minPowerDuringHold) t.minPowerDuringHold = p;
+              if (da > t.maxAngleDelta) t.maxAngleDelta = da;
+            } else {
+              t.holdStartAt = now;
+              t.holdAngle = ang;
+              t.minPowerDuringHold = p;
+              t.maxAngleDelta = 0;
+            }
+          }
+        } else {
+          if (t.prevPower > 0.45 && p < 0.08) {
+            t.lastDropZeroAt = now;
+          }
+          t.holdStartAt = 0;
+        }
+        t.prevPower = p;
+      }
+
+      // Live press-any-button capture mode (supports non-standard B8/B10/B16... and LT)
+      const capRole = capturingRoleRef.current;
+      if (capRole && snap.connected) {
+        const baseline = captureBaselineRef.current;
+        let capturedId: string | null = null;
+        for (const [btnId, isDown] of Object.entries(snap.buttons)) {
+          if (isDown && !baseline[btnId]) {
+            capturedId = btnId;
+            break;
+          }
+        }
+        if (!capturedId && snap.lt > 0.55 && !baseline.LT) {
+          capturedId = 'LT';
+        }
+        if (!capturedId && snap.rt > 0.55 && !baseline.RT) {
+          capturedId = 'RT';
+        }
+        if (capturedId) {
+          const curMap = activeCfg.buttonMap ?? DEFAULT_GAMEPAD_BUTTON_MAP;
+          const nextMap: Record<string, string> = { ...curMap, [capturedId]: capRole };
+          onUpdateRef.current({ ...activeCfg, buttonMap: nextMap });
+          setCapturingRole(null);
+          setBindFeedback(`已捕获按键 [${capturedId}] 并绑定为「${capRole}」`);
+          window.setTimeout(() => setBindFeedback(null), 3200);
+          void triggerGamepadVibration(activeCfg.vibration, 55, 0.4, 0.25);
+        }
+      }
+
+      if (now - lastUpdateAt >= 32) {
+        const btnSig = Object.keys(snap.buttons)
+          .filter((k) => snap.buttons[k])
+          .join(',');
+        const rawAxesSig = snap.rawAxes.map((v) => v.toFixed(2)).join(',');
+        const sig = `${snap.connected ? 1 : 0}|${snap.index}|${snap.connectedPadCount}|${activeCfg.axisPreset}|${snap.leftStick.x.toFixed(2)},${snap.leftStick.y.toFixed(2)}|${snap.leftPower.toFixed(2)}|${snap.rightStick.x.toFixed(2)},${snap.rightStick.y.toFixed(2)}|${snap.rightPower.toFixed(2)}|${snap.lt.toFixed(2)},${snap.rt.toFixed(2)}|${rawAxesSig}|${btnSig}`;
+        if (sig !== prevSig) {
+          prevSig = sig;
+          lastUpdateAt = now;
+          setLiveSnap(snap);
+        } else {
+          lastUpdateAt = now;
+        }
+      }
+
+      // Periodically refresh hold-still timers & engine gameplay snapshot even when stick axes are completely constant
+      if (now - lastDiagPushAt >= 140) {
+        lastDiagPushAt = now;
+        const holdMs = t.holdStartAt > 0 ? Math.round(now - t.holdStartAt) : 0;
+        const tsStallMs = snap.connected && t.lastTsChangeAt > 0 ? Math.round(now - t.lastTsChangeAt) : 0;
+        setLiveHoldDiag({
+          tsValue: Math.round(snap.timestamp),
+          tsStallMs,
+          disconnectBlips: t.disconnectBlips,
+          zeroDrops: t.zeroDrops,
+          dpadConflicts: t.dpadConflicts,
+          holdMs,
+          maxHoldMs: t.maxHoldMs,
+          minPowerDuringHold: t.minPowerDuringHold,
+          angleSpreadDeg: Math.round((t.maxAngleDelta * 180) / Math.PI),
+        });
+        if (getEngineDiagRef.current) {
+          setEngineDiag(getEngineDiagRef.current());
+        }
+      }
       rafId = window.requestAnimationFrame(poll);
     };
     rafId = window.requestAnimationFrame(poll);
     return () => window.cancelAnimationFrame(rafId);
-  }, [resolved]);
+  }, []);
 
   const pulseSimButton = (btnId: string) => {
     setSimButtons((prev) => {
@@ -813,7 +1053,7 @@ export const GamepadHardwareTester: React.FC<GamepadHardwareTesterProps> = ({
   const handleTestVibration = async () => {
     setSimRumble(true);
     window.setTimeout(() => setSimRumble(false), 380);
-    const hwOk = await triggerGamepadVibration(280, 0.75, 0.45);
+    const hwOk = await triggerGamepadVibration(resolved.vibration, 280, 0.75, 0.45);
     setRumbleStatus(
       hwOk
         ? '已向已连接手柄发送双马达震动脉冲！'
@@ -824,35 +1064,100 @@ export const GamepadHardwareTester: React.FC<GamepadHardwareTesterProps> = ({
 
   const buttonMap = resolved.buttonMap ?? DEFAULT_GAMEPAD_BUTTON_MAP;
   const dzRadius = 18 * resolved.deadzone;
+  const radialBtnIds = Object.entries(buttonMap)
+    .filter(([, role]) => role === '呼出环形轮盘')
+    .map(([id]) => id);
 
   return (
     <div
       data-testid="gamepad-hardware-tester"
-      className="rounded-sm border border-slate-700/80 bg-[#050810] p-2.5 space-y-2.5"
+      className="rounded-xs border border-slate-700/80 bg-[#050810] p-1 space-y-1"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-1.5">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-800/80 pb-0.5">
+        <div className="flex items-center gap-1 min-w-0">
           <Gamepad2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span className="text-[11px] font-semibold text-white truncate">
             {liveSnap.connected ? `已连接: ${liveSnap.id}` : '双摇杆手柄硬件测试台 (支持直连与点按模拟)'}
           </span>
         </div>
-        <button
-          type="button"
-          data-btn-raw="true"
-          data-testid="gamepad-test-rumble-btn"
-          tabIndex={-1}
-          onClick={() => void handleTestVibration()}
-          className={`h-6 px-2.5 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer transition-all ${
-            simRumble
-              ? 'border-amber-300 bg-amber-500/30 text-white animate-pulse'
-              : 'border-amber-500/60 bg-amber-950/50 hover:border-amber-400 text-amber-200'
-          }`}
-        >
-          <Vibrate className="w-3 h-3" />
-          <span>测试震动</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-btn-raw="true"
+            data-testid="gamepad-bind-radial-btn"
+            tabIndex={-1}
+            onClick={() => startCaptureRole('呼出环形轮盘')}
+            className={`h-6 px-2 rounded-xs border text-[10px] whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+              capturingRole === '呼出环形轮盘'
+                ? 'border-cyan-300 bg-cyan-500/30 text-white animate-pulse'
+                : 'border-cyan-500/60 bg-cyan-950/50 hover:border-cyan-400 text-cyan-200'
+            }`}
+          >
+            {capturingRole === '呼出环形轮盘' ? '请按手柄键...' : '绑定轮盘键'}
+          </button>
+          <button
+            type="button"
+            data-btn-raw="true"
+            data-testid="gamepad-test-rumble-btn"
+            tabIndex={-1}
+            onClick={() => void handleTestVibration()}
+            className={`h-6 px-2 rounded-xs border text-[10px] whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer transition-all ${
+              simRumble
+                ? 'border-amber-300 bg-amber-500/30 text-white animate-pulse'
+                : 'border-amber-500/60 bg-amber-950/50 hover:border-amber-400 text-amber-200'
+            }`}
+          >
+            <Vibrate className="w-3 h-3 shrink-0" />
+            <span>震动</span>
+          </button>
+          <button
+            type="button"
+            data-btn-raw="true"
+            data-testid="gamepad-reset-map-btn"
+            tabIndex={-1}
+            onClick={() => {
+              setCapturingRole(null);
+              setEditingBtn(null);
+              onUpdateGamepad({
+                ...resolved,
+                buttonMap: { ...DEFAULT_GAMEPAD_BUTTON_MAP },
+              });
+              setBindFeedback('已恢复默认手柄按键映射（LT / Select 呼出轮盘）');
+              window.setTimeout(() => setBindFeedback(null), 2600);
+            }}
+            className="h-6 px-1.5 rounded-xs border border-slate-700 bg-[#090e1a] hover:border-rose-500/70 text-[10px] text-slate-300 hover:text-rose-200 flex items-center gap-1 shrink-0 cursor-pointer"
+            title="恢复默认手柄按键映射"
+          >
+            <RotateCcw className="w-2.5 h-2.5 shrink-0" />
+          </button>
+        </div>
       </div>
+
+      {capturingRole && (
+        <div
+          data-testid="gamepad-capture-banner"
+          className="px-2 py-1.5 rounded-xs border border-cyan-400/75 bg-cyan-950/55 text-[10px] text-cyan-100 flex items-center justify-between gap-2 animate-pulse"
+        >
+          <span>
+            正在捕获「<strong>{capturingRole}</strong>」— 请按下物理手柄上的任意按键（支持非常规 B* 按键与 LT/RT）
+          </span>
+          <button
+            type="button"
+            data-btn-raw="true"
+            tabIndex={-1}
+            onClick={() => setCapturingRole(null)}
+            className="px-1.5 py-0.5 rounded-[2px] border border-cyan-400/60 text-cyan-200 hover:text-white cursor-pointer shrink-0"
+          >
+            取消
+          </button>
+        </div>
+      )}
+
+      {bindFeedback && (
+        <div className="px-2 py-1 rounded-xs border border-emerald-500/50 bg-emerald-950/45 text-[10px] text-emerald-200">
+          {bindFeedback}
+        </div>
+      )}
 
       {rumbleStatus && (
         <div className="px-2 py-1 rounded-xs border border-amber-500/40 bg-amber-950/40 text-[10px] text-amber-200">
@@ -862,36 +1167,47 @@ export const GamepadHardwareTester: React.FC<GamepadHardwareTesterProps> = ({
 
       {/* Interactive Dual-Stick SVG Gamepad */}
       <div
-        className={`rounded-xs border border-slate-800 bg-[#070b14] p-2 flex flex-col items-center gap-2 transition-transform ${
+        data-scrub-section="01·摇杆图示"
+        className={`rounded-xs border border-slate-800 bg-[#070b14] p-1 flex flex-col gap-1 transition-transform ${
           simRumble ? 'translate-x-0.5 -translate-y-0.5' : ''
         }`}
       >
-        <svg viewBox="0 0 320 175" className="w-full max-w-[330px] h-40 select-none">
+        <div className="flex items-center gap-1.5 w-full pb-0.5 border-b border-slate-800/80">
+          <span
+            data-jump-left-anchor="true"
+            className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-sky-400/60 bg-sky-950/80 text-sky-200 shadow-xs shrink-0"
+          >
+            01
+          </span>
+          <span className="text-[10px] font-semibold text-slate-200">双摇杆与模拟扳机实时量测</span>
+        </div>
+        <div className="flex justify-center w-full">
+          <svg viewBox="0 0 320 175" className="w-full max-w-[330px] h-32 select-none">
           {/* LT / RT Analog Trigger Bars */}
           <rect x="44" y="10" width="46" height="8" rx="3" fill="#0f172a" stroke="#334155" />
           <rect
             x="44"
             y="10"
-            width={Math.max(4, 46 * (isPressed('LT') ? 1 : liveSnap.leftTrigger))}
+            width={Math.max(4, 46 * (isPressed('LT') ? 1 : liveSnap.lt))}
             height="8"
             rx="3"
             fill="#f59e0b"
           />
           <text x="67" y="8" textAnchor="middle" fill="#cbd5e1" fontSize="7.5" fontFamily="monospace">
-            LT {Math.round(liveSnap.leftTrigger * 100)}%
+            LT {Math.round(liveSnap.lt * 100)}%
           </text>
 
           <rect x="230" y="10" width="46" height="8" rx="3" fill="#0f172a" stroke="#334155" />
           <rect
             x="230"
             y="10"
-            width={Math.max(4, 46 * (isPressed('RT') ? 1 : liveSnap.rightTrigger))}
+            width={Math.max(4, 46 * (isPressed('RT') ? 1 : liveSnap.rt))}
             height="8"
             rx="3"
             fill="#f59e0b"
           />
           <text x="253" y="8" textAnchor="middle" fill="#cbd5e1" fontSize="7.5" fontFamily="monospace">
-            RT {Math.round(liveSnap.rightTrigger * 100)}%
+            RT {Math.round(liveSnap.rt * 100)}%
           </text>
 
           {/* LB / RB Bumpers */}
@@ -949,25 +1265,31 @@ export const GamepadHardwareTester: React.FC<GamepadHardwareTesterProps> = ({
             cy={76 + liveSnap.leftStick.y * 16}
             r="8"
             fill={isPressed('LS') ? '#38bdf8' : '#1e293b'}
-            stroke={
-              Math.abs(liveSnap.leftStick.x) > 0.01 || Math.abs(liveSnap.leftStick.y) > 0.01
-                ? '#34d399'
-                : '#64748b'
-            }
+            stroke={liveSnap.leftPower > 0.005 ? '#34d399' : '#64748b'}
             strokeWidth="1.8"
             className="cursor-pointer"
             onClick={() => pulseSimButton('LS')}
           />
-          <text x="80" y="106" textAnchor="middle" fill="#64748b" fontSize="7" fontFamily="monospace">
-            LS ({liveSnap.leftStick.x.toFixed(1)},{liveSnap.leftStick.y.toFixed(1)})
+          <text x="80" y="106" textAnchor="middle" fill="#64748b" fontSize="6.8" fontFamily="monospace">
+            LS ({liveSnap.leftStick.x.toFixed(2)},{liveSnap.leftStick.y.toFixed(2)})
+          </text>
+          <text
+            x="80"
+            y="115"
+            textAnchor="middle"
+            fill={liveSnap.leftPower > 0.005 ? '#34d399' : '#64748b'}
+            fontSize="6.8"
+            fontFamily="monospace"
+          >
+            Power: {Math.round(liveSnap.leftPower * 100)}%
           </text>
 
           {/* D-Pad Cross */}
           {[
-            { id: 'DPadUp', x: 112, y: 86, w: 12, h: 12, label: '↑' },
-            { id: 'DPadDown', x: 112, y: 110, w: 12, h: 12, label: '↓' },
-            { id: 'DPadLeft', x: 100, y: 98, w: 12, h: 12, label: '←' },
-            { id: 'DPadRight', x: 124, y: 98, w: 12, h: 12, label: '→' },
+            { id: 'DUp', x: 112, y: 86, w: 12, h: 12, label: '↑' },
+            { id: 'DDown', x: 112, y: 110, w: 12, h: 12, label: '↓' },
+            { id: 'DLeft', x: 100, y: 98, w: 12, h: 12, label: '←' },
+            { id: 'DRight', x: 124, y: 98, w: 12, h: 12, label: '→' },
           ].map((d) => {
             const active = isPressed(d.id);
             return (
@@ -1028,17 +1350,36 @@ export const GamepadHardwareTester: React.FC<GamepadHardwareTesterProps> = ({
             cy={105 + liveSnap.rightStick.y * 16}
             r="8"
             fill={isPressed('RS') ? '#38bdf8' : '#1e293b'}
-            stroke={
-              Math.abs(liveSnap.rightStick.x) > 0.01 || Math.abs(liveSnap.rightStick.y) > 0.01
-                ? '#38bdf8'
-                : '#64748b'
-            }
+            stroke={liveSnap.rightPower > 0.005 ? '#38bdf8' : '#64748b'}
             strokeWidth="1.8"
             className="cursor-pointer"
             onClick={() => pulseSimButton('RS')}
           />
-          <text x="202" y="135" textAnchor="middle" fill="#64748b" fontSize="7" fontFamily="monospace">
-            RS ({liveSnap.rightStick.x.toFixed(1)},{liveSnap.rightStick.y.toFixed(1)})
+          <text x="202" y="135" textAnchor="middle" fill="#64748b" fontSize="6.8" fontFamily="monospace">
+            RS ({liveSnap.lookStick.x.toFixed(2)},{liveSnap.lookStick.y.toFixed(2)})
+          </text>
+          <text
+            x="202"
+            y="144"
+            textAnchor="middle"
+            fill={liveSnap.rightPower > 0.005 ? '#38bdf8' : '#64748b'}
+            fontSize="6.8"
+            fontFamily="monospace"
+          >
+            {(() => {
+              const ang = computeStickLookAngularStep(
+                liveSnap.lookStick,
+                resolved.sensitivity,
+                resolved.invertY,
+                1,
+              );
+              const yawDeg = Math.round((ang.yawRateRadPerSec * 180) / Math.PI);
+              const pitchDeg = Math.round((ang.pitchRateRadPerSec * 180) / Math.PI);
+              return `P:${Math.round(liveSnap.rightPower * 100)}% ${yawDeg}°/${pitchDeg}°`;
+            })()}
+          </text>
+          <text x="160" y="168" textAnchor="middle" fill={liveSnap.axisIndices.nonStandardFallback ? '#34d399' : '#64748b'} fontSize="6.5" fontFamily="monospace">
+            {`AX L[${liveSnap.axisIndices.leftX},${liveSnap.axisIndices.leftY}] R[${liveSnap.axisIndices.rightX},${liveSnap.axisIndices.rightY}]${liveSnap.axisIndices.nonStandardFallback ? ' · 自动重映射' : ''}`}
           </text>
 
           {/* A / B / X / Y Diamond */}
@@ -1074,27 +1415,386 @@ export const GamepadHardwareTester: React.FC<GamepadHardwareTesterProps> = ({
             );
           })}
         </svg>
+        </div>
 
-        <div className="text-[9.5px] text-slate-400">
-          提示：点击图上 ABXY / D-Pad / 摇杆即可模拟触发；连接手柄后将自动实时驱动摇杆向量与扳机条。
+        <div className="text-[9.5px] text-slate-400 leading-relaxed text-center">
+          提示：<span className="text-amber-300 font-semibold">LT 长按/点按</span>、<span className="text-amber-300 font-semibold">Select</span> 或同时按 <span className="text-amber-300 font-semibold">LB+RB</span> 均可呼出环形轮盘（当前轮盘键：{radialBtnIds.join(' / ') || 'LB+RB'}）；摇杆 <span className="text-emerald-300 font-semibold">Power</span> 已线性直绑持续移动速度。
         </div>
       </div>
 
-      {/* Customizable Gamepad Button Action Bindings */}
-      <div className="grid grid-cols-2 gap-1.5">
+      {/* 10-Scheme Physical Gamepad -> Character Movement Control System */}
+      {(() => {
+        const activeSchemeId = resolveGamepadMovementScheme(resolved.movementScheme);
+        const activeSchemeMeta =
+          GAMEPAD_MOVEMENT_SCHEMES.find((s) => s.id === activeSchemeId) ??
+          GAMEPAD_MOVEMENT_SCHEMES[0];
+        return (
+          <div
+            data-testid="gamepad-movement-scheme-selector"
+            data-scrub-section="02·10套方案"
+            className="rounded-xs border border-emerald-500/45 bg-[#061016] p-1 space-y-1"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span
+                  data-jump-left-anchor="true"
+                  className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-emerald-400/60 bg-emerald-950/80 text-emerald-200 shadow-xs shrink-0"
+                >
+                  02
+                </span>
+                <span className="text-[10px] font-semibold text-emerald-300">
+                  实体摇杆移动控制方案 (10套)
+                </span>
+                <span className="px-1 py-0.25 rounded-[2px] border border-emerald-400/50 bg-emerald-950/60 text-[9px] font-mono-tabular text-emerald-200 whitespace-nowrap shrink-0">
+                  当前: {activeSchemeMeta.id}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  data-btn-raw="true"
+                  data-testid="gamepad-scheme-prev-btn"
+                  tabIndex={-1}
+                  onClick={() =>
+                    onUpdateGamepad({
+                      ...resolved,
+                      movementScheme: stepGamepadMovementScheme(activeSchemeId, -1),
+                    })
+                  }
+                  className="px-1.5 h-5 rounded-[2px] border border-slate-700 bg-[#0c111d] hover:border-emerald-400 text-[9px] text-slate-300 hover:text-emerald-200 whitespace-nowrap cursor-pointer"
+                >
+                  ◀ 上一套
+                </button>
+                <button
+                  type="button"
+                  data-btn-raw="true"
+                  data-testid="gamepad-scheme-next-btn"
+                  tabIndex={-1}
+                  onClick={() =>
+                    onUpdateGamepad({
+                      ...resolved,
+                      movementScheme: stepGamepadMovementScheme(activeSchemeId, 1),
+                    })
+                  }
+                  className="px-1.5 h-5 rounded-[2px] border border-slate-700 bg-[#0c111d] hover:border-emerald-400 text-[9px] text-slate-300 hover:text-emerald-200 whitespace-nowrap cursor-pointer"
+                >
+                  下一套 ▶
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1">
+              {GAMEPAD_MOVEMENT_SCHEMES.map((sch) => {
+                const isAct = sch.id === activeSchemeId;
+                return (
+                  <button
+                    key={sch.id}
+                    type="button"
+                    data-btn-raw="true"
+                    data-testid={`gamepad-scheme-btn-${sch.id}`}
+                    tabIndex={-1}
+                    title={sch.desc}
+                    onClick={() =>
+                      onUpdateGamepad({
+                        ...resolved,
+                        movementScheme: sch.id,
+                      })
+                    }
+                    className={`px-1.5 py-1 rounded-[2px] border text-left cursor-pointer transition-colors ${
+                      isAct
+                        ? 'border-emerald-400 bg-emerald-950/75 text-white shadow-[0_0_8px_rgba(16,185,129,0.22)]'
+                        : 'border-slate-700/85 bg-[#0a0f1c] text-slate-300 hover:border-emerald-500/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[9px] font-mono-tabular font-semibold">
+                      <span className={isAct ? 'text-emerald-300' : 'text-amber-300'}>
+                        {sch.id}
+                      </span>
+                      {isAct && <Check className="w-2.5 h-2.5 text-emerald-300 shrink-0" />}
+                    </div>
+                    <div className="text-[8.5px] truncate text-slate-200 mt-0.5">
+                      {sch.shortName}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="px-1.5 py-1 rounded-[2px] border border-slate-800/90 bg-[#050911] text-[9px] text-slate-300 leading-snug">
+              <span className="font-semibold text-emerald-300">{activeSchemeMeta.label}：</span>
+              <span>{activeSchemeMeta.desc}</span>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Axis Layout Preset Selector + Live Raw Hardware Diagnostics (only inside tester) */}
+      <div
+        data-scrub-section="03·轴位预设"
+        className="rounded-xs border border-slate-800 bg-[#070b14] p-1 space-y-1"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex items-center gap-1.5">
+            <span
+              data-jump-left-anchor="true"
+              className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-sky-400/60 bg-sky-950/80 text-sky-200 shadow-xs shrink-0"
+            >
+              03
+            </span>
+            <span className="text-[9.5px] text-slate-300 font-semibold">
+              摇杆轴位预设
+              <span className="ml-1.5 font-mono-tabular font-normal text-slate-500">
+                {liveSnap.connected ? `(${liveSnap.mapping || 'non-standard'})` : ''}
+              </span>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {STICK_AXIS_PRESET_OPTIONS.map((opt) => {
+              const active = resolved.axisPreset === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-btn-raw="true"
+                  tabIndex={-1}
+                  title={opt.desc}
+                  onClick={() => {
+                    if (opt.id === 'auto') resetHardwareStickAxisCache();
+                    onUpdateGamepad({ ...resolved, axisPreset: opt.id });
+                  }}
+                  className={`px-1.5 h-5 rounded-[2px] border text-[9px] font-mono-tabular cursor-pointer transition-colors ${
+                    active
+                      ? 'border-cyan-400 bg-cyan-950/75 text-cyan-200'
+                      : 'border-slate-700 bg-[#0c111d] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        {liveSnap.connected && liveSnap.rawAxes.length > 0 && (
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+            {liveSnap.rawAxes.slice(0, 10).map((val, idx) => {
+              const isL = idx === liveSnap.axisIndices.leftX || idx === liveSnap.axisIndices.leftY;
+              const isR = idx === liveSnap.axisIndices.rightX || idx === liveSnap.axisIndices.rightY;
+              const pct = Math.max(0, Math.min(100, (val * 0.5 + 0.5) * 100));
+              return (
+                <div
+                  key={idx}
+                  className={`px-1 py-0.5 rounded-[2px] border text-[8.5px] font-mono-tabular ${
+                    isL
+                      ? 'border-emerald-500/55 bg-emerald-950/30 text-emerald-200'
+                      : isR
+                        ? 'border-sky-500/55 bg-sky-950/30 text-sky-200'
+                        : 'border-slate-800 bg-[#0a0f1c] text-slate-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span>
+                      A{idx}
+                      {isL ? '·L' : isR ? '·R' : ''}
+                    </span>
+                    <span>{val.toFixed(2)}</span>
+                  </div>
+                  <div className="relative h-1 mt-0.5 bg-slate-900 rounded-full overflow-hidden">
+                    <div className="absolute top-0 bottom-0 left-1/2 w-px bg-slate-600" />
+                    <div
+                      className={`absolute top-0 bottom-0 w-1.5 -ml-0.75 rounded-full ${
+                        isL ? 'bg-emerald-400' : isR ? 'bg-sky-400' : 'bg-amber-400'
+                      }`}
+                      style={{ left: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {liveSnap.connected && (
+          <div className="text-[9px] font-mono-tabular text-slate-400">
+            实时原始按键:{' '}
+            <span className="text-amber-300">
+              {liveSnap.pressedButtonIndices.length > 0
+                ? liveSnap.pressedButtonIndices.map((i) => `B${i}`).join(', ')
+                : '无'}
+            </span>
+          </div>
+        )}
+
+        {/* Steady-Hold Physical Stick Diagnostics (Settings Panel Only) */}
+        <div
+          data-testid="gamepad-hold-diagnostics"
+          data-scrub-section="04·直推诊断"
+          className="mt-1 pt-1 border-t border-slate-800/80 space-y-1"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <div className="flex items-center gap-1.5">
+              <span
+                data-jump-left-anchor="true"
+                className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+              >
+                04
+              </span>
+              <span className="text-[9.5px] font-semibold text-cyan-300">
+                直推保持诊断（请直推左摇杆 2 秒观察）
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-btn-raw="true"
+                data-testid="gamepad-copy-diag-btn"
+                tabIndex={-1}
+                onClick={async () => {
+                  const summary = JSON.stringify({
+                    id: liveSnap.id || engineDiag?.gamepadId || '',
+                    idx: liveSnap.index,
+                    pads: liveSnap.connectedPadCount,
+                    map: liveSnap.mapping,
+                    preset: resolved.axisPreset,
+                    scheme: resolved.movementScheme,
+                    axIdx: liveSnap.axisIndices,
+                    rawAx: liveSnap.rawAxes.slice(0, 10).map((v) => Number(v.toFixed(2))),
+                    btns: liveSnap.pressedButtonIndices,
+                    mv: [Number(liveSnap.moveStick.x.toFixed(2)), Number(liveSnap.moveStick.y.toFixed(2))],
+                    live: liveHoldDiag,
+                    eng: engineDiag
+                      ? {
+                          cam: engineDiag.cameraMode,
+                          loco: engineDiag.locomotionMode,
+                          blk: engineDiag.blockedReason,
+                          rst: engineDiag.lastResetReason,
+                          rstN: engineDiag.resetCount,
+                          blip: engineDiag.disconnectBlipCount,
+                          zDrop: engineDiag.zeroDropCount,
+                          dpadC: engineDiag.dpadConflictCount,
+                          slotSw: engineDiag.slotSwitchCount,
+                          tsStall: engineDiag.tsStallMaxMs,
+                          holdMs: engineDiag.steadyHoldMaxMs,
+                          minSpd: Number(engineDiag.minSpeedDuringHold.toFixed(2)),
+                          spd: Number(engineDiag.playerSpeed.toFixed(2)),
+                          ev: engineDiag.recentEvents,
+                        }
+                      : null,
+                  });
+                  setDiagCopyText(summary);
+                  try {
+                    await navigator.clipboard.writeText(summary);
+                    setCopyFeedback('已复制诊断数据');
+                  } catch {
+                    setCopyFeedback('请长按下方文本框复制');
+                  }
+                  window.setTimeout(() => setCopyFeedback(null), 2600);
+                }}
+                className="px-1.5 h-5 rounded-[2px] border border-cyan-500/60 bg-cyan-950/50 text-[9px] text-cyan-200 hover:border-cyan-300 cursor-pointer"
+              >
+                复制诊断
+              </button>
+              <button
+                type="button"
+                data-btn-raw="true"
+                data-testid="gamepad-reset-diag-btn"
+                tabIndex={-1}
+                onClick={resetAllDiagCounters}
+                className="px-1.5 h-5 rounded-[2px] border border-slate-700 bg-[#0c111d] text-[9px] text-slate-300 hover:border-slate-500 cursor-pointer"
+              >
+                清零统计
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-[8.5px] font-mono-tabular">
+            <div className="px-1.5 py-0.5 rounded-[2px] border border-slate-800 bg-[#0a0f1c] text-slate-300">
+              设备数/槽位: <span className="text-amber-300">{liveSnap.connectedPadCount} / #{liveSnap.index}</span>
+            </div>
+            <div className="px-1.5 py-0.5 rounded-[2px] border border-slate-800 bg-[#0a0f1c] text-slate-300">
+              TS:{' '}
+              <span className={liveHoldDiag.tsStallMs > 400 ? 'text-rose-300' : 'text-emerald-300'}>
+                {liveSnap.connected ? `${liveHoldDiag.tsValue} (停${liveHoldDiag.tsStallMs}ms)` : '-'}
+              </span>
+            </div>
+            <div className="px-1.5 py-0.5 rounded-[2px] border border-slate-800 bg-[#0a0f1c] text-slate-300">
+              断连/归零/冲突:{' '}
+              <span className={liveHoldDiag.disconnectBlips + liveHoldDiag.zeroDrops + liveHoldDiag.dpadConflicts > 0 ? 'text-rose-300' : 'text-emerald-300'}>
+                {liveHoldDiag.disconnectBlips}/{liveHoldDiag.zeroDrops}/{liveHoldDiag.dpadConflicts}
+              </span>
+            </div>
+            <div className="px-1.5 py-0.5 rounded-[2px] border border-slate-800 bg-[#0a0f1c] text-slate-300">
+              直推: <span className="text-cyan-300">{liveHoldDiag.holdMs}ms (峰{liveHoldDiag.maxHoldMs}ms)</span>
+            </div>
+          </div>
+
+          {engineDiag && (
+            <div className="px-1.5 py-1 rounded-[2px] border border-slate-800 bg-[#090d18] text-[8.5px] font-mono-tabular text-slate-400 space-y-0.5">
+              <div className="flex flex-wrap gap-x-2 gap-y-0.5">
+                <span>
+                  视角:<strong className="text-slate-200">{engineDiag.cameraMode}/{engineDiag.locomotionMode}</strong>
+                </span>
+                <span>
+                  当前阻断:<strong className={engineDiag.blockedReason === 'none' ? 'text-emerald-300' : 'text-amber-300'}>{engineDiag.blockedReason}</strong>
+                </span>
+                <span>
+                  上次重置:<strong className={engineDiag.resetCount > 0 ? 'text-rose-300' : 'text-slate-300'}>{engineDiag.lastResetReason}({engineDiag.resetCount})</strong>
+                </span>
+                <span>
+                  游戏内断连/归零/换槽:<strong className={engineDiag.disconnectBlipCount + engineDiag.zeroDropCount + engineDiag.slotSwitchCount > 0 ? 'text-rose-300' : 'text-emerald-300'}>{engineDiag.disconnectBlipCount}/{engineDiag.zeroDropCount}/{engineDiag.slotSwitchCount}</strong>
+                </span>
+                <span>
+                  直推最低速:<strong className="text-cyan-300">{engineDiag.minSpeedDuringHold.toFixed(2)}m/s</strong> (峰保持{engineDiag.steadyHoldMaxMs}ms)
+                </span>
+              </div>
+              {engineDiag.recentEvents.length > 0 && (
+                <div className="text-amber-200/90 break-all">
+                  最近事件: {engineDiag.recentEvents.join(' · ')}
+                </div>
+              )}
+            </div>
+          )}
+
+          {copyFeedback && (
+            <div className="text-[9px] text-emerald-300">{copyFeedback}</div>
+          )}
+          {diagCopyText && (
+            <textarea
+              readOnly
+              value={diagCopyText}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full h-12 rounded-[2px] border border-slate-700 bg-[#04070e] p-1 text-[8.5px] font-mono-tabular text-slate-300 resize-none"
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Customizable Gamepad Button Action Bindings (dropdown + live capture) */}
+      <div data-scrub-section="05·按键映射" className="space-y-1">
+        <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
+          <span
+            data-jump-left-anchor="true"
+            className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-sky-400/60 bg-sky-950/80 text-sky-200 shadow-xs shrink-0"
+          >
+            05
+          </span>
+          <span className="text-[10px] font-semibold text-slate-300">手柄按键功能映射矩阵</span>
+        </div>
+        <div className="grid grid-cols-2 gap-1">
         {Object.entries(buttonMap).map(([btnId, roleLabel]) => {
           const isEditing = editingBtn === btnId;
           const active = isPressed(btnId);
+          const isRadial = roleLabel === '呼出环形轮盘';
           return (
             <div
               key={btnId}
-              className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-xs border text-[10px] ${
+              className={`flex items-center justify-between gap-1 px-1.5 py-0.5 rounded-xs border text-[10px] ${
                 active
                   ? 'border-amber-400 bg-amber-950/50 text-white'
-                  : 'border-slate-800 bg-[#070a13] text-slate-300'
+                  : isRadial
+                    ? 'border-cyan-500/60 bg-cyan-950/25 text-cyan-100'
+                    : 'border-slate-800 bg-[#070a13] text-slate-300'
               }`}
             >
-              <span className="font-mono-tabular font-bold text-amber-300 w-10 shrink-0">
+              <span className="font-mono-tabular font-bold text-amber-300 w-10 shrink-0 truncate" title={btnId}>
                 {btnId}
               </span>
               {isEditing ? (
@@ -1109,21 +1809,9 @@ export const GamepadHardwareTester: React.FC<GamepadHardwareTesterProps> = ({
                   }}
                   onBlur={() => setEditingBtn(null)}
                   autoFocus
-                  className="flex-1 h-5 bg-[#0c111d] border border-amber-400 rounded-[2px] text-[9.5px] text-white px-1"
+                  className="flex-1 h-5 bg-[#0c111d] border border-amber-400 rounded-[2px] text-[9.5px] text-white px-1 min-w-0"
                 >
-                  {[
-                    '跳跃 / 确认',
-                    '下降 / 取消',
-                    '主工具雕刻',
-                    '切换相机视角',
-                    '上一个工具',
-                    '下一个工具',
-                    '精细瞄准 / 悬停',
-                    '高速推进 / 连发',
-                    '暂停菜单',
-                    '平视归正地平线',
-                    '锁定焦点视角',
-                  ].map((opt) => (
+                  {GAMEPAD_BUTTON_ROLE_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
                       {opt}
                     </option>
@@ -1135,15 +1823,30 @@ export const GamepadHardwareTester: React.FC<GamepadHardwareTesterProps> = ({
                   data-btn-raw="true"
                   tabIndex={-1}
                   onClick={() => setEditingBtn(btnId)}
-                  className="flex-1 text-right truncate text-slate-300 hover:text-amber-200 cursor-pointer"
-                  title="点击切换该手柄按键的功能"
+                  className="flex-1 text-right truncate text-slate-200 hover:text-amber-200 cursor-pointer min-w-0"
+                  title="点击下拉切换功能"
                 >
                   {roleLabel}
                 </button>
               )}
+              <button
+                type="button"
+                data-btn-raw="true"
+                tabIndex={-1}
+                onClick={() => startCaptureRole(roleLabel)}
+                className={`px-1 h-4 rounded-[2px] border text-[8.5px] cursor-pointer shrink-0 ${
+                  capturingRole === roleLabel
+                    ? 'border-cyan-300 bg-cyan-500/40 text-white'
+                    : 'border-slate-700 bg-[#0c111d] text-slate-400 hover:border-cyan-400 hover:text-cyan-200'
+                }`}
+                title={`按实机手柄任意按键捕获并绑定「${roleLabel}」`}
+              >
+                捕获
+              </button>
             </div>
           );
         })}
+        </div>
       </div>
     </div>
   );
@@ -1204,10 +1907,10 @@ export const RemoteHardwareTester: React.FC<RemoteHardwareTesterProps> = ({ remo
   return (
     <div
       data-testid="remote-hardware-tester"
-      className="rounded-sm border border-slate-700/80 bg-[#050810] p-2.5 space-y-2.5"
+      className="rounded-xs border border-slate-700/80 bg-[#050810] p-1 space-y-1"
     >
-      <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-        <div className="flex items-center gap-1.5">
+      <div className="flex items-center justify-between border-b border-slate-800/80 pb-0.5">
+        <div className="flex items-center gap-1">
           <Tv className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
           <span className="text-[11px] font-semibold text-white">电视盒 / 遥控器交互模型与焦点环测试</span>
         </div>
@@ -1217,9 +1920,9 @@ export const RemoteHardwareTester: React.FC<RemoteHardwareTesterProps> = ({ remo
         </span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-[135px_minmax(0,1fr)] gap-2.5 items-center">
+      <div className="grid grid-cols-1 sm:grid-cols-[135px_minmax(0,1fr)] gap-1 items-center">
         {/* Hardware Remote Silhouette */}
-        <div className="rounded-xs border border-slate-800 bg-[#070b14] p-2 flex flex-col items-center">
+        <div className="rounded-xs border border-slate-800 bg-[#070b14] p-1 flex flex-col items-center">
           <div className="w-24 rounded-xl border border-slate-700 bg-[#0b111e] p-2 flex flex-col items-center gap-2 shadow-inner">
             {/* IR LED + Power Row */}
             <div className="w-full flex items-center justify-between">
@@ -1410,16 +2113,31 @@ export const TouchHardwareTester: React.FC<TouchHardwareTesterProps> = ({ touchC
     if (next.length >= 2) {
       const dx = next[0].x - next[1].x;
       const dy = next[0].y - next[1].y;
-      setGestureLabel(classifyTouchTestGesture(next.length, Math.hypot(dx, dy)));
+      setGestureLabel(
+        classifyTouchTestGesture({
+          pointerCount: next.length,
+          movedPx: Math.hypot(dx, dy),
+          durationMs: 120,
+          pinchDeltaPx: Math.hypot(dx, dy) > 35 ? 16 : 0,
+        }),
+      );
+    } else if (next.length === 1) {
+      setGestureLabel(
+        classifyTouchTestGesture({
+          pointerCount: 1,
+          movedPx: 0,
+          durationMs: 120,
+        }),
+      );
     } else {
-      setGestureLabel(classifyTouchTestGesture(next.length, 0));
+      setGestureLabel('等待触控点压入测试区...');
     }
   };
 
   return (
     <div
       data-testid="touch-hardware-tester"
-      className="rounded-sm border border-slate-700/80 bg-[#050810] p-2.5 space-y-2"
+      className="rounded-xs border border-slate-700/80 bg-[#050810] p-1 space-y-1"
     >
       <div className="flex items-center justify-between text-[10.5px]">
         <span className="flex items-center gap-1.5 font-semibold text-white">
@@ -1536,7 +2254,7 @@ export const StylusHardwareTester: React.FC<StylusHardwareTesterProps> = ({
   return (
     <div
       data-testid="stylus-hardware-tester"
-      className="rounded-sm border border-slate-700/80 bg-[#050810] p-2.5 space-y-2"
+      className="rounded-xs border border-slate-700/80 bg-[#050810] p-1 space-y-1"
     >
       <div className="flex items-center justify-between text-[10.5px]">
         <span className="flex items-center gap-1.5 font-semibold text-white">

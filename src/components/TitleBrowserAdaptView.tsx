@@ -20,26 +20,36 @@ import {
   detectBrowserCapabilities,
   FullscreenRuntimeMode,
   resolveBrowserAdaptConfig,
+  resolveUiZoomMode,
+  UiZoomMode,
 } from '../engine/browserAdapt';
 import { useAppUpdate } from '../pwa/useAppUpdate';
 import { NumericCadInput } from './NumericCadInput';
 import { PWAInstallButton } from './PWAInstallButton';
 
 import { TitleAppearanceMode } from '../engine/seedTiles';
+import { ScrubberDockSide } from '../engine/customScrollbar';
 
 interface TitleBrowserAdaptViewProps {
   appearanceMode?: TitleAppearanceMode;
+  dockSide?: ScrubberDockSide;
   browserAdaptConfig?: Partial<BrowserAdaptConfig>;
   browserCaps?: BrowserCapabilities;
+  browserZoomScale?: number;
+  manualUiZoomScale?: number;
+  uiZoomDisplayScale?: number;
   fullscreenMode: FullscreenRuntimeMode;
   launchUrl: string;
   onPatchBrowserAdapt: (partial: Partial<BrowserAdaptConfig>) => void;
   onResetBrowserAdapt: () => void;
+  onSetManualUiZoomScale?: (scale: number) => void;
+  onResetUiZoom?: () => void;
   onToggleFullscreen?: () => void;
   onOpenShare?: () => void;
 }
 
 type BooleanBrowserAdaptKey =
+  | 'smoothUiZoom'
   | 'disableBrowserZoom'
   | 'disableTextSelection'
   | 'customContextMenu'
@@ -55,9 +65,14 @@ const ADAPT_ITEMS: ReadonlyArray<{
   desc: string;
 }> = [
   {
+    key: 'smoothUiZoom',
+    title: '平滑 UI 缩放（同步浏览器缩放）',
+    desc: '放行浏览器 Ctrl+滚轮 / Ctrl+± / 双指缩放，并用临界阻尼动画平滑过渡与浏览器 UI 缩放同步',
+  },
+  {
     key: 'disableBrowserZoom',
     title: '禁用浏览器强制缩放',
-    desc: '屏蔽 Ctrl+滚轮、Ctrl+加减与 Safari 双指页面缩放，保持画布比例稳定',
+    desc: '屏蔽 Ctrl+滚轮、Ctrl+加减与 Safari 双指页面缩放，保持画布比例锁定',
   },
   {
     key: 'disableTextSelection',
@@ -98,20 +113,32 @@ const ADAPT_ITEMS: ReadonlyArray<{
 
 export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
   appearanceMode = 'dark',
+  dockSide = 'top',
   browserAdaptConfig,
   browserCaps,
+  browserZoomScale = 1,
+  manualUiZoomScale = 1,
+  uiZoomDisplayScale = 1,
   fullscreenMode,
   launchUrl,
   onPatchBrowserAdapt,
   onResetBrowserAdapt,
+  onSetManualUiZoomScale,
+  onResetUiZoom,
   onToggleFullscreen,
   onOpenShare,
 }) => {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const adaptCfg = resolveBrowserAdaptConfig(browserAdaptConfig);
+  const zoomMode = resolveUiZoomMode(adaptCfg);
+  const browserZoomPct = Math.round(browserZoomScale * 100);
+  const displayZoomPct = Math.round(uiZoomDisplayScale * 100);
+  const manualZoomPct = Math.round(manualUiZoomScale * 100);
   const caps = browserCaps ?? detectBrowserCapabilities();
   const appUpdate = useAppUpdate();
   const isLight = appearanceMode === 'light';
+  const isRightDock = dockSide === 'right';
+  const edgeMarginCls = isRightDock ? 'ml-auto mr-0' : dockSide === 'left' ? 'mr-auto ml-0' : 'mx-auto';
   const cardCls = isLight
     ? 'rounded-sm border border-slate-300 bg-white p-4 space-y-3 shadow-xs'
     : 'rounded-sm border border-slate-800 bg-[#0b111e] p-4 space-y-3';
@@ -141,17 +168,26 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
   return (
     <div
       data-testid="submenu-browser-view"
-      className="max-w-5xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-5"
+      data-dock={dockSide}
+      className={`max-w-5xl ${edgeMarginCls} w-full grid grid-cols-1 lg:grid-cols-12 gap-5`}
     >
-      {/* Left Column: Runtime Diagnostics & Instant Browser Actions */}
-      <div className="lg:col-span-5 space-y-4">
-        <div className={cardCls}>
+      {/* Diagnostics & Instant Browser Actions */}
+      <div className={`lg:col-span-5 space-y-4 ${isRightDock ? 'lg:order-2' : ''}`}>
+        <div data-scrub-section="01·环境诊断" className={cardCls}>
           <div
             className={`flex items-center justify-between gap-2 pb-2 border-b ${
+              isRightDock ? 'flex-row-reverse' : ''
+            } ${
               isLight ? 'border-slate-200' : 'border-slate-800/80'
             }`}
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className={`flex items-center gap-2 min-w-0 ${isRightDock ? 'flex-row-reverse' : ''}`}>
+              <span
+                data-jump-left-anchor="true"
+                className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+              >
+                01
+              </span>
               <ShieldCheck className={`w-4 h-4 shrink-0 ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`} />
               <h2 className={`font-display text-sm font-semibold truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
                 当前运行环境诊断
@@ -188,10 +224,18 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
           </dl>
         </div>
 
-        <div className={cardCls}>
-          <h3 className={`font-display text-sm font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}>
-            视口接管与分发工具
-          </h3>
+        <div data-scrub-section="02·全屏分发" className={cardCls}>
+          <div className={`flex items-center gap-2 mb-2 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
+            <span
+              data-jump-left-anchor="true"
+              className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+            >
+              02
+            </span>
+            <h3 className={`font-display text-sm font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}>
+              视口接管与分发工具
+            </h3>
+          </div>
 
           <div className="grid grid-cols-2 gap-2">
             {onToggleFullscreen && (
@@ -310,24 +354,37 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
         </div>
       </div>
 
-      {/* Right Column: Precision Browser Guard Toggles */}
+      {/* Precision Browser Guard Toggles */}
       <div
+        data-scrub-section="03·防误触开关"
         className={`lg:col-span-7 rounded-sm border p-4 flex flex-col gap-3 ${
+          isRightDock ? 'lg:order-1' : ''
+        } ${
           isLight ? 'border-slate-300 bg-white shadow-xs' : 'border-slate-800 bg-[#0b111e]'
         }`}
       >
         <div
           className={`flex items-center justify-between gap-3 pb-2 border-b ${
+            isRightDock ? 'flex-row-reverse text-right' : ''
+          } ${
             isLight ? 'border-slate-200' : 'border-slate-800/80'
           }`}
         >
-          <div>
-            <h2 className={`font-display text-sm font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}>
-              防误触与浏览器精密防护策略
-            </h2>
-            <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-              即时作用于当前网页容器并自动持久化保存
-            </p>
+          <div className="flex items-center gap-2">
+            <span
+              data-jump-left-anchor="true"
+              className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+            >
+              03
+            </span>
+            <div>
+              <h2 className={`font-display text-sm font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}>
+                防误触与浏览器精密防护策略
+              </h2>
+              <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                即时作用于当前网页容器并自动持久化保存
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -347,9 +404,119 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
           </button>
         </div>
 
+        <div
+          className={`rounded-xs border p-3 space-y-2.5 ${
+            isLight ? 'border-cyan-300 bg-cyan-50/70' : 'border-cyan-500/35 bg-[#071120]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className={`text-xs font-semibold block ${isLight ? 'text-cyan-950' : 'text-cyan-100'}`}>
+                UI 缩放模式（与浏览器 UI 缩放同步）
+              </span>
+              <span className={`text-[11px] font-mono-tabular block mt-0.5 ${isLight ? 'text-cyan-800' : 'text-cyan-300/90'}`}>
+                浏览器 {browserZoomPct}% · 当前 {displayZoomPct}%
+                {manualZoomPct !== 100 ? ` · 偏移 ${manualZoomPct}%` : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {(
+                [
+                  { id: 'smooth', label: '平滑同步' },
+                  { id: 'native', label: '原生缩放' },
+                  { id: 'locked', label: '锁定缩放' },
+                ] as ReadonlyArray<{ id: UiZoomMode; label: string }>
+              ).map((m) => {
+                const active = zoomMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    data-testid={`title-browser-zoom-mode-${m.id}`}
+                    onClick={() =>
+                      onPatchBrowserAdapt(
+                        m.id === 'smooth'
+                          ? { smoothUiZoom: true, disableBrowserZoom: false }
+                          : m.id === 'locked'
+                            ? { smoothUiZoom: false, disableBrowserZoom: true }
+                            : { smoothUiZoom: false, disableBrowserZoom: false },
+                      )
+                    }
+                    className={`h-7 px-2.5 rounded-xs border text-[11px] cursor-pointer whitespace-nowrap transition-colors ${
+                      active
+                        ? isLight
+                          ? 'border-cyan-700 bg-cyan-600 text-white font-semibold'
+                          : 'border-cyan-300 bg-cyan-500/30 text-cyan-50 font-semibold'
+                        : isLight
+                          ? 'border-slate-300 bg-white text-slate-800 hover:border-cyan-500'
+                          : 'border-slate-700 bg-[#070b14] text-slate-300 hover:border-cyan-500/60'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          {zoomMode !== 'locked' && onSetManualUiZoomScale && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="title-browser-zoom-out"
+                onClick={() => onSetManualUiZoomScale(Math.max(0.5, manualUiZoomScale - 0.1))}
+                className={`h-6 w-7 rounded-xs border text-xs font-mono-tabular cursor-pointer shrink-0 ${
+                  isLight
+                    ? 'border-slate-300 bg-white text-slate-900 hover:border-cyan-600'
+                    : 'border-slate-700 bg-[#0b111e] text-slate-200 hover:border-cyan-400'
+                }`}
+              >
+                -
+              </button>
+              <input
+                type="range"
+                data-testid="title-browser-zoom-slider"
+                min={50}
+                max={200}
+                step={5}
+                value={manualZoomPct}
+                onChange={(e) => onSetManualUiZoomScale(Number(e.target.value) / 100)}
+                className="studio-slider flex-1"
+                aria-label="UI 缩放比例"
+              />
+              <button
+                type="button"
+                data-testid="title-browser-zoom-in"
+                onClick={() => onSetManualUiZoomScale(Math.min(2, manualUiZoomScale + 0.1))}
+                className={`h-6 w-7 rounded-xs border text-xs font-mono-tabular cursor-pointer shrink-0 ${
+                  isLight
+                    ? 'border-slate-300 bg-white text-slate-900 hover:border-cyan-600'
+                    : 'border-slate-700 bg-[#0b111e] text-slate-200 hover:border-cyan-400'
+                }`}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                data-testid="title-browser-zoom-reset"
+                onClick={() => onResetUiZoom?.()}
+                className={`h-6 px-2 rounded-xs border text-[10.5px] font-mono-tabular cursor-pointer shrink-0 whitespace-nowrap ${
+                  isLight
+                    ? 'border-slate-300 bg-white text-slate-800 hover:border-cyan-600'
+                    : 'border-slate-700 bg-[#0b111e] text-slate-200 hover:border-cyan-400'
+                }`}
+              >
+                同步重置
+              </button>
+            </div>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {ADAPT_ITEMS.map((item) => {
-            const checked = adaptCfg[item.key];
+            const checked =
+              item.key === 'disableBrowserZoom'
+                ? zoomMode === 'locked'
+                : adaptCfg[item.key];
             return (
               <label
                 key={item.key}
@@ -375,7 +542,24 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
                   type="checkbox"
                   data-testid={`title-browser-${item.key}`}
                   checked={checked}
-                  onChange={(e) => onPatchBrowserAdapt({ [item.key]: e.target.checked })}
+                  onChange={(e) => {
+                    const nextChecked = e.target.checked;
+                    if (item.key === 'smoothUiZoom') {
+                      onPatchBrowserAdapt(
+                        nextChecked
+                          ? { smoothUiZoom: true, disableBrowserZoom: false }
+                          : { smoothUiZoom: false },
+                      );
+                    } else if (item.key === 'disableBrowserZoom') {
+                      onPatchBrowserAdapt(
+                        nextChecked
+                          ? { disableBrowserZoom: true, smoothUiZoom: false }
+                          : { disableBrowserZoom: false },
+                      );
+                    } else {
+                      onPatchBrowserAdapt({ [item.key]: nextChecked });
+                    }
+                  }}
                   className="accent-cyan-500 cursor-pointer shrink-0 mt-0.5 w-4 h-4"
                 />
               </label>
@@ -383,6 +567,7 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
           })}
         </div>
         <div
+          data-scrub-section="04·触发阈值"
           className={`rounded-xs border p-3 space-y-3 ${
             isLight ? 'border-slate-300 bg-slate-50' : 'border-slate-800 bg-[#070b14]'
           }`}
@@ -392,13 +577,21 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
               isLight ? 'border-slate-200' : 'border-slate-800/80'
             }`}
           >
-            <div>
-              <span className={`text-xs font-semibold block ${isLight ? 'text-cyan-800' : 'text-cyan-200'}`}>
-                右键与长按分级触发阈值
+            <div className="flex items-center gap-2">
+              <span
+                data-jump-left-anchor="true"
+                className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+              >
+                04
               </span>
+              <div>
+                <span className={`text-xs font-semibold block ${isLight ? 'text-cyan-800' : 'text-cyan-200'}`}>
+                  右键与长按分级触发阈值
+                </span>
               <span className={`text-[11px] block mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                 相机 / 运动 / 物理场 / 工具等多功能按钮保持秒开；普通按钮与空白界面拉长阈值防止误触
               </span>
+              </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
               {(

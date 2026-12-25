@@ -450,6 +450,8 @@ export interface SmoothScrollPhysicsParams {
   epsilonPosPx: number;
   /** Settle epsilon for velocity (px/s). */
   epsilonVelPxPerSec: number;
+  /** Bypass mouse acceleration and velocity integration when scrolling via trackpad. */
+  disableTrackpadPhysics: boolean;
 }
 
 export const DEFAULT_SMOOTH_SCROLL_PHYSICS: SmoothScrollPhysicsParams = {
@@ -459,6 +461,7 @@ export const DEFAULT_SMOOTH_SCROLL_PHYSICS: SmoothScrollPhysicsParams = {
   maxVelocityPxPerSec: 3600,
   epsilonPosPx: 0.2,
   epsilonVelPxPerSec: 2.5,
+  disableTrackpadPhysics: true,
 };
 
 export const SMOOTH_SCROLL_PHYSICS_PRESETS: ReadonlyArray<{
@@ -512,6 +515,10 @@ export function normalizeSmoothScrollPhysics(
       0.5,
       30,
     ),
+    disableTrackpadPhysics:
+      typeof raw?.disableTrackpadPhysics === 'boolean'
+        ? raw.disableTrackpadPhysics
+        : DEFAULT_SMOOTH_SCROLL_PHYSICS.disableTrackpadPhysics,
   };
 }
 
@@ -716,6 +723,323 @@ export function stepSmoothScrollIntegrator(
     targetPosition: target,
     maxScroll: safeMax,
     isMoving: true,
+  };
+}
+
+export interface TrackpadWheelDetectInput {
+  deltaMode: number;
+  deltaX: number;
+  deltaY: number;
+  wheelDeltaY?: number;
+  /** Milliseconds elapsed since previous wheel event on the same host (optional). */
+  dtMs?: number;
+  /** Milliseconds elapsed since last confirmed trackpad event (optional gesture latch). */
+  msSinceLastTrackpad?: number;
+}
+
+/**
+ * Distinguishes continuous trackpad two-finger scroll events from discrete notched
+ * mouse wheel events so acceleration/velocity integration can be bypassed on trackpads.
+ */
+export function detectTrackpadWheelEvent(input: TrackpadWheelDetectInput): boolean {
+  if (input.deltaMode !== 0) return false;
+  const dx = Number.isFinite(input.deltaX) ? input.deltaX : 0;
+  const dy = Number.isFinite(input.deltaY) ? input.deltaY : 0;
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  const absPrimary = Math.max(absX, absY);
+  if (absPrimary < 0.01) return false;
+
+  const isPureSingleAxis = absX < 0.5 || absY < 0.5;
+  const wheelDeltaYAbs =
+    typeof input.wheelDeltaY === 'number' && Number.isFinite(input.wheelDeltaY)
+      ? Math.abs(Math.round(input.wheelDeltaY))
+      : 0;
+
+  // Strong mouse-wheel proof: discrete ±120 wheelDeltaY notches on a single axis
+  // (stays accurate even when Windows DPI scaling or browser zoom produces fractional deltaY!)
+  if (isPureSingleAxis && wheelDeltaYAbs >= 120 && wheelDeltaYAbs % 120 === 0 && absPrimary >= 28) {
+    return false;
+  }
+
+  // Strong mouse-wheel proof: classic pure single-axis 100/120 integer step notches
+  const roundedPrimary = Math.round(absPrimary);
+  const isCleanInt = Math.abs(absPrimary - roundedPrimary) < 0.05;
+  if (
+    isPureSingleAxis &&
+    isCleanInt &&
+    roundedPrimary >= 95 &&
+    (roundedPrimary % 100 === 0 || roundedPrimary % 120 === 0)
+  ) {
+    return false;
+  }
+
+  // Genuine trackpad signal #1: simultaneous two-axis motion
+  if (absX > 1 && absY > 1) return true;
+
+  // Genuine trackpad signal #2: tiny continuous sub-notch deltas (< 28px)
+  if (absPrimary < 28) return true;
+
+  // Genuine trackpad signal #3: non-120 wheelDeltaY stream with sub-notch delta magnitude
+  if (wheelDeltaYAbs > 0 && wheelDeltaYAbs % 120 !== 0 && absPrimary < 75) {
+    return true;
+  }
+
+  // Short mid-gesture latch ONLY for irregular sub-notch events right after a confirmed trackpad event
+  if (
+    typeof input.msSinceLastTrackpad === 'number' &&
+    input.msSinceLastTrackpad >= 0 &&
+    input.msSinceLastTrackpad < 160 &&
+    absPrimary < 85 &&
+    !(isPureSingleAxis && wheelDeltaYAbs >= 120 && wheelDeltaYAbs % 120 === 0)
+  ) {
+    return true;
+  }
+
+  // High-frequency non-notched pixel stream (e.g. smooth continuous trackpad flick)
+  if (
+    typeof input.dtMs === 'number' &&
+    input.dtMs >= 0 &&
+    input.dtMs < 28 &&
+    absPrimary < 64 &&
+    wheelDeltaYAbs < 120
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Normalizes tile/section edge offsets into a sorted, deduplicated array in [0, maxScroll]
+ * always anchored at 0 and maxScroll.
+ */
+export function normalizeSnapEdgeStops(
+  rawOffsets: ReadonlyArray<number>,
+  maxScroll: number,
+  dedupePx = 4,
+): number[] {
+  const safeMax = Math.max(0, Number.isFinite(maxScroll) ? Math.round(maxScroll) : 0);
+  if (safeMax <= 1) return [0];
+
+  const merged: number[] = [0, safeMax];
+  for (const raw of rawOffsets) {
+    if (!Number.isFinite(raw)) continue;
+    merged.push(Math.round(clampNum(raw, 0, safeMax)));
+  }
+  merged.sort((a, b) => a - b);
+
+  const out: number[] = [];
+  for (const val of merged) {
+    const prev = out[out.length - 1];
+    if (prev === undefined || val - prev > dedupePx) {
+      out.push(val);
+    }
+  }
+  if (out[out.length - 1] !== safeMax) {
+    if (out.length > 1 && safeMax - out[out.length - 1] <= dedupePx) {
+      out[out.length - 1] = safeMax;
+    } else {
+      out.push(safeMax);
+    }
+  }
+  return out;
+}
+
+/**
+ * Computes fixed page boundary offsets across [0, maxScroll].
+ */
+export function computeFixedPageStops(
+  clientSize: number,
+  maxScroll: number,
+  overlapPx = 16,
+): number[] {
+  const safeClient = Math.max(1, Number.isFinite(clientSize) ? clientSize : 1);
+  const safeMax = Math.max(0, Number.isFinite(maxScroll) ? maxScroll : 0);
+  if (safeMax <= 1) return [0];
+  const metrics = computePagedScrollMetrics({
+    scrollPos: 0,
+    clientSize: safeClient,
+    scrollSize: safeClient + safeMax,
+    pageOverlapPx: overlapPx,
+  });
+  return normalizeSnapEdgeStops(metrics.pageStops, safeMax, 2);
+}
+
+/**
+ * Resolves the next/previous snap stop strictly beyond currentPos (stopping cleanly at the
+ * edge of the next/previous tile or page without crossing through it).
+ */
+export function resolveDirectionalSnapOffset(
+  stops: ReadonlyArray<number>,
+  currentPos: number,
+  maxScroll: number,
+  direction: -1 | 1,
+  tolerancePx = 4,
+): number {
+  const normalized = normalizeSnapEdgeStops(stops, maxScroll);
+  const safeMax = normalized[normalized.length - 1] ?? 0;
+  const pos = clampNum(currentPos, 0, safeMax);
+  if (normalized.length <= 1) return 0;
+
+  if (direction > 0) {
+    for (let i = 0; i < normalized.length; i++) {
+      if (normalized[i] > pos + tolerancePx) {
+        return normalized[i];
+      }
+    }
+    return safeMax;
+  }
+
+  for (let i = normalized.length - 1; i >= 0; i--) {
+    if (normalized[i] < pos - tolerancePx) {
+      return normalized[i];
+    }
+  }
+  return 0;
+}
+
+/**
+ * Resolves the nearest snap stop edge to currentPos (used when settling after trackpad/touch scroll).
+ */
+export function resolveNearestSnapOffset(
+  stops: ReadonlyArray<number>,
+  currentPos: number,
+  maxScroll: number,
+): number {
+  const normalized = normalizeSnapEdgeStops(stops, maxScroll);
+  const safeMax = normalized[normalized.length - 1] ?? 0;
+  const pos = clampNum(currentPos, 0, safeMax);
+  let best = normalized[0] ?? 0;
+  let bestDist = Infinity;
+  for (const stop of normalized) {
+    const dist = Math.abs(stop - pos);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = stop;
+    }
+  }
+  return best;
+}
+
+/**
+ * Normalizes real tile/section edge offsets in [0, maxScroll] anchored at 0,
+ * WITHOUT artificially injecting maxScroll at the tail so extra bottom overscroll
+ * space never turns into a single-jump snap stop that flings the last tile off-screen.
+ */
+export function normalizeTileEdgeStops(
+  rawOffsets: ReadonlyArray<number>,
+  maxScroll: number,
+  dedupePx = 4,
+): number[] {
+  const safeMax = Math.max(0, Number.isFinite(maxScroll) ? Math.round(maxScroll) : 0);
+  if (safeMax <= 1) return [0];
+
+  const merged: number[] = [0];
+  for (const raw of rawOffsets) {
+    if (!Number.isFinite(raw)) continue;
+    merged.push(Math.round(clampNum(raw, 0, safeMax)));
+  }
+  merged.sort((a, b) => a - b);
+
+  const out: number[] = [];
+  for (const val of merged) {
+    const prev = out[out.length - 1];
+    if (prev === undefined || val - prev > dedupePx) {
+      out.push(val);
+    }
+  }
+  return out.length > 0 ? out : [0];
+}
+
+export interface SnapTileWheelStepResult {
+  mode: 'snap' | 'normal';
+  targetOffset: number;
+  lastTileStop: number;
+  tileStops: number[];
+}
+
+/**
+ * Resolves wheel/step movement under `snap_tile` mode:
+ * - Snaps cleanly to tile edges up through `lastTileStop` (so the last tile docks at viewport top).
+ * - Once the last tile has reached or passed the top of the viewport, switches to normal pixel
+ *   scrolling so the user is never flung into empty bottom overscroll space in a single snap.
+ */
+export function resolveSnapTileWheelStep(params: {
+  rawSectionStops: ReadonlyArray<number>;
+  anchorPos: number;
+  maxScroll: number;
+  clientSize: number;
+  pageOverlapPx?: number;
+  direction: -1 | 1;
+  normalDeltaPx: number;
+  tolerancePx?: number;
+}): SnapTileWheelStepResult {
+  const {
+    rawSectionStops,
+    anchorPos,
+    maxScroll,
+    clientSize,
+    pageOverlapPx = 16,
+    direction,
+    normalDeltaPx,
+    tolerancePx = 4,
+  } = params;
+
+  const safeMax = Math.max(0, Number.isFinite(maxScroll) ? Math.round(maxScroll) : 0);
+  const pos = clampNum(anchorPos, 0, safeMax);
+  const hasRealTiles = rawSectionStops.length > 0;
+  const tileStops = hasRealTiles
+    ? normalizeTileEdgeStops(rawSectionStops, safeMax)
+    : computeFixedPageStops(clientSize, safeMax, pageOverlapPx);
+  const lastTileStop = tileStops[tileStops.length - 1] ?? 0;
+  const stepAbs = Math.max(1, Math.abs(Number.isFinite(normalDeltaPx) ? normalDeltaPx : 96));
+
+  if (direction > 0) {
+    if (pos < lastTileStop - tolerancePx) {
+      const targetOffset = resolveDirectionalSnapOffset(
+        tileStops,
+        pos,
+        lastTileStop,
+        1,
+        tolerancePx,
+      );
+      return {
+        mode: 'snap',
+        targetOffset,
+        lastTileStop,
+        tileStops,
+      };
+    }
+    return {
+      mode: 'normal',
+      targetOffset: Math.round(clampNum(pos + stepAbs, 0, safeMax)),
+      lastTileStop,
+      tileStops,
+    };
+  }
+
+  if (pos > lastTileStop + tolerancePx) {
+    return {
+      mode: 'normal',
+      targetOffset: Math.round(clampNum(Math.max(lastTileStop, pos - stepAbs), 0, safeMax)),
+      lastTileStop,
+      tileStops,
+    };
+  }
+
+  const targetOffset = resolveDirectionalSnapOffset(
+    tileStops,
+    pos,
+    lastTileStop,
+    -1,
+    tolerancePx,
+  );
+  return {
+    mode: 'snap',
+    targetOffset,
+    lastTileStop,
+    tileStops,
   };
 }
 

@@ -543,6 +543,7 @@ export const ParentChildCompanionPanel: React.FC<
         outwardSide="left"
         pagerPlacement="footer"
         testId="companion-panel-scroller"
+        bottomOverscroll
         className="flex-1 min-h-0"
         viewportClassName="p-2.5 space-y-2.5 text-[11px]"
       >

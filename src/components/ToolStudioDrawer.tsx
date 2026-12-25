@@ -198,6 +198,7 @@ export const ToolStudioDrawer: React.FC<ToolStudioDrawerProps> = ({
         outwardSide="left"
         pagerPlacement="footer"
         testId="tool-studio-scroller"
+        bottomOverscroll
         className="flex-1 min-h-0"
         viewportClassName="px-3 py-2.5 space-y-3 text-[11px] text-slate-200"
       >

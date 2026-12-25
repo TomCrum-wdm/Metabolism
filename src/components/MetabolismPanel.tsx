@@ -422,6 +422,7 @@ export const MetabolismPanel: React.FC<MetabolismPanelProps> = ({
         outwardSide="left"
         pagerPlacement="footer"
         testId="metabolism-panel-scroller"
+        bottomOverscroll
         className="flex-1 min-h-0"
         viewportClassName="p-2.5 space-y-2 text-[11px]"
       >

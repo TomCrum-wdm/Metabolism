@@ -223,7 +223,7 @@ html[data-ts-icon-style='square_solid'] #root button:not([data-btn-raw='true']):
   background: transparent !important;
 }
 
-html[data-ts-icon-style='square_solid'] #root button:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) svg.lucide:not(svg[data-tool-solid-svg='true'] svg):not([data-icon-style-preview='outline'] svg),
+html[data-ts-icon-style='square_solid'] #root button:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) svg.lucide:not(svg[data-tool-solid-svg='true'] svg):not([data-icon-style-preview='outline'] svg):not([data-inline-icon='true']),
 #root [data-icon-style-preview='square_solid'] svg.lucide:not(svg[data-tool-solid-svg='true'] svg) {
   flex-shrink: 0 !important;
   border-radius: 0 !important;
@@ -254,8 +254,8 @@ html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][
   border-width: 0 !important;
 }
 
-html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > span:has(> svg) > svg,
-html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg.lucide,
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > span:has(> svg) > svg:not([data-inline-icon='true']),
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg.lucide:not([data-inline-icon='true']),
 html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='false'][data-btn-has-block='false']:not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg[data-tool-solid-svg='true'],
 #root [data-icon-style-preview='square_solid'][data-btn-has-text='false'] > span:has(> svg) > svg,
 #root [data-icon-style-preview='square_solid'][data-btn-has-text='false'] > svg.lucide,
@@ -284,8 +284,8 @@ html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][d
   border-width: 0 !important;
 }
 
-html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) span:has(> svg) > svg,
-html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg.lucide,
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) span:has(> svg) > svg:not([data-inline-icon='true']),
+html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg.lucide:not([data-inline-icon='true']),
 html[data-ts-icon-style='square_solid'] #root button[data-btn-has-text='true'][data-btn-has-block='false']:not([class*='flex-col']):not([data-btn-raw='true']):not([data-ui-override-key]):not([data-icon-style-preview='outline']) > svg[data-tool-solid-svg='true'],
 #root [data-icon-style-preview='square_solid'][data-btn-has-text='true'] span:has(> svg) > svg,
 #root [data-icon-style-preview='square_solid'][data-btn-has-text='true'] > svg.lucide {
@@ -455,4 +455,51 @@ html[data-ts-remote-focus='true'] #root select:focus-visible {
     animation: none !important;
   }
 }
+
+/* Viewport-Fitted Launcher Tiles: ensure every tile fits completely inside short/zoomed viewports */
+#root [data-tile-fit-host='true'] [data-tile-fitted='true'] {
+  align-self: start !important;
+  box-sizing: border-box;
+}
+
+#root [data-tile-fit-host='true'][data-viewport-fit='compact'] [data-scrub-section],
+#root [data-tile-fit-host='true'][data-viewport-fit='compact'] [data-tile-index] {
+  box-sizing: border-box;
+  gap: 0.45rem;
+}
+
+#root [data-tile-fit-host='true'][data-viewport-fit='compact'] [data-scrub-section] h2,
+#root [data-tile-fit-host='true'][data-viewport-fit='compact'] [data-tile-index] h2 {
+  font-size: clamp(1.05rem, 3vw, 1.45rem);
+  line-height: 1.1;
+}
+
+#root [data-tile-fit-host='true'][data-viewport-fit='ultra'] [data-scrub-section],
+#root [data-tile-fit-host='true'][data-viewport-fit='ultra'] [data-tile-index] {
+  box-sizing: border-box;
+  gap: 0.35rem;
+}
+
+#root [data-tile-fit-host='true'][data-viewport-fit='ultra'] [data-tile-primary='true'] h2,
+#root [data-tile-fit-host='true'][data-viewport-fit='ultra'] [data-scrub-section]:first-of-type h2 {
+  font-size: clamp(1.35rem, 4.2vw, 1.95rem) !important;
+  line-height: 1.08 !important;
+  font-weight: 800 !important;
+}
+
+#root [data-tile-fit-host='true'][data-viewport-fit='ultra'] [data-tile-primary='true'] p,
+#root [data-tile-fit-host='true'][data-viewport-fit='ultra'] [data-scrub-section]:first-of-type p {
+  display: none !important;
+}
+
+#root [data-tile-fit-host='true'][data-viewport-fit='ultra'] [data-tile-primary='true'] button,
+#root [data-tile-fit-host='true'][data-viewport-fit='ultra'] [data-scrub-section]:first-of-type button {
+  font-size: 0.875rem !important;
+}
+
+#root [data-tile-fit-host='true'][data-viewport-fit='ultra'] [data-scrub-section] > div {
+  padding-top: 0.35rem;
+  padding-bottom: 0.35rem;
+}
+
 

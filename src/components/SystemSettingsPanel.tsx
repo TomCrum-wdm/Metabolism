@@ -651,6 +651,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
           onMetricsBridgeChange={setScrollBridge}
           scrollRefExternal={settingsScrollRef}
           testId="system-settings-scroller"
+          bottomOverscroll
           className="flex-1 min-h-0"
           viewportClassName={`text-[11px] ${padClass} ${
             fusedMobileHeader ? 'pb-1 md:pb-0.5' : 'pb-9 md:pb-0.5'

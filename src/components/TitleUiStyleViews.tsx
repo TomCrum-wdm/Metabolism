@@ -74,6 +74,8 @@ export interface TitleUiStyleRenderProps {
   onChangeQualityTier?: (tier: RenderQualityPreset) => void;
   onUpdateConfig?: (partial: Partial<SandboxConfig>) => void;
   onToggleFullscreen?: () => void;
+  /** When true (high zoom / short viewport), simplify the first tile and enlarge its primary typography instead of shrinking */
+  simplifyPrimaryTile?: boolean;
 }
 
 const QUICK_GRAVITY = [0, 0.16, 0.38, 1.0, 2.5] as const;
@@ -134,6 +136,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
   onChangeQualityTier,
   onUpdateConfig,
   onToggleFullscreen,
+  simplifyPrimaryTile = false,
 }) => {
   const isLight = appearanceMode === 'light';
   const isRightDock = dockSide === 'right';
@@ -188,6 +191,7 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
         onChangeQualityTier={onChangeQualityTier}
         onUpdateConfig={onUpdateConfig}
         onToggleFullscreen={onToggleFullscreen}
+        simplifyPrimaryTile={simplifyPrimaryTile}
       />
     );
   }
@@ -206,148 +210,219 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
           {/* Translucent Frosted Orbital Sphere Hero */}
           <section
             data-scrub-section="01·星际启程"
-            className={`lg:col-span-7 ${isRightDock ? 'lg:order-2' : ''} rounded-xl border backdrop-blur-md p-5 flex flex-col justify-between gap-4 ${
+            data-tile-primary="true"
+            data-tile-simplified={simplifyPrimaryTile ? 'true' : undefined}
+            className={`lg:col-span-7 ${isRightDock ? 'lg:order-2' : ''} rounded-xl border backdrop-blur-md flex flex-col justify-between ${
+              simplifyPrimaryTile ? 'p-3 gap-2' : 'p-5 gap-4'
+            } ${
               isLight
                 ? 'border-sky-400/60 bg-white/80 shadow-[0_12px_36px_rgba(14,165,233,0.14)]'
                 : 'border-cyan-300/35 bg-[#0b1930]/65 shadow-[0_8px_40px_rgba(14,165,233,0.12)]'
             }`}
           >
-            <div className={`flex flex-wrap items-center justify-between gap-4 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
-              <div className="space-y-1 min-w-0">
-                <div className={`flex items-center gap-2 text-[11px] font-mono-tabular ${isLight ? 'text-sky-700 font-semibold' : 'text-cyan-300'}`}>
-                  <span
-                    data-jump-left-anchor="true"
-                    className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
-                      isLight
-                        ? 'bg-sky-100 text-sky-900 border-sky-300'
-                        : 'bg-sky-950/80 text-cyan-200 border-cyan-400/50'
-                    }`}
-                  >
-                    01
-                  </span>
-                  <span>星环玻璃视窗 · {saves.length} 存档 · {planetTiles.length} 预设星体</span>
+            {simplifyPrimaryTile ? (
+              <>
+                <div className={`flex items-center justify-between gap-3 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
+                  <div className={`flex items-center gap-2.5 min-w-0 ${isRightDock ? 'flex-row-reverse' : ''}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className={`font-mono-tabular text-sm font-black inline-block px-2 py-0.5 rounded-xs border shrink-0 ${
+                        isLight
+                          ? 'bg-sky-100 text-sky-900 border-sky-400'
+                          : 'bg-sky-950/85 text-cyan-200 border-cyan-400/60'
+                      }`}
+                    >
+                      01
+                    </span>
+                    <h2 className={`font-display text-2xl sm:text-3xl font-extrabold tracking-tight leading-none truncate ${isLight ? 'text-slate-950' : 'text-white'}`}>
+                      {activePlanetTile?.title ?? worldSpec.title}
+                    </h2>
+                  </div>
+                  <div className="hidden sm:flex shrink-0">
+                    <PlanetPreviewDisc config={planetConfigForLaunch} size={44} />
+                  </div>
                 </div>
-                <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${isLight ? 'text-slate-950' : 'text-white'}`}>
-                  {activePlanetTile?.title ?? worldSpec.title}
-                </h2>
-                <p className={`text-xs max-w-md ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-                  {latestSave
-                    ? `最近存档「${latestSave.name}」(#${latestSave.seed}) · 可直接续玩或微调星体参数`
-                    : activePlanetTile?.notes || worldSpec.subtitle}
-                </p>
-              </div>
-
-              <div className="relative w-28 h-28 flex items-center justify-center shrink-0">
-                <svg
-                  viewBox="0 0 120 120"
-                  className={`absolute inset-0 w-full h-full ${isLight ? 'text-sky-500/50' : 'text-cyan-300/40'}`}
-                  aria-hidden="true"
-                >
-                  <circle cx="60" cy="60" r="54" fill="none" stroke="currentColor" strokeWidth="1" strokeDasharray="5 4" />
-                  <ellipse cx="60" cy="60" rx="56" ry="20" transform="rotate(-22 60 60)" fill="none" stroke="#6366f1" strokeWidth="1.2" />
-                </svg>
-                <PlanetPreviewDisc config={planetConfigForLaunch} size={74} />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex flex-wrap gap-1.5">
-                {planetTiles.slice(0, 5).map((pt) => (
+                <div className={`pt-2 border-t flex flex-wrap items-center gap-2 ${isRightDock ? 'flex-row-reverse' : ''} ${isLight ? 'border-slate-200' : 'border-white/15'}`}>
                   <button
-                    key={pt.id}
                     type="button"
-                    onClick={() => onSelectPlanetTile(pt.id)}
-                    className={`h-7 px-3 rounded-lg border text-xs cursor-pointer transition-colors ${
-                      pt.id === activePlanetTile?.id
-                        ? isLight
-                          ? 'border-sky-700 bg-sky-600 text-white font-semibold'
-                          : 'border-cyan-300/80 bg-cyan-400/25 text-white font-semibold'
-                        : isLight
-                          ? 'border-sky-300 bg-sky-50/90 text-slate-800 hover:border-sky-500'
-                          : 'border-white/15 bg-white/5 text-slate-300 hover:border-cyan-300/50'
+                    disabled={isGenerating}
+                    onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
+                    className={`h-10 px-4 rounded-lg font-bold text-sm flex items-center gap-1.5 cursor-pointer ${
+                      isLight
+                        ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                        : 'bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950'
                     }`}
                   >
-                    {pt.title}
+                    <Play className="w-4 h-4 fill-current shrink-0" />
+                    <span>进入 #{planetConfigForLaunch.seed}</span>
                   </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  aria-label="主种子"
-                  value={seedText}
-                  onChange={(e) => onChangeSeedText(e.target.value)}
-                  className={`flex-1 min-w-0 h-8 rounded-lg border px-3 text-xs font-mono-tabular focus:outline-none ${
-                    isLight
-                      ? 'border-sky-300 bg-white text-slate-950 focus:border-sky-600'
-                      : 'border-white/20 bg-slate-950/60 text-cyan-100 focus:border-cyan-300'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={onRandomSeed}
-                  className={`h-8 px-3 rounded-lg border text-xs flex items-center gap-1 cursor-pointer shrink-0 ${
-                    isLight
-                      ? 'border-sky-400 bg-sky-100 hover:bg-sky-200 text-sky-900 font-semibold'
-                      : 'border-cyan-300/40 bg-cyan-950/50 hover:bg-cyan-900/60 text-cyan-100'
-                  }`}
-                >
-                  <Shuffle className={`w-3.5 h-3.5 ${isLight ? 'text-sky-700' : 'text-cyan-300'}`} />
-                  <span>随机骰子</span>
-                </button>
-              </div>
-            </div>
-
-            <div
-              className={`pt-3 border-t flex flex-wrap items-center justify-between gap-2 ${
-                isRightDock ? 'flex-row-reverse' : ''
-              } ${
-                isLight ? 'border-slate-200' : 'border-white/10'
-              }`}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
-                  className={`h-9 px-4 rounded-lg font-bold text-xs flex items-center gap-1.5 cursor-pointer ${
-                    isLight
-                      ? 'bg-sky-600 hover:bg-sky-700 text-white'
-                      : 'bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950'
-                  }`}
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>发射进入 #{planetConfigForLaunch.seed}</span>
-                </button>
-                {latestSave && (
+                  {latestSave && (
+                    <button
+                      type="button"
+                      data-testid="main-quick-continue-btn"
+                      disabled={isGenerating}
+                      onClick={() => onLoadSaveSlot(latestSave.id)}
+                      className="h-10 px-3.5 rounded-lg bg-emerald-400/90 hover:bg-emerald-300 text-slate-950 font-bold text-sm flex items-center gap-1 cursor-pointer"
+                    >
+                      <Play className="w-4 h-4 fill-current shrink-0" />
+                      <span>继续</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    data-testid="main-quick-continue-btn"
-                    disabled={isGenerating}
-                    onClick={() => onLoadSaveSlot(latestSave.id)}
-                    className="h-9 px-3.5 rounded-lg bg-emerald-400/90 hover:bg-emerald-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    data-testid="main-tile-worlds"
+                    onClick={() => onOpenSubmenu('worlds')}
+                    className={`h-10 px-3.5 rounded-lg border text-sm font-semibold flex items-center gap-1 cursor-pointer ${
+                      isLight
+                        ? 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900'
+                        : 'border-white/25 bg-white/10 hover:bg-white/15 text-cyan-100'
+                    }`}
                   >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>续玩存档</span>
+                    <span>档案</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
                   </button>
-                )}
-              </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className={`flex flex-wrap items-center justify-between gap-4 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
+                  <div className="space-y-1 min-w-0">
+                    <div className={`flex items-center gap-2 text-[11px] font-mono-tabular ${isLight ? 'text-sky-700 font-semibold' : 'text-cyan-300'}`}>
+                      <span
+                        data-jump-left-anchor="true"
+                        className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                          isLight
+                            ? 'bg-sky-100 text-sky-900 border-sky-300'
+                            : 'bg-sky-950/80 text-cyan-200 border-cyan-400/50'
+                        }`}
+                      >
+                        01
+                      </span>
+                      <span>星环玻璃视窗 · {saves.length} 存档 · {planetTiles.length} 预设星体</span>
+                    </div>
+                    <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${isLight ? 'text-slate-950' : 'text-white'}`}>
+                      {activePlanetTile?.title ?? worldSpec.title}
+                    </h2>
+                    <p className={`text-xs max-w-md ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+                      {latestSave
+                        ? `最近存档「${latestSave.name}」(#${latestSave.seed}) · 可直接续玩或微调星体参数`
+                        : activePlanetTile?.notes || worldSpec.subtitle}
+                    </p>
+                  </div>
 
-              <button
-                type="button"
-                data-testid="main-tile-worlds"
-                onClick={() => onOpenSubmenu('worlds')}
-                className={`h-9 px-3 rounded-lg border text-xs font-medium flex items-center gap-1 cursor-pointer ${
-                  isLight
-                    ? 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900'
-                    : 'border-white/20 bg-white/5 hover:bg-white/10 text-cyan-100'
-                }`}
-              >
-                <span>星球与存档库</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+                  <div className="relative w-28 h-28 flex items-center justify-center shrink-0">
+                    <svg
+                      viewBox="0 0 120 120"
+                      className={`absolute inset-0 w-full h-full ${isLight ? 'text-sky-500/50' : 'text-cyan-300/40'}`}
+                      aria-hidden="true"
+                    >
+                      <circle cx="60" cy="60" r="54" fill="none" stroke="currentColor" strokeWidth="1" strokeDasharray="5 4" />
+                      <ellipse cx="60" cy="60" rx="56" ry="20" transform="rotate(-22 60 60)" fill="none" stroke="#6366f1" strokeWidth="1.2" />
+                    </svg>
+                    <PlanetPreviewDisc config={planetConfigForLaunch} size={74} />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {planetTiles.slice(0, 5).map((pt) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        onClick={() => onSelectPlanetTile(pt.id)}
+                        className={`h-7 px-3 rounded-lg border text-xs cursor-pointer transition-colors ${
+                          pt.id === activePlanetTile?.id
+                            ? isLight
+                              ? 'border-sky-700 bg-sky-600 text-white font-semibold'
+                              : 'border-cyan-300/80 bg-cyan-400/25 text-white font-semibold'
+                            : isLight
+                              ? 'border-sky-300 bg-sky-50/90 text-slate-800 hover:border-sky-500'
+                              : 'border-white/15 bg-white/5 text-slate-300 hover:border-cyan-300/50'
+                        }`}
+                      >
+                        {pt.title}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      aria-label="主种子"
+                      value={seedText}
+                      onChange={(e) => onChangeSeedText(e.target.value)}
+                      className={`flex-1 min-w-0 h-8 rounded-lg border px-3 text-xs font-mono-tabular focus:outline-none ${
+                        isLight
+                          ? 'border-sky-300 bg-white text-slate-950 focus:border-sky-600'
+                          : 'border-white/20 bg-slate-950/60 text-cyan-100 focus:border-cyan-300'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={onRandomSeed}
+                      className={`h-8 px-3 rounded-lg border text-xs flex items-center gap-1 cursor-pointer shrink-0 ${
+                        isLight
+                          ? 'border-sky-400 bg-sky-100 hover:bg-sky-200 text-sky-900 font-semibold'
+                          : 'border-cyan-300/40 bg-cyan-950/50 hover:bg-cyan-900/60 text-cyan-100'
+                      }`}
+                    >
+                      <Shuffle className={`w-3.5 h-3.5 ${isLight ? 'text-sky-700' : 'text-cyan-300'}`} />
+                      <span>随机骰子</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className={`pt-3 border-t flex flex-wrap items-center justify-between gap-2 ${
+                    isRightDock ? 'flex-row-reverse' : ''
+                  } ${
+                    isLight ? 'border-slate-200' : 'border-white/10'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
+                      className={`h-9 px-4 rounded-lg font-bold text-xs flex items-center gap-1.5 cursor-pointer ${
+                        isLight
+                          ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                          : 'bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950'
+                      }`}
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>发射进入 #{planetConfigForLaunch.seed}</span>
+                    </button>
+                    {latestSave && (
+                      <button
+                        type="button"
+                        data-testid="main-quick-continue-btn"
+                        disabled={isGenerating}
+                        onClick={() => onLoadSaveSlot(latestSave.id)}
+                        className="h-9 px-3.5 rounded-lg bg-emerald-400/90 hover:bg-emerald-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>续玩存档</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="main-tile-worlds"
+                    onClick={() => onOpenSubmenu('worlds')}
+                    className={`h-9 px-3 rounded-lg border text-xs font-medium flex items-center gap-1 cursor-pointer ${
+                      isLight
+                        ? 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900'
+                        : 'border-white/20 bg-white/5 hover:bg-white/10 text-cyan-100'
+                    }`}
+                  >
+                    <span>星球与存档库</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
+            )}
           </section>
 
           {/* 4 Distinct Tinted Glass Utility Cards */}
@@ -521,106 +596,165 @@ export const TitleUiStyleViews: React.FC<TitleUiStyleRenderProps> = ({
           {/* Cobalt Blue Bauhaus Poster Focal Card */}
           <section
             data-scrub-section="01·创世版图"
-            className={`lg:col-span-6 ${isRightDock ? 'lg:order-2' : ''} border p-5 flex flex-col justify-between gap-4 ${
+            data-tile-primary="true"
+            data-tile-simplified={simplifyPrimaryTile ? 'true' : undefined}
+            className={`lg:col-span-6 ${isRightDock ? 'lg:order-2' : ''} border flex flex-col justify-between ${
+              simplifyPrimaryTile ? 'p-3 gap-2' : 'p-5 gap-4'
+            } ${
               isLight
                 ? 'border-stone-900 bg-[#1d4ed8] text-white'
                 : 'border-stone-400/60 bg-[#172554] text-white'
             }`}
           >
-            <div className={`flex items-start justify-between gap-3 border-b border-white/30 pb-3 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
-              <div>
-                <div className="flex items-center gap-2 font-mono-tabular text-xs text-blue-100">
-                  <span
-                    data-jump-left-anchor="true"
-                    className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border border-blue-200/70 bg-blue-950/70 text-white shrink-0"
-                  >
-                    01
-                  </span>
-                  <span>创世版图 · 存档 {saves.length} / 预设 {planetTiles.length}</span>
+            {simplifyPrimaryTile ? (
+              <>
+                <div className={`flex items-center justify-between gap-2.5 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
+                  <div className={`flex items-center gap-2 min-w-0 ${isRightDock ? 'flex-row-reverse' : ''}`}>
+                    <span
+                      data-jump-left-anchor="true"
+                      className="font-mono-tabular text-sm font-black inline-block px-2 py-0.5 rounded-xs border border-blue-200/80 bg-blue-950/75 text-white shrink-0"
+                    >
+                      01
+                    </span>
+                    <h2 className="font-display text-2xl sm:text-3xl font-black tracking-tight leading-none truncate">
+                      {activePlanetTile?.title ?? worldSpec.title}
+                    </h2>
+                  </div>
+                  <div className="hidden sm:block rounded-full bg-stone-950/35 p-1 border border-white/30 shrink-0">
+                    <PlanetPreviewDisc config={planetConfigForLaunch} size={42} />
+                  </div>
                 </div>
-                <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight mt-1">
-                  {activePlanetTile?.title ?? worldSpec.title}
-                </h2>
-              </div>
-              <div className="rounded-full bg-stone-950/35 p-1.5 border border-white/30">
-                <PlanetPreviewDisc config={planetConfigForLaunch} size={56} />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex flex-wrap gap-1">
-                {planetTiles.slice(0, 5).map((pt) => (
-                  <button
-                    key={pt.id}
-                    type="button"
-                    onClick={() => onSelectPlanetTile(pt.id)}
-                    className={`h-6 px-2 border text-[11px] font-medium cursor-pointer ${
-                      pt.id === activePlanetTile?.id
-                        ? 'border-stone-950 bg-white text-stone-950 font-bold'
-                        : 'border-white/40 bg-blue-900/50 text-white hover:bg-blue-800'
-                    }`}
-                  >
-                    {pt.title}
-                  </button>
-                ))}
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  aria-label="主种子"
-                  value={seedText}
-                  onChange={(e) => onChangeSeedText(e.target.value)}
-                  className={`flex-1 min-w-0 h-8 border px-2.5 text-xs font-mono-tabular focus:outline-none ${
-                    isLight
-                      ? 'border-stone-900 bg-white text-stone-950'
-                      : 'border-white/40 bg-slate-950 text-white'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={onRandomSeed}
-                  className="h-8 px-2.5 border border-stone-900 bg-amber-300 hover:bg-amber-200 text-stone-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <Shuffle className="w-3.5 h-3.5" />
-                  <span>随机</span>
-                </button>
-              </div>
-            </div>
-
-            <div className={`pt-3 border-t border-white/30 flex flex-wrap items-center justify-between gap-2 ${isRightDock ? 'flex-row-reverse' : ''}`}>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
-                  className="h-9 px-4 border border-stone-950 bg-[#dc2626] hover:bg-[#b91c1c] text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>启动三维世界 #{planetConfigForLaunch.seed}</span>
-                </button>
-                {latestSave && (
+                <div className={`pt-2 border-t border-white/30 flex flex-wrap items-center gap-2 ${isRightDock ? 'flex-row-reverse' : ''}`}>
                   <button
                     type="button"
-                    data-testid="main-quick-continue-btn"
                     disabled={isGenerating}
-                    onClick={() => onLoadSaveSlot(latestSave.id)}
-                    className="h-9 px-3 border border-stone-950 bg-emerald-300 hover:bg-emerald-200 text-stone-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                    onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
+                    className="h-10 px-4 border border-stone-950 bg-[#dc2626] hover:bg-[#b91c1c] text-white font-bold text-sm flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>续玩存档</span>
+                    <Play className="w-4 h-4 fill-current shrink-0" />
+                    <span>进入 #{planetConfigForLaunch.seed}</span>
                   </button>
-                )}
-              </div>
-              <button
-                type="button"
-                data-testid="main-tile-worlds"
-                onClick={() => onOpenSubmenu('worlds')}
-                className="h-9 px-3 border border-stone-950 bg-white hover:bg-stone-100 text-stone-950 font-semibold text-xs flex items-center gap-1 cursor-pointer"
-              >
-                <span>存档库</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+                  {latestSave && (
+                    <button
+                      type="button"
+                      data-testid="main-quick-continue-btn"
+                      disabled={isGenerating}
+                      onClick={() => onLoadSaveSlot(latestSave.id)}
+                      className="h-10 px-3.5 border border-stone-950 bg-emerald-300 hover:bg-emerald-200 text-stone-950 font-bold text-sm flex items-center gap-1 cursor-pointer"
+                    >
+                      <Play className="w-4 h-4 fill-current shrink-0" />
+                      <span>继续</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="main-tile-worlds"
+                    onClick={() => onOpenSubmenu('worlds')}
+                    className="h-10 px-3.5 border border-stone-950 bg-white hover:bg-stone-100 text-stone-950 font-bold text-sm flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>档案</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className={`flex items-start justify-between gap-3 border-b border-white/30 pb-3 ${isRightDock ? 'flex-row-reverse text-right' : ''}`}>
+                  <div>
+                    <div className="flex items-center gap-2 font-mono-tabular text-xs text-blue-100">
+                      <span
+                        data-jump-left-anchor="true"
+                        className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border border-blue-200/70 bg-blue-950/70 text-white shrink-0"
+                      >
+                        01
+                      </span>
+                      <span>创世版图 · 存档 {saves.length} / 预设 {planetTiles.length}</span>
+                    </div>
+                    <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight mt-1">
+                      {activePlanetTile?.title ?? worldSpec.title}
+                    </h2>
+                  </div>
+                  <div className="rounded-full bg-stone-950/35 p-1.5 border border-white/30">
+                    <PlanetPreviewDisc config={planetConfigForLaunch} size={56} />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-1">
+                    {planetTiles.slice(0, 5).map((pt) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        onClick={() => onSelectPlanetTile(pt.id)}
+                        className={`h-6 px-2 border text-[11px] font-medium cursor-pointer ${
+                          pt.id === activePlanetTile?.id
+                            ? 'border-stone-950 bg-white text-stone-950 font-bold'
+                            : 'border-white/40 bg-blue-900/50 text-white hover:bg-blue-800'
+                        }`}
+                      >
+                        {pt.title}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      aria-label="主种子"
+                      value={seedText}
+                      onChange={(e) => onChangeSeedText(e.target.value)}
+                      className={`flex-1 min-w-0 h-8 border px-2.5 text-xs font-mono-tabular focus:outline-none ${
+                        isLight
+                          ? 'border-stone-900 bg-white text-stone-950'
+                          : 'border-white/40 bg-slate-950 text-white'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={onRandomSeed}
+                      className="h-8 px-2.5 border border-stone-900 bg-amber-300 hover:bg-amber-200 text-stone-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Shuffle className="w-3.5 h-3.5" />
+                      <span>随机</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className={`pt-3 border-t border-white/30 flex flex-wrap items-center justify-between gap-2 ${isRightDock ? 'flex-row-reverse' : ''}`}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
+                      className="h-9 px-4 border border-stone-950 bg-[#dc2626] hover:bg-[#b91c1c] text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>启动三维世界 #{planetConfigForLaunch.seed}</span>
+                    </button>
+                    {latestSave && (
+                      <button
+                        type="button"
+                        data-testid="main-quick-continue-btn"
+                        disabled={isGenerating}
+                        onClick={() => onLoadSaveSlot(latestSave.id)}
+                        className="h-9 px-3 border border-stone-950 bg-emerald-300 hover:bg-emerald-200 text-stone-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>续玩存档</span>
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="main-tile-worlds"
+                    onClick={() => onOpenSubmenu('worlds')}
+                    className="h-9 px-3 border border-stone-950 bg-white hover:bg-stone-100 text-stone-950 font-semibold text-xs flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>存档库</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
+            )}
           </section>
 
           {/* Light Pastel OR Deep Charcoal Bauhaus Color Blocks */}

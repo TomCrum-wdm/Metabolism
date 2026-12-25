@@ -682,6 +682,7 @@ export const PlanetaryObservatoryPanel: React.FC<PlanetaryObservatoryPanelProps>
         outwardSide="left"
         pagerPlacement="footer"
         testId="observatory-scroller"
+        bottomOverscroll
         className="flex-1 min-h-0"
         viewportClassName="p-2.5 flex flex-col gap-2.5 text-[11px]"
       >

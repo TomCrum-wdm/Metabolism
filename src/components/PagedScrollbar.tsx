@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
+import { BottomOverscrollSanctuary } from './BottomOverscrollSanctuary';
 import {
   applySmoothScrollImpulse,
   buildSectionStops,
   computeDragScrollFromDelta,
   computeExpandedScrollbarThicknessPx,
+  computeFixedPageStops,
   computeFixedPixelStepOffset,
   computePagedScrollMetrics,
   computeRestingScrollbarThicknessPx,
@@ -16,16 +18,22 @@ import {
   createSmoothScrollIntegratorState,
   cycleUiScrollMode,
   DEFAULT_SCRUBBER_RAIL_PREFS,
+  detectTrackpadWheelEvent,
   getSystemPrefersReducedMotion,
   loadScrubberRailPrefs,
   loadSmoothScrollPhysics,
   loadUiScrollMode,
   normalizeSmoothScrollPhysics,
+  normalizeSnapEdgeStops,
+  normalizeTileEdgeStops,
   PagedScrollMetrics,
   resolveActiveSectionIndex,
+  resolveDirectionalSnapOffset,
   resolveEffectiveScrollBehavior,
   resolveJumpTrackingRule,
+  resolveNearestSnapOffset,
   resolvePageTargetOffset,
+  resolveSnapTileWheelStep,
   saveSmoothScrollPhysics,
   saveUiScrollMode,
   ScrollJumpCue,
@@ -173,11 +181,9 @@ function hasScrollableInnerAncestor(
 }
 
 /**
- * Intercepts discrete wheel step events (e.g. fixed ±100px mouse wheel notches) and:
- * - When scrollStrategy === 'continuous_px', scales/maps each notch to the user-configured stepPx
- *   so adjusting stepPx immediately controls wheel scroll distance in ALL modes.
- * - When simulated smooth mode is enabled, integrates acceleration + velocity + viscous damping
- *   in requestAnimationFrame for fluid momentum-driven gliding without choppy stepping.
+ * Intercepts wheel events to enforce all three scroll strategies consistently across
+ * instant / simulated / smooth modes while bypassing mouse acceleration & integration
+ * on trackpads when physics.disableTrackpadPhysics is enabled.
  */
 export function useSimulatedSmoothScroll(
   scrollRef: React.RefObject<HTMLElement | null>,
@@ -187,7 +193,9 @@ export function useSimulatedSmoothScroll(
     physics: SmoothScrollPhysicsParams;
     scrollStrategy?: ScrubberScrollStrategy;
     stepPx?: number;
+    pageOverlapPx?: number;
     wheelBehavior?: ScrollBehavior;
+    getSectionStops?: () => number[];
     onFrameScroll?: (positionPx: number, maxScrollPx: number) => void;
   },
 ): SimulatedSmoothScrollController {
@@ -195,15 +203,24 @@ export function useSimulatedSmoothScroll(
     axis = 'vertical',
     enabled,
     physics,
-    scrollStrategy,
+    scrollStrategy = 'snap_tile',
     stepPx = DEFAULT_SCRUBBER_RAIL_PREFS.stepPx,
+    pageOverlapPx = 16,
     wheelBehavior = 'auto',
+    getSectionStops,
     onFrameScroll,
   } = options;
   const isVertical = axis === 'vertical';
 
   const rafRef = useRef<number | null>(null);
   const lastTsRef = useRef<number | null>(null);
+  const lastWheelTsRef = useRef<number>(0);
+  const lastTrackpadTsRef = useRef<number>(0);
+  const trackpadSettleTimerRef = useRef<number | null>(null);
+  const trackpadGestureOriginRef = useRef<number | null>(null);
+  const trackpadGestureDirRef = useRef<-1 | 0 | 1>(0);
+  const trackpadPageCooldownUntilRef = useRef<number>(0);
+  const trackpadPageLastDirRef = useRef<-1 | 0 | 1>(0);
   const stateRef = useRef<SmoothScrollIntegratorState>(createSmoothScrollIntegratorState(0, 0));
   const physicsRef = useRef(physics);
   physicsRef.current = physics;
@@ -213,8 +230,12 @@ export function useSimulatedSmoothScroll(
   strategyRef.current = scrollStrategy;
   const stepPxRef = useRef(stepPx);
   stepPxRef.current = stepPx;
+  const pageOverlapRef = useRef(pageOverlapPx);
+  pageOverlapRef.current = pageOverlapPx;
   const wheelBehaviorRef = useRef(wheelBehavior);
   wheelBehaviorRef.current = wheelBehavior;
+  const getSectionStopsRef = useRef(getSectionStops);
+  getSectionStopsRef.current = getSectionStops;
   const onFrameScrollRef = useRef(onFrameScroll);
   onFrameScrollRef.current = onFrameScroll;
 
@@ -319,13 +340,78 @@ export function useSimulatedSmoothScroll(
     [ensureLoop, isVertical, scrollRef],
   );
 
-  const shouldInterceptWheel = enabled || scrollStrategy === 'continuous_px';
+  const shouldInterceptWheel =
+    enabled ||
+    scrollStrategy === 'continuous_px' ||
+    scrollStrategy === 'snap_tile' ||
+    scrollStrategy === 'page';
 
   useEffect(() => {
     if (!shouldInterceptWheel || typeof document === 'undefined') {
       stopLoop();
       return;
     }
+
+    const applyDirectScroll = (el: HTMLElement, targetPos: number, maxScroll: number) => {
+      const clamped = Math.max(0, Math.min(maxScroll, targetPos));
+      if (wheelBehaviorRef.current === 'smooth' && typeof el.scrollTo === 'function') {
+        el.scrollTo({
+          top: isVertical ? clamped : undefined,
+          left: !isVertical ? clamped : undefined,
+          behavior: 'smooth',
+        });
+      } else {
+        if (isVertical) el.scrollTop = clamped;
+        else el.scrollLeft = clamped;
+      }
+      stateRef.current = createSmoothScrollIntegratorState(clamped, maxScroll);
+      onFrameScrollRef.current?.(clamped, maxScroll);
+    };
+
+    const clearTrackpadTimers = () => {
+      if (trackpadSettleTimerRef.current !== null) {
+        window.clearTimeout(trackpadSettleTimerRef.current);
+        trackpadSettleTimerRef.current = null;
+      }
+      trackpadGestureOriginRef.current = null;
+      trackpadGestureDirRef.current = 0;
+    };
+
+    const scheduleTrackpadSnapSettle = (el: HTMLElement, stops: number[], lastTileStop: number) => {
+      if (trackpadSettleTimerRef.current !== null) {
+        window.clearTimeout(trackpadSettleTimerRef.current);
+      }
+      trackpadSettleTimerRef.current = window.setTimeout(() => {
+        trackpadSettleTimerRef.current = null;
+        const startPos = trackpadGestureOriginRef.current;
+        const gestureDir = trackpadGestureDirRef.current;
+        trackpadGestureOriginRef.current = null;
+        trackpadGestureDirRef.current = 0;
+        if (strategyRef.current !== 'snap_tile') return;
+        const maxS = Math.max(
+          0,
+          isVertical ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth,
+        );
+        if (maxS <= 1) return;
+        const cur = isVertical ? el.scrollTop : el.scrollLeft;
+        // Once past the last tile top edge, keep normal free-scroll position (never snap away into empty space)
+        if (cur >= lastTileStop - 4) return;
+
+        let snapped = resolveNearestSnapOffset(stops, cur, lastTileStop);
+        // Never rubber-band backward to the origin edge when the user clearly scrolled forward/backward
+        if (
+          startPos !== null &&
+          gestureDir !== 0 &&
+          Math.abs(cur - startPos) > 20 &&
+          (gestureDir > 0 ? snapped <= startPos + 4 : snapped >= startPos - 4)
+        ) {
+          snapped = resolveDirectionalSnapOffset(stops, startPos, lastTileStop, gestureDir, 4);
+        }
+        if (Math.abs(snapped - cur) > 1.5) {
+          applyDirectScroll(el, snapped, maxS);
+        }
+      }, 160);
+    };
 
     const handleWheel = (ev: WheelEvent) => {
       if (ev.ctrlKey || ev.metaKey || ev.defaultPrevented) return;
@@ -351,31 +437,160 @@ export function useSimulatedSmoothScroll(
       // Let nested overflow containers scroll first if they still have travel remaining
       if (hasScrollableInnerAncestor(ev.target, el, isVertical, rawDelta)) return;
 
+      const nowMs = performance.now();
+      const dtMs = lastWheelTsRef.current > 0 ? nowMs - lastWheelTsRef.current : 1000;
+      const msSinceLastTrackpad =
+        lastTrackpadTsRef.current > 0 ? nowMs - lastTrackpadTsRef.current : 1000;
+      lastWheelTsRef.current = nowMs;
+
+      const wheelDeltaY = (ev as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+      const isTrackpad = detectTrackpadWheelEvent({
+        deltaMode: ev.deltaMode,
+        deltaX: ev.deltaX,
+        deltaY: ev.deltaY,
+        wheelDeltaY,
+        dtMs,
+        msSinceLastTrackpad,
+      });
+      if (isTrackpad) {
+        lastTrackpadTsRef.current = nowMs;
+      } else {
+        // Instantly clear trackpad latches/timers the moment a real mouse wheel event arrives
+        lastTrackpadTsRef.current = 0;
+        trackpadPageCooldownUntilRef.current = 0;
+        trackpadPageLastDirRef.current = 0;
+        clearTrackpadTimers();
+      }
+
+      const bypassPhysicsForTrackpad =
+        isTrackpad && physicsRef.current.disableTrackpadPhysics;
+
       const isLineOrPage = ev.deltaMode !== 0;
-      // Normalize discrete wheel units (line / page / pixel) into pixel impulses
       if (ev.deltaMode === 1) rawDelta *= 32; // DOM_DELTA_LINE
       else if (ev.deltaMode === 2) rawDelta *= Math.max(100, clientSize * 0.9); // DOM_DELTA_PAGE
 
-      // Honor user-configured fixed stepPx whenever continuous_px strategy is active
-      const activeStrategy = strategyRef.current;
-      const configuredStep = Math.max(1, stepPxRef.current);
-      const wheelDeltaPx =
-        activeStrategy === 'continuous_px'
-          ? isLineOrPage || Math.abs(rawDelta) >= 24
-            ? Math.sign(rawDelta) * configuredStep
-            : (rawDelta / 100) * configuredStep
-          : rawDelta;
-
+      const dir: -1 | 1 = rawDelta > 0 ? 1 : -1;
       const currentPos = isVertical ? el.scrollTop : el.scrollLeft;
       const base = stateRef.current.isMoving
         ? { ...stateRef.current, maxScroll }
         : createSmoothScrollIntegratorState(currentPos, maxScroll);
+      const activeStrategy = strategyRef.current;
 
       // Let scroll bubble to ancestor container if already firmly at boundary
       if (
-        (wheelDeltaPx < 0 && base.targetPosition <= 0.5 && currentPos <= 0.5) ||
-        (wheelDeltaPx > 0 && base.targetPosition >= maxScroll - 0.5 && currentPos >= maxScroll - 0.5)
+        (dir < 0 && base.targetPosition <= 0.5 && currentPos <= 0.5) ||
+        (dir > 0 && base.targetPosition >= maxScroll - 0.5 && currentPos >= maxScroll - 0.5)
       ) {
+        return;
+      }
+
+      const configuredStep = Math.max(1, stepPxRef.current);
+      const wheelDeltaPx =
+        isLineOrPage || Math.abs(rawDelta) >= 24
+          ? dir * configuredStep
+          : (rawDelta / 100) * configuredStep;
+
+      // 1. Tile edge snap mode: snap cleanly up to the last tile top, then fall back to normal scrolling
+      if (activeStrategy === 'snap_tile') {
+        const rawStops = getSectionStopsRef.current?.() ?? [];
+        const tileStops =
+          rawStops.length > 0
+            ? normalizeTileEdgeStops(rawStops, maxScroll)
+            : computeFixedPageStops(clientSize, maxScroll, pageOverlapRef.current);
+        const lastTileStop = tileStops[tileStops.length - 1] ?? 0;
+
+        if (bypassPhysicsForTrackpad) {
+          // Trackpad bypass: if last tile already reached/passed viewport top, allow 1:1 normal scrolling
+          if (currentPos >= lastTileStop - 4 && (dir > 0 || currentPos > lastTileStop + 4)) {
+            clearTrackpadTimers();
+            cancelMomentum();
+            return;
+          }
+          if (trackpadGestureOriginRef.current === null) {
+            trackpadGestureOriginRef.current = currentPos;
+          }
+          trackpadGestureDirRef.current = dir;
+          cancelMomentum();
+          scheduleTrackpadSnapSettle(el, tileStops, lastTileStop);
+          return;
+        }
+
+        ev.preventDefault();
+        const anchorPos = base.isMoving ? base.targetPosition : currentPos;
+        const stepResult = resolveSnapTileWheelStep({
+          rawSectionStops: rawStops,
+          anchorPos,
+          maxScroll,
+          clientSize,
+          pageOverlapPx: pageOverlapRef.current,
+          direction: dir,
+          normalDeltaPx: wheelDeltaPx,
+          tolerancePx: 4,
+        });
+
+        if (stepResult.mode === 'normal') {
+          if (enabledRef.current) {
+            if (dir < 0) {
+              // When scrolling up inside bottom tail, dock cleanly onto lastTileStop before snapping upward
+              const nextUpTarget = Math.max(lastTileStop, base.targetPosition - Math.abs(wheelDeltaPx));
+              stateRef.current = setSmoothScrollTarget(base, nextUpTarget, physicsRef.current);
+            } else {
+              stateRef.current = applySmoothScrollImpulse(base, wheelDeltaPx, physicsRef.current);
+            }
+            if (stateRef.current.isMoving) {
+              ensureLoop();
+            }
+          } else {
+            applyDirectScroll(el, stepResult.targetOffset, maxScroll);
+          }
+          return;
+        }
+
+        if (enabledRef.current) {
+          stateRef.current = setSmoothScrollTarget(base, stepResult.targetOffset, physicsRef.current);
+          if (stateRef.current.isMoving) {
+            ensureLoop();
+          }
+        } else {
+          applyDirectScroll(el, stepResult.targetOffset, maxScroll);
+        }
+        return;
+      }
+
+      // 2. Fixed page mode: step cleanly one full page stop per wheel notch / trackpad swipe
+      if (activeStrategy === 'page') {
+        const pageStops = computeFixedPageStops(clientSize, maxScroll, pageOverlapRef.current);
+        ev.preventDefault();
+
+        if (bypassPhysicsForTrackpad) {
+          if (dir === trackpadPageLastDirRef.current && nowMs < trackpadPageCooldownUntilRef.current) {
+            return;
+          }
+          trackpadPageLastDirRef.current = dir;
+          trackpadPageCooldownUntilRef.current = nowMs + 220;
+          cancelMomentum();
+          const targetPage = resolveDirectionalSnapOffset(pageStops, currentPos, maxScroll, dir, 4);
+          applyDirectScroll(el, targetPage, maxScroll);
+          return;
+        }
+
+        const anchorPos = base.isMoving ? base.targetPosition : currentPos;
+        const targetPage = resolveDirectionalSnapOffset(pageStops, anchorPos, maxScroll, dir, 4);
+
+        if (enabledRef.current) {
+          stateRef.current = setSmoothScrollTarget(base, targetPage, physicsRef.current);
+          if (stateRef.current.isMoving) {
+            ensureLoop();
+          }
+        } else {
+          applyDirectScroll(el, targetPage, maxScroll);
+        }
+        return;
+      }
+
+      // 3. Continuous fixed-pixel mode: trackpad bypasses acceleration/integration for 1:1 feel
+      if (bypassPhysicsForTrackpad) {
+        cancelMomentum();
         return;
       }
 
@@ -389,24 +604,16 @@ export function useSimulatedSmoothScroll(
         return;
       }
 
-      // Non-simulated continuous_px mode: step strictly by configured stepPx
-      const nextPos = Math.max(0, Math.min(maxScroll, currentPos + wheelDeltaPx));
-      if (wheelBehaviorRef.current === 'smooth' && typeof el.scrollTo === 'function') {
-        el.scrollTo({
-          top: isVertical ? nextPos : undefined,
-          left: !isVertical ? nextPos : undefined,
-          behavior: 'smooth',
-        });
-      } else {
-        if (isVertical) el.scrollTop = nextPos;
-        else el.scrollLeft = nextPos;
-      }
-      onFrameScrollRef.current?.(nextPos, maxScroll);
+      applyDirectScroll(el, currentPos + wheelDeltaPx, maxScroll);
     };
 
     const handlePointerDown = (ev: PointerEvent) => {
       const el = scrollRef.current;
       if (!el || !ev.target || !(ev.target instanceof Node) || !el.contains(ev.target)) return;
+      if (trackpadSettleTimerRef.current !== null) {
+        window.clearTimeout(trackpadSettleTimerRef.current);
+        trackpadSettleTimerRef.current = null;
+      }
       if (stateRef.current.isMoving) {
         cancelMomentum();
       }
@@ -417,6 +624,10 @@ export function useSimulatedSmoothScroll(
     return () => {
       document.removeEventListener('wheel', handleWheel);
       document.removeEventListener('pointerdown', handlePointerDown);
+      if (trackpadSettleTimerRef.current !== null) {
+        window.clearTimeout(trackpadSettleTimerRef.current);
+        trackpadSettleTimerRef.current = null;
+      }
       stopLoop();
     };
   }, [cancelMomentum, ensureLoop, isVertical, scrollRef, shouldInterceptWheel, stopLoop]);
@@ -1467,6 +1678,8 @@ export interface PagedScrollContainerProps {
   scrollRefExternal?: React.RefObject<HTMLDivElement | null>;
   dataRadialGroup?: string;
   dataRadialScrollHost?: boolean;
+  /** Append serene extra bottom overscroll art space so the final item can always scroll to the top */
+  bottomOverscroll?: boolean;
 }
 
 export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
@@ -1490,6 +1703,7 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
   scrollRefExternal,
   dataRadialGroup,
   dataRadialScrollHost,
+  bottomOverscroll = false,
 }) => {
   const internalRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = scrollRefExternal ?? internalRef;
@@ -1621,7 +1835,9 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
     physics,
     scrollStrategy,
     stepPx,
+    pageOverlapPx,
     wheelBehavior: effectiveBehavior,
+    getSectionStops: () => sectionStops.map((s) => s.offsetPx),
     onFrameScroll: measure,
   });
   const [railPrefs, setRailPrefs] = useState<ScrubberRailPrefs>(() => loadScrubberRailPrefs());
@@ -1919,6 +2135,12 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
           } ${viewportClassName}`}
         >
           {children}
+          {isVertical && bottomOverscroll && (
+            <BottomOverscrollSanctuary
+              compact
+              testId={testId ? `${testId}-overscroll` : undefined}
+            />
+          )}
         </div>
 
         {/* Custom <=1% Resting Outward-Expanding Scrollbar Track */}

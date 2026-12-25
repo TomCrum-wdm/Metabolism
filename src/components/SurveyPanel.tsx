@@ -289,6 +289,7 @@ export const SurveyPanel: React.FC<SurveyPanelProps> = ({
         outwardSide="left"
         pagerPlacement="footer"
         testId="survey-panel-scroller"
+        bottomOverscroll
         className="flex-1 min-h-0"
         viewportClassName="p-3 space-y-3 text-[11px]"
       >

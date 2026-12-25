@@ -37,6 +37,8 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { CURRENT_VERSION_INFO } from '../engine/appVersion';
+import { BottomOverscrollSanctuary } from './BottomOverscrollSanctuary';
+import { resolveTileViewportFit } from '../engine/viewportTileFit';
 import {
   BrowserAdaptConfig,
   BrowserCapabilities,
@@ -56,12 +58,14 @@ import {
 import {
   buildSectionStops,
   clampTileIndex,
+  computeFixedPageStops,
   computeFixedPixelStepOffset,
   computePagedScrollMetrics,
   computeScrollJumpCue,
   computeTileIndexProgress,
   resolveActiveSectionIndex,
   resolveActiveTileIndexFromOffsets,
+  resolveDirectionalSnapOffset,
   resolveJumpTrackingRule,
   resolveTileIndexFromFraction,
   ScrollJumpCue,
@@ -327,6 +331,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     typeof window !== 'undefined' ? window.innerWidth < 1360 : true,
   );
   const [activeMinimalTileIndex, setActiveMinimalTileIndex] = useState(0);
+  const [simplifyPrimaryTile, setSimplifyPrimaryTile] = useState(false);
   const [minimalJumpCue, setMinimalJumpCue] = useState<ScrollJumpCue | null>(null);
   const [startScrollProgress, setStartScrollProgress] = useState(0);
   const [submenuScrollProgress, setSubmenuScrollProgress] = useState(0);
@@ -376,7 +381,25 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     physics: uiScrollModeState.physics,
     scrollStrategy: scrubberRailState.prefs.scrollStrategy,
     stepPx: scrubberRailState.prefs.stepPx,
+    pageOverlapPx: 16,
     wheelBehavior: uiScrollModeState.effectiveBehavior,
+    getSectionStops: () => {
+      const scroller = minimalScrollRef.current;
+      if (!scroller) return [];
+      const maxS = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      if (maxS <= 1) return [0];
+      const scrollerRect = scroller.getBoundingClientRect();
+      const tileNodes =
+        densityMode === 'minimal'
+          ? minimalTileRefs.current.filter((n): n is HTMLElement => Boolean(n && n.offsetParent !== null))
+          : Array.from(scroller.querySelectorAll<HTMLElement>('[data-scrub-section]')).filter(
+              (n) => n.offsetParent !== null,
+            );
+      if (tileNodes.length === 0) return [];
+      return tileNodes.map((node) =>
+        Math.max(0, Math.min(maxS, Math.round(node.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop))),
+      );
+    },
     onFrameScroll: (pos, maxS) => {
       const safeMax = Math.max(1, maxS);
       const frac = Math.max(0, Math.min(1, pos / safeMax));
@@ -390,9 +413,24 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     axis: 'vertical',
     enabled: uiScrollModeState.simulatedActive && activeSubmenu !== 'settings',
     physics: uiScrollModeState.physics,
-    scrollStrategy: scrubberRailState.prefs.scrollStrategy,
+    scrollStrategy: activeSubmenu === 'settings' ? 'continuous_px' : scrubberRailState.prefs.scrollStrategy,
     stepPx: scrubberRailState.prefs.stepPx,
+    pageOverlapPx: 24,
     wheelBehavior: uiScrollModeState.effectiveBehavior,
+    getSectionStops: () => {
+      const scroller = submenuBodyScrollRef.current;
+      if (!scroller) return [];
+      const maxS = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      if (maxS <= 1) return [0];
+      const scrollerRect = scroller.getBoundingClientRect();
+      const nodes = Array.from(scroller.querySelectorAll<HTMLElement>('[data-scrub-section]')).filter(
+        (n) => n.offsetParent !== null,
+      );
+      if (nodes.length === 0) return [];
+      return nodes.map((node) =>
+        Math.max(0, Math.min(maxS, Math.round(node.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop))),
+      );
+    },
     onFrameScroll: (pos, maxS) => {
       const safeMax = Math.max(1, maxS);
       const frac = Math.max(0, Math.min(1, pos / safeMax));
@@ -403,6 +441,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     },
   });
   const minimalTileRefs = useRef<Array<HTMLElement | null>>([null, null, null, null, null]);
+  const tileZoomMapRef = useRef<WeakMap<HTMLElement, number>>(new WeakMap());
   const programmaticMinimalScrollRef = useRef(false);
   const programmaticScrollTimerRef = useRef<number | null>(null);
   const minimalJumpCueTimerRef = useRef<number | null>(null);
@@ -444,6 +483,68 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     });
     return list;
   }, [densityMode]);
+
+  const fitStartTilesToViewport = React.useCallback(() => {
+    const scroller = minimalScrollRef.current;
+    if (!scroller) return;
+    const clientH = Math.max(0, Math.round(scroller.clientHeight));
+    if (clientH <= 0) return;
+
+    const uiZoom = Math.max(1, uiZoomDisplayScale ?? 1);
+    const reservePx = clientH < 420 ? 6 : 12;
+    const initialFit = resolveTileViewportFit(clientH, 1, reservePx, 0.72, {
+      isPrimaryTile: true,
+      uiZoomScale: uiZoom,
+    });
+    scroller.style.setProperty('--ts-scrollport-h', `${clientH}px`);
+    scroller.style.setProperty('--ts-tile-max-h', `${initialFit.maxTileHeightPx}px`);
+    scroller.setAttribute('data-viewport-fit', initialFit.tier);
+    setSimplifyPrimaryTile((prev) =>
+      prev === initialFit.simplifyPrimary ? prev : initialFit.simplifyPrimary,
+    );
+
+    const nodes = getStartSectionNodes();
+    const zoomMap = tileZoomMapRef.current;
+    nodes.forEach((node, idx) => {
+      const isPrimary = idx === 0;
+      if (isPrimary) {
+        node.setAttribute('data-tile-primary', 'true');
+      } else {
+        node.removeAttribute('data-tile-primary');
+      }
+
+      const prevZoom = zoomMap.get(node) ?? 1;
+      const rectH = node.getBoundingClientRect().height;
+      const layoutH = node.offsetHeight;
+      const naturalH =
+        prevZoom < 0.995 &&
+        layoutH > 0 &&
+        Math.abs(rectH - layoutH * prevZoom) <= Math.max(4, layoutH * 0.08)
+          ? layoutH
+          : rectH / (prevZoom > 0.05 ? prevZoom : 1);
+
+      const { zoom: nextZoom, fitted } = resolveTileViewportFit(
+        clientH,
+        naturalH,
+        reservePx,
+        0.72,
+        { isPrimaryTile: isPrimary, uiZoomScale: uiZoom },
+      );
+      if (Math.abs(nextZoom - prevZoom) > 0.008 || (!fitted && prevZoom < 0.995)) {
+        if (!fitted) {
+          zoomMap.delete(node);
+          node.style.removeProperty('zoom');
+          node.style.removeProperty('align-self');
+          node.removeAttribute('data-tile-fitted');
+        } else {
+          zoomMap.set(node, nextZoom);
+          node.style.zoom = String(nextZoom);
+          node.style.alignSelf = 'start';
+          node.setAttribute('data-tile-fitted', 'true');
+        }
+      }
+    });
+  }, [getStartSectionNodes, uiZoomDisplayScale]);
 
   const measureMinimalTiles = React.useCallback(() => {
     const scroller = minimalScrollRef.current;
@@ -574,38 +675,42 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       setActiveMinimalTileIndex(resolveActiveTileIndexFromOffsets(offsets, scroller.scrollTop, maxS));
     };
 
-    updateProgress();
-    measureMinimalTiles();
-    const rafId = window.requestAnimationFrame(() => {
+    const syncFitAndMeasure = () => {
+      fitStartTilesToViewport();
       updateProgress();
       measureMinimalTiles();
+    };
+
+    syncFitAndMeasure();
+    const rafId = window.requestAnimationFrame(() => {
+      syncFitAndMeasure();
     });
 
     const ro =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => {
-            updateProgress();
-            measureMinimalTiles();
+            syncFitAndMeasure();
           })
         : null;
     ro?.observe(scroller);
     const mo =
       typeof MutationObserver !== 'undefined'
         ? new MutationObserver(() => {
+            fitStartTilesToViewport();
             measureMinimalTiles();
           })
         : null;
     mo?.observe(scroller, { childList: true, subtree: true, attributes: false });
-    window.addEventListener('resize', updateProgress);
+    window.addEventListener('resize', syncFitAndMeasure);
     scroller.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       window.cancelAnimationFrame(rafId);
       ro?.disconnect();
       mo?.disconnect();
-      window.removeEventListener('resize', updateProgress);
+      window.removeEventListener('resize', syncFitAndMeasure);
       scroller.removeEventListener('scroll', onScroll);
     };
-  }, [activeSubmenu, densityMode, getStartSectionNodes, measureMinimalTiles]);
+  }, [activeSubmenu, densityMode, fitStartTilesToViewport, getStartSectionNodes, measureMinimalTiles]);
 
   useEffect(() => {
     setActiveMinimalTileIndex(0);
@@ -860,12 +965,17 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           return;
         }
         if (strategy === 'page') {
-          const pageStride = Math.max(64, (canScroll ? minimalScrollStats.clientSize : 250) - 16);
-          const nextOffset = computeFixedPixelStepOffset(
+          const pageStops = computeFixedPageStops(
+            canScroll ? minimalScrollStats.clientSize : 250,
+            effectiveMax,
+            16,
+          );
+          const nextOffset = resolveDirectionalSnapOffset(
+            pageStops,
             minimalScrollStats.scrollPos,
             effectiveMax,
             dir,
-            pageStride,
+            4,
           );
           stepMinimalByOffset(nextOffset, effectiveMax, false, true);
           return;
@@ -1150,12 +1260,17 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           return;
         }
         if (strategy === 'page' || !hasSections) {
-          const pageStride = Math.max(64, (canScroll ? submenuScrollStats.clientSize : 250) - 24);
-          const offset = computeFixedPixelStepOffset(
+          const pageStops = computeFixedPageStops(
+            canScroll ? submenuScrollStats.clientSize : 250,
+            effectiveMax,
+            24,
+          );
+          const offset = resolveDirectionalSnapOffset(
+            pageStops,
             submenuScrollStats.scrollPos,
             effectiveMax,
             dir,
-            pageStride,
+            4,
           );
           const nextIdx = hasSections
             ? resolveActiveSectionIndex(sectionStops, offset, effectiveMax)
@@ -1873,6 +1988,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         />
                       </svg>
                       <ChevronDown
+                        data-inline-icon="true"
                         className={`w-3 h-3 shrink-0 transition-transform ${
                           logoMenuOpen ? 'rotate-180' : ''
                         } ${isLight ? 'text-slate-600' : 'text-slate-300'}`}
@@ -2258,6 +2374,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     />
                     <span className="max-w-[92px] truncate">{activeStyleSpec.shortLabel}</span>
                     <ChevronDown
+                      data-inline-icon="true"
                       className={`w-3.5 h-3.5 shrink-0 transition-transform ${
                         styleDropdownOpen ? 'rotate-180' : ''
                       }`}
@@ -2532,6 +2649,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           {/* Independent Scrollable Content Viewport below Pinned Header */}
           <div
             ref={minimalScrollRef}
+            data-tile-fit-host="true"
             className={`relative flex-1 min-h-0 overflow-y-auto flex flex-col justify-between ${
               isSideDocked ? 'no-scrollbar' : ''
             } ${
@@ -2539,7 +2657,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             }`}
           >
             <div
-              className={`max-w-[1440px] w-full ${edgeMarginCls} flex-1 flex flex-col ${
+              className={`max-w-[1440px] w-full ${edgeMarginCls} shrink-0 min-h-full flex flex-col ${
                 densityMode === 'minimal' ? 'gap-1' : 'gap-1.5'
               }`}
             >
@@ -2564,6 +2682,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       minimalTileRefs.current[0] = el;
                     }}
                     data-tile-index={0}
+                    data-tile-primary="true"
+                    data-tile-simplified={simplifyPrimaryTile ? 'true' : undefined}
                     data-tile-active={activeMinimalTileIndex === 0 ? 'true' : 'false'}
                     data-tile-jump-role={
                       displayMinimalJumpCue && displayMinimalJumpCue.toIndex === 0
@@ -2617,53 +2737,59 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className={`text-[11px] leading-tight ${isLight ? 'text-sky-800' : 'text-sky-200/80'}`}>
-                          存档 {saves.length} 份 · 星系预设 {planetTiles.length} 颗
+                        {!simplifyPrimaryTile && (
+                          <div className={`text-[11px] leading-tight ${isLight ? 'text-sky-800' : 'text-sky-200/80'}`}>
+                            存档 {saves.length} 份 · 星系预设 {planetTiles.length} 颗
+                          </div>
+                        )}
+                      </div>
+                      {!simplifyPrimaryTile && (
+                        <div className="relative shrink-0 flex items-center justify-center w-16 h-16">
+                          <svg
+                            viewBox="0 0 112 112"
+                            className={`absolute inset-0 w-full h-full transition-transform duration-300 group-hover:rotate-12 motion-reduce:transition-none ${
+                              isLight ? 'text-sky-700/40' : 'text-sky-300/35'
+                            }`}
+                            aria-hidden="true"
+                          >
+                            <circle
+                              cx="56"
+                              cy="56"
+                              r="50"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1"
+                              strokeDasharray="4 5"
+                            />
+                            <circle
+                              cx="56"
+                              cy="56"
+                              r="41"
+                              fill="none"
+                              stroke="rgba(245, 158, 11, 0.4)"
+                              strokeWidth="1"
+                            />
+                            <line x1="56" y1="2" x2="56" y2="12" stroke="#0284c7" strokeWidth="1.2" />
+                            <line x1="56" y1="100" x2="56" y2="110" stroke="#0284c7" strokeWidth="1.2" />
+                            <line x1="2" y1="56" x2="12" y2="56" stroke="#0284c7" strokeWidth="1.2" />
+                            <line x1="100" y1="56" x2="110" y2="56" stroke="#0284c7" strokeWidth="1.2" />
+                          </svg>
+                          <PlanetPreviewDisc config={planetConfigForLaunch} size={46} />
                         </div>
-                      </div>
-                      <div className="relative shrink-0 flex items-center justify-center w-16 h-16">
-                        <svg
-                          viewBox="0 0 112 112"
-                          className={`absolute inset-0 w-full h-full transition-transform duration-300 group-hover:rotate-12 motion-reduce:transition-none ${
-                            isLight ? 'text-sky-700/40' : 'text-sky-300/35'
-                          }`}
-                          aria-hidden="true"
-                        >
-                          <circle
-                            cx="56"
-                            cy="56"
-                            r="50"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1"
-                            strokeDasharray="4 5"
-                          />
-                          <circle
-                            cx="56"
-                            cy="56"
-                            r="41"
-                            fill="none"
-                            stroke="rgba(245, 158, 11, 0.4)"
-                            strokeWidth="1"
-                          />
-                          <line x1="56" y1="2" x2="56" y2="12" stroke="#0284c7" strokeWidth="1.2" />
-                          <line x1="56" y1="100" x2="56" y2="110" stroke="#0284c7" strokeWidth="1.2" />
-                          <line x1="2" y1="56" x2="12" y2="56" stroke="#0284c7" strokeWidth="1.2" />
-                          <line x1="100" y1="56" x2="110" y2="56" stroke="#0284c7" strokeWidth="1.2" />
-                        </svg>
-                        <PlanetPreviewDisc config={planetConfigForLaunch} size={46} />
-                      </div>
+                      )}
                     </div>
 
                     <div className="space-y-0.5">
-                      <h2 className={`font-display text-lg sm:text-xl font-bold tracking-tight leading-snug ${tileStyle('worlds').title}`}>
-                        {tileWorldSpec.title}
+                      <h2 className={`font-display font-bold tracking-tight leading-snug ${simplifyPrimaryTile ? 'text-2xl sm:text-3xl font-extrabold' : 'text-lg sm:text-xl'} ${tileStyle('worlds').title}`}>
+                        {simplifyPrimaryTile ? (activePlanetTile?.title ?? tileWorldSpec.title) : tileWorldSpec.title}
                       </h2>
-                      <p className={`text-[11px] sm:text-xs leading-snug max-w-md ${isLight ? 'text-sky-900/90' : 'text-sky-100/80'}`}>
-                        {latestSave
-                          ? `最近存档「${latestSave.name}」(#${latestSave.seed}) · 进入二级菜单挑选星球、编辑种子或读取进度`
-                          : tileWorldSpec.subtitle}
-                      </p>
+                      {!simplifyPrimaryTile && (
+                        <p className={`text-[11px] sm:text-xs leading-snug max-w-md ${isLight ? 'text-sky-900/90' : 'text-sky-100/80'}`}>
+                          {latestSave
+                            ? `最近存档「${latestSave.name}」(#${latestSave.seed}) · 进入二级菜单挑选星球、编辑种子或读取进度`
+                            : tileWorldSpec.subtitle}
+                        </p>
+                      )}
                     </div>
 
                     <div
@@ -2698,13 +2824,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                             setActiveMinimalTileIndex(0);
                             onGenerateAndEnter(planetConfigForLaunch);
                           }}
-                          className={`h-7 px-2 rounded-xs disabled:opacity-50 text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                          className={`rounded-xs disabled:opacity-50 font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                            simplifyPrimaryTile ? 'h-9 px-3 text-sm' : 'h-7 px-2 text-[11px]'
+                          } ${
                             isLight
                               ? 'bg-sky-600 hover:bg-sky-700 text-white'
                               : 'bg-sky-400 hover:bg-sky-300 text-slate-950'
                           }`}
                         >
-                          <Play className="w-3 h-3 fill-current shrink-0" />
+                          <Play className={`${simplifyPrimaryTile ? 'w-4 h-4' : 'w-3 h-3'} fill-current shrink-0`} />
                           <span>立即进入</span>
                         </button>
                         {latestSave && (
@@ -3087,14 +3215,20 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               {/* TILE 01 · SKY BLUE BLOCK: 星球档案 · 种子与立即启程 */}
               <section
                 data-scrub-section="01·星球"
-                className={`md:col-span-6 lg:col-span-5 rounded-sm border p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${tileStyle('worlds').surface}`}
+                data-tile-primary="true"
+                data-tile-simplified={simplifyPrimaryTile ? 'true' : undefined}
+                className={`md:col-span-6 lg:col-span-5 rounded-sm border flex flex-col justify-between transition-colors ${
+                  simplifyPrimaryTile ? 'p-3 gap-2' : 'p-2.5 sm:p-3 gap-2'
+                } ${tileStyle('worlds').surface}`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2 font-mono-tabular text-[11px]">
                       <span
                         data-jump-left-anchor="true"
-                        className={`font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border shrink-0 ${
+                        className={`font-mono-tabular font-bold inline-block rounded-xs border shrink-0 ${
+                          simplifyPrimaryTile ? 'text-sm px-2 py-0.5' : 'text-xs px-1.5 py-0.5'
+                        } ${
                           isLight
                             ? 'bg-sky-100 text-sky-900 border-sky-300'
                             : 'bg-sky-950/80 text-sky-200 border-sky-500/40'
@@ -3102,26 +3236,33 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       >
                         {START_THEME_MAP.worlds.indexNum}
                       </span>
-                      <span className={isLight ? 'text-sky-800' : 'text-sky-200/80'}>
-                        存档 {saves.length} · 预设 {planetTiles.length}
-                      </span>
+                      {!simplifyPrimaryTile && (
+                        <span className={isLight ? 'text-sky-800' : 'text-sky-200/80'}>
+                          存档 {saves.length} · 预设 {planetTiles.length}
+                        </span>
+                      )}
                     </div>
-                    <h2 className={`font-display text-base sm:text-lg font-bold leading-tight ${tileStyle('worlds').title}`}>
+                    <h2 className={`font-display font-bold leading-tight ${simplifyPrimaryTile ? 'text-2xl sm:text-3xl font-extrabold' : 'text-base sm:text-lg'} ${tileStyle('worlds').title}`}>
                       {activePlanetTile?.title ?? tileWorldSpec.title}
                     </h2>
-                    <p className={`text-[11px] truncate ${isLight ? 'text-sky-900/80' : 'text-sky-100/75'}`}>
-                      {latestSave
-                        ? `最近存档「${latestSave.name}」(#${latestSave.seed})`
-                        : activePlanetTile?.notes || tileWorldSpec.subtitle}
-                    </p>
+                    {!simplifyPrimaryTile && (
+                      <p className={`text-[11px] truncate ${isLight ? 'text-sky-900/80' : 'text-sky-100/75'}`}>
+                        {latestSave
+                          ? `最近存档「${latestSave.name}」(#${latestSave.seed})`
+                          : activePlanetTile?.notes || tileWorldSpec.subtitle}
+                      </p>
+                    )}
                   </div>
 
-                  <div className="shrink-0 relative flex items-center justify-center w-16 h-16">
-                    <PlanetPreviewDisc config={planetConfigForLaunch} size={58} />
-                  </div>
+                  {!simplifyPrimaryTile && (
+                    <div className="shrink-0 relative flex items-center justify-center w-16 h-16">
+                      <PlanetPreviewDisc config={planetConfigForLaunch} size={58} />
+                    </div>
+                  )}
                 </div>
 
-                {/* Preset Strip + Inline Seed Input & Dice */}
+                {/* Preset Strip + Inline Seed Input & Dice (hidden when zoomed in so primary tile stays simplified & large) */}
+                {!simplifyPrimaryTile && (
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap gap-1">
                     {planetTiles.slice(0, 5).map((pt) => {
@@ -3179,6 +3320,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     </button>
                   </div>
                 </div>
+                )}
 
                 <div
                   className={`pt-1.5 border-t flex flex-wrap items-center gap-1.5 ${
@@ -3191,14 +3333,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     type="button"
                     disabled={isGenerating}
                     onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
-                    className={`flex-1 min-w-[120px] h-8 px-2.5 rounded-xs disabled:opacity-50 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    className={`flex-1 min-w-[120px] px-2.5 rounded-xs disabled:opacity-50 font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      simplifyPrimaryTile ? 'h-10 text-sm' : 'h-8 text-xs'
+                    } ${
                       isLight
                         ? 'bg-sky-600 hover:bg-sky-700 text-white'
                         : 'bg-sky-400 hover:bg-sky-300 text-slate-950'
                     }`}
                   >
-                    <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-                    <span>生成进入 #{planetConfigForLaunch.seed}</span>
+                    <Play className={`${simplifyPrimaryTile ? 'w-4 h-4' : 'w-3.5 h-3.5'} fill-current shrink-0`} />
+                    <span>{simplifyPrimaryTile ? `进入 #${planetConfigForLaunch.seed}` : `生成进入 #${planetConfigForLaunch.seed}`}</span>
                   </button>
 
                   {latestSave && (
@@ -4078,6 +4222,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 onChangeQualityTier={onChangeQualityTier}
                 onUpdateConfig={onUpdateConfig}
                 onToggleFullscreen={onToggleFullscreen}
+                simplifyPrimaryTile={simplifyPrimaryTile}
               />
             )}
 
@@ -4128,6 +4273,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               </div>
             </footer>
             </div>
+
+            <BottomOverscrollSanctuary
+              isLight={isLight}
+              testId="start-bottom-overscroll"
+            />
           </div>
 
           {/* Bottom Docked Horizontal Precision Scrubber Bar (Universal across all 12 styles) */}
@@ -5562,6 +5712,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             )}
 
             {activeSubmenu === 'help' && <TitleHelpView appearanceMode={appearanceMode} dockSide={dockSide} />}
+
+            {activeSubmenu !== 'settings' && (
+              <BottomOverscrollSanctuary
+                isLight={isLight}
+                testId="submenu-bottom-overscroll"
+              />
+            )}
           </div>
 
           {/* Bottom Docked Horizontal Precision Scrubber Bar (Level 2 Universal) */}

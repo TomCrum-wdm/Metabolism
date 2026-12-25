@@ -26,6 +26,12 @@ import {
   MOBILE_LEFT_PANE_DEFAULT_MAX_W,
 } from './viewportLayout';
 import {
+  computeTileFitZoom,
+  computeTileViewportMaxHeight,
+  resolveTileViewportFit,
+  resolveViewportFitTier,
+} from './viewportTileFit';
+import {
   decodeSeedCode,
   DEFAULT_SEED_CONFIG,
   encodeSeedCode,
@@ -333,6 +339,7 @@ import {
   computeDragScrollFromDelta,
   computeExpandedScrollbarThicknessPx,
   applySmoothScrollImpulse,
+  computeFixedPageStops,
   computeFixedPixelStepOffset,
   computePagedScrollMetrics,
   computeRestingScrollbarThicknessPx,
@@ -347,19 +354,25 @@ import {
   cycleScrubberStrategy,
   cycleUiScrollMode,
   DEFAULT_SMOOTH_SCROLL_PHYSICS,
+  detectTrackpadWheelEvent,
   evaluateScrubberDragGesture,
   MAX_SCROLLBAR_CONTENT_RATIO,
   normalizeScrubberRailPrefs,
   normalizeSmoothScrollPhysics,
+  normalizeSnapEdgeStops,
+  normalizeTileEdgeStops,
   parseUiScrollMode,
   resolveActiveSectionIndex,
   resolveActiveTileIndexFromOffsets,
+  resolveDirectionalSnapOffset,
   resolveEffectiveScrollBehavior,
   resolveJumpTrackingRule,
+  resolveNearestSnapOffset,
   resolveNonAdjacentHueSlot,
   resolvePageTargetOffset,
   resolveScrubberQuarterTicks,
   resolveScrubberTrackClickAction,
+  resolveSnapTileWheelStep,
   resolveThreeTierPrecisionTicks,
   resolveTileIndexFromFraction,
   setSmoothScrollTarget,
@@ -4466,7 +4479,8 @@ test('AppVersion comparison & remote version manifest parsing handle semver, bui
   });
 
   // 4. Sequential versioning increments patch step by step
-  assert.equal(DEFAULT_APP_VERSION, '0.1.5');
+  assert.equal(DEFAULT_APP_VERSION, '0.1.6');
+  assert.equal(getNextSequentialVersion('0.1.5'), '0.1.6');
   assert.equal(getNextSequentialVersion('0.1.4'), '0.1.5');
   assert.equal(getNextSequentialVersion('0.1.3'), '0.1.4');
   assert.equal(getNextSequentialVersion('0.1.0'), '0.1.1');
@@ -8037,6 +8051,132 @@ test('Custom paged scrollbar stays <=1% of content width at rest, expands outwar
     if (!overEnd.isMoving) break;
   }
   assert.equal(overEnd.position, 800);
+
+  // 13. Trackpad detection & bypass flag + tile/page edge snapping helpers
+  assert.equal(DEFAULT_SMOOTH_SCROLL_PHYSICS.disableTrackpadPhysics, true);
+  assert.equal(normalizeSmoothScrollPhysics({ disableTrackpadPhysics: false }).disableTrackpadPhysics, false);
+
+  assert.equal(detectTrackpadWheelEvent({ deltaMode: 1, deltaX: 0, deltaY: 3 }), false);
+  assert.equal(
+    detectTrackpadWheelEvent({ deltaMode: 0, deltaX: 0, deltaY: 100, wheelDeltaY: -120 }),
+    false,
+  );
+  assert.equal(
+    detectTrackpadWheelEvent({ deltaMode: 0, deltaX: 0, deltaY: 120, wheelDeltaY: -120 }),
+    false,
+  );
+  // Windows 125%/150% DPI scaling & browser zoom produce fractional deltaY on physical mice
+  assert.equal(
+    detectTrackpadWheelEvent({ deltaMode: 0, deltaX: 0, deltaY: 66.66667, wheelDeltaY: -120 }),
+    false,
+  );
+  assert.equal(
+    detectTrackpadWheelEvent({
+      deltaMode: 0,
+      deltaX: 0,
+      deltaY: 80.00001,
+      wheelDeltaY: -120,
+      msSinceLastTrackpad: 40,
+    }),
+    false,
+  );
+  assert.equal(
+    detectTrackpadWheelEvent({ deltaMode: 0, deltaX: 0, deltaY: 133.3333, wheelDeltaY: -240 }),
+    false,
+  );
+  // Genuine trackpad events
+  assert.equal(detectTrackpadWheelEvent({ deltaMode: 0, deltaX: 0, deltaY: 12.5 }), true);
+  assert.equal(detectTrackpadWheelEvent({ deltaMode: 0, deltaX: 0, deltaY: 18 }), true);
+  assert.equal(detectTrackpadWheelEvent({ deltaMode: 0, deltaX: 4, deltaY: 50 }), true);
+  assert.equal(
+    detectTrackpadWheelEvent({ deltaMode: 0, deltaX: 0, deltaY: 60, wheelDeltaY: -36 }),
+    true,
+  );
+  assert.equal(
+    detectTrackpadWheelEvent({ deltaMode: 0, deltaX: 0, deltaY: 62, msSinceLastTrackpad: 90 }),
+    true,
+  );
+
+  // Tile edge snap stops strictly at tile edges without passing across them
+  const tileEdges = normalizeSnapEdgeStops([220, 460, 740, 221], 680);
+  assert.deepEqual(tileEdges, [0, 220, 460, 680]);
+  assert.equal(resolveDirectionalSnapOffset(tileEdges, 0, 680, 1), 220);
+  assert.equal(resolveDirectionalSnapOffset(tileEdges, 150, 680, 1), 220);
+  assert.equal(resolveDirectionalSnapOffset(tileEdges, 220, 680, 1), 460);
+  assert.equal(resolveDirectionalSnapOffset(tileEdges, 460, 680, -1), 220);
+  assert.equal(resolveDirectionalSnapOffset(tileEdges, 150, 680, -1), 0);
+  assert.equal(resolveNearestSnapOffset(tileEdges, 180, 680), 220);
+  assert.equal(resolveNearestSnapOffset(tileEdges, 70, 680), 0);
+
+  // Fixed page stops honor tall viewports without 640px stepPx clamping
+  const tallPageStops = computeFixedPageStops(900, 2000, 16);
+  assert.deepEqual(tallPageStops, [0, 884, 1768, 2000]);
+  assert.equal(resolveDirectionalSnapOffset(tallPageStops, 0, 2000, 1), 884);
+  assert.equal(resolveDirectionalSnapOffset(tallPageStops, 884, 2000, 1), 1768);
+
+  // When extra bottom overscroll space exists (e.g. lastTileStop=520, maxScroll=1200),
+  // snap_tile snaps up to the last tile edge and then transitions to normal pixel scrolling
+  // instead of flinging the entire last tile off-screen in one jump.
+  assert.deepEqual(normalizeTileEdgeStops([0, 260, 520], 1200), [0, 260, 520]);
+
+  const snapStep1 = resolveSnapTileWheelStep({
+    rawSectionStops: [0, 260, 520],
+    anchorPos: 260,
+    maxScroll: 1200,
+    clientSize: 700,
+    direction: 1,
+    normalDeltaPx: 96,
+  });
+  assert.equal(snapStep1.mode, 'snap');
+  assert.equal(snapStep1.targetOffset, 520);
+  assert.equal(snapStep1.lastTileStop, 520);
+
+  // Once last tile is at viewport top (520), scrolling down switches to normal step (616, NOT 1200!)
+  const afterLastDown = resolveSnapTileWheelStep({
+    rawSectionStops: [0, 260, 520],
+    anchorPos: 520,
+    maxScroll: 1200,
+    clientSize: 700,
+    direction: 1,
+    normalDeltaPx: 96,
+  });
+  assert.equal(afterLastDown.mode, 'normal');
+  assert.equal(afterLastDown.targetOffset, 616);
+
+  // Scrolling back up from deep tail (680) scrolls normally and docks squarely onto lastTileStop (520)
+  const tailUpMid = resolveSnapTileWheelStep({
+    rawSectionStops: [0, 260, 520],
+    anchorPos: 680,
+    maxScroll: 1200,
+    clientSize: 700,
+    direction: -1,
+    normalDeltaPx: 96,
+  });
+  assert.equal(tailUpMid.mode, 'normal');
+  assert.equal(tailUpMid.targetOffset, 584);
+
+  const tailUpDock = resolveSnapTileWheelStep({
+    rawSectionStops: [0, 260, 520],
+    anchorPos: 560,
+    maxScroll: 1200,
+    clientSize: 700,
+    direction: -1,
+    normalDeltaPx: 96,
+  });
+  assert.equal(tailUpDock.mode, 'normal');
+  assert.equal(tailUpDock.targetOffset, 520);
+
+  // Once docked back at lastTileStop (520), scrolling up resumes snapping to previous tile (260)
+  const snapUpPrev = resolveSnapTileWheelStep({
+    rawSectionStops: [0, 260, 520],
+    anchorPos: 520,
+    maxScroll: 1200,
+    clientSize: 700,
+    direction: -1,
+    normalDeltaPx: 96,
+  });
+  assert.equal(snapUpPrev.mode, 'snap');
+  assert.equal(snapUpPrev.targetOffset, 260);
 });
 
 test('Genuine multi-viewpoint compound eye lattice, parallax poses, atlas packing, and persistence', () => {
@@ -10973,6 +11113,41 @@ test('GamepadMovementControl builds and validates all 10 physical gamepad moveme
     playerFwd: [0, 0, -1],
   });
   assert.ok(s08.speed > 5.0);
+});
+
+test('Viewport tile fit simplifies and keeps primary tile at zoom=1 under high zoom instead of shrinking text', () => {
+  assert.equal(resolveViewportFitTier(840), 'normal');
+  assert.equal(resolveViewportFitTier(580), 'compact');
+  assert.equal(resolveViewportFitTier(400), 'ultra');
+
+  assert.equal(computeTileViewportMaxHeight(800, 12), 788);
+  assert.equal(computeTileViewportMaxHeight(200, 6), 194);
+  assert.equal(computeTileViewportMaxHeight(80, 12), 84);
+  assert.equal(computeTileViewportMaxHeight(0, 12), 0);
+
+  // Tile already fits -> zoom stays 1, not simplified
+  assert.equal(computeTileFitZoom(320, 788), 1);
+  const normalFit = resolveTileViewportFit(800, 460, 12, 0.72, { isPrimaryTile: true, uiZoomScale: 1 });
+  assert.equal(normalFit.tier, 'normal');
+  assert.equal(normalFit.zoom, 1);
+  assert.equal(normalFit.fitted, false);
+  assert.equal(normalFit.simplifyPrimary, false);
+
+  // Short / zoomed viewport on PRIMARY tile -> simplify & keep zoom = 1 (enlarged readable fonts, never crushed)
+  const shortPrimary = resolveTileViewportFit(220, 460, 6, 0.72, { isPrimaryTile: true, uiZoomScale: 1 });
+  assert.equal(shortPrimary.tier, 'ultra');
+  assert.equal(shortPrimary.simplifyPrimary, true);
+  assert.equal(shortPrimary.zoom, 1);
+  assert.equal(shortPrimary.fitted, false);
+
+  // In-app smooth UI zoom (1.8x) on tall window -> triggers simplified primary tile too
+  const zoomedPrimary = resolveTileViewportFit(720, 460, 12, 0.72, { isPrimaryTile: true, uiZoomScale: 1.8 });
+  assert.equal(zoomedPrimary.simplifyPrimary, true);
+  assert.equal(zoomedPrimary.zoom, 1);
+  assert.equal(zoomedPrimary.effectiveHeightPx, 400);
+
+  // Secondary tiles clamp gently to minZoom floor (never crushed to microscopic text)
+  assert.equal(computeTileFitZoom(2000, 100, 0.72), 0.72);
 });
 
 

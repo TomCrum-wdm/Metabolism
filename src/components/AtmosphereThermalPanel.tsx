@@ -84,6 +84,7 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
         outwardSide="left"
         pagerPlacement="footer"
         testId="atmos-thermal-scroller"
+        bottomOverscroll
         className="flex-1 min-h-0"
         viewportClassName="p-2.5 flex flex-col gap-2.5 text-[11px]"
       >

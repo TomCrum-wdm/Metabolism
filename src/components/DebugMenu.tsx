@@ -138,6 +138,7 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
         outwardSide="left"
         pagerPlacement="footer"
         testId="debug-menu-scroller"
+        bottomOverscroll
         className="flex-1 min-h-0"
         viewportClassName="p-3 space-y-2.5 text-xs"
       >

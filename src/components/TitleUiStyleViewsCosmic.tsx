@@ -123,6 +123,7 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
   onChangeQualityTier,
   onUpdateConfig,
   onToggleFullscreen,
+  simplifyPrimaryTile = false,
 }) => {
   const isLight = appearanceMode === 'light';
   const isRightDock = dockSide === 'right';
@@ -195,170 +196,257 @@ export const TitleUiStyleViewsCosmic: React.FC<TitleUiStyleCosmicProps> = ({
           {/* Structural Constructivist Poster Block */}
           <section
             data-scrub-section="01·构成实验室"
+            data-tile-primary="true"
+            data-tile-simplified={simplifyPrimaryTile ? 'true' : undefined}
             className={`lg:col-span-7 ${isRightDock ? 'lg:order-2' : ''} border-2 flex flex-col justify-between overflow-hidden ${
               isLight
                 ? 'border-neutral-950 bg-[#f6f1e4] shadow-[5px_5px_0_#111111]'
                 : 'border-[#faf6ec]/75 bg-[#1b1514] shadow-[5px_5px_0_#b91c1c]'
             }`}
           >
-            {/* Top Crimson & Black Structural Banner */}
-            <div
-              className={`grid grid-cols-12 border-b-2 ${
-                isLight ? 'border-neutral-950' : 'border-[#faf6ec]/75'
-              }`}
-            >
-              <div className="col-span-8 bg-[#b91c1c] text-[#faf6ec] px-4 py-3 flex flex-col justify-between">
-                <div className="flex items-center gap-2 font-mono-tabular text-[11px] tracking-widest uppercase text-amber-200">
-                  <span
-                    data-jump-left-anchor="true"
-                    className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border border-amber-200/80 bg-neutral-950/60 text-amber-200 shrink-0 tracking-normal"
-                  >
-                    01
-                  </span>
-                  <span>构成体素实验室 // METABOLISM</span>
-                </div>
-                <h2 className="font-display text-2xl sm:text-3xl font-black tracking-tight leading-none mt-1">
-                  {activePlanetTile?.title ?? worldSpec.title}
-                </h2>
-              </div>
-              <div className="col-span-4 bg-neutral-950 text-[#faf6ec] px-3 py-2 flex items-center justify-center relative overflow-hidden">
-                <svg
-                  viewBox="0 0 110 80"
-                  className="absolute inset-0 w-full h-full pointer-events-none opacity-85"
-                  aria-hidden="true"
-                >
-                  <polygon points="0,80 110,12 110,80" fill="#d97706" fillOpacity="0.28" />
-                  <line x1="6" y1="74" x2="104" y2="6" stroke="#b91c1c" strokeWidth="3" />
-                  <circle cx="55" cy="40" r="30" fill="none" stroke="#f6f1e4" strokeWidth="1.2" strokeDasharray="4 3" />
-                </svg>
-                <div className="relative z-10">
-                  <PlanetPreviewDisc config={planetConfigForLaunch} size={56} />
-                </div>
-              </div>
-            </div>
-
-            {/* Middle Structural Parameters & Presets */}
-            <div className="p-4 space-y-3 flex-1">
-              <div
-                className={`flex flex-wrap items-center justify-between gap-2 pb-2 border-b ${
-                  isLight ? 'border-neutral-900/25' : 'border-white/20'
-                }`}
-              >
-                <span className={`text-xs font-bold ${isLight ? 'text-neutral-800' : 'text-amber-100'}`}>
-                  {latestSave
-                    ? `最新档案：「${latestSave.name}」(#${latestSave.seed})`
-                    : activePlanetTile?.notes || worldSpec.subtitle}
-                </span>
-                <span
-                  className={`font-mono-tabular text-[11px] font-bold px-2 py-0.5 ${
-                    isLight ? 'bg-neutral-950 text-amber-300' : 'bg-[#b91c1c] text-white'
+            {simplifyPrimaryTile ? (
+              <>
+                <div
+                  className={`grid grid-cols-12 border-b-2 ${
+                    isLight ? 'border-neutral-950' : 'border-[#faf6ec]/75'
                   }`}
                 >
-                  存档 {saves.length} · 预设 {planetTiles.length}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {planetTiles.slice(0, 5).map((pt, idx) => (
-                  <button
-                    key={pt.id}
-                    type="button"
-                    onClick={() => onSelectPlanetTile(pt.id)}
-                    className={`h-7 px-2.5 border-2 text-xs font-bold cursor-pointer transition-colors ${
-                      pt.id === activePlanetTile?.id
-                        ? isLight
-                          ? 'border-neutral-950 bg-neutral-950 text-[#faf6ec]'
-                          : 'border-amber-300 bg-amber-400 text-neutral-950'
-                        : isLight
-                          ? 'border-neutral-950 bg-white text-neutral-950 hover:bg-amber-200'
-                          : 'border-white/40 bg-[#271e1c] text-[#faf6ec] hover:border-amber-300'
-                    }`}
-                  >
-                    0{idx + 1} · {pt.title}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                <div className="sm:col-span-8 flex items-center gap-1.5">
-                  <span
-                    className={`h-8 px-2 font-mono-tabular text-xs font-bold flex items-center ${
-                      isLight ? 'bg-neutral-950 text-white' : 'bg-[#b91c1c] text-white'
-                    }`}
-                  >
-                    SEED
-                  </span>
-                  <input
-                    type="text"
-                    aria-label="主种子"
-                    value={seedText}
-                    onChange={(e) => onChangeSeedText(e.target.value)}
-                    className={`flex-1 min-w-0 h-8 border-2 px-2.5 text-xs font-mono-tabular focus:outline-none ${
-                      isLight
-                        ? 'border-neutral-950 bg-white text-neutral-950'
-                        : 'border-white/50 bg-[#120d0c] text-amber-100'
-                    }`}
-                  />
+                  <div className="col-span-12 sm:col-span-9 bg-[#b91c1c] text-[#faf6ec] px-3.5 py-2.5 flex items-center gap-2.5 min-w-0">
+                    <span
+                      data-jump-left-anchor="true"
+                      className="font-mono-tabular text-sm font-black inline-block px-2 py-0.5 rounded-xs border border-amber-200/90 bg-neutral-950/70 text-amber-200 shrink-0"
+                    >
+                      01
+                    </span>
+                    <h2 className="font-display text-2xl sm:text-3xl font-black tracking-tight leading-none truncate">
+                      {activePlanetTile?.title ?? worldSpec.title}
+                    </h2>
+                  </div>
+                  <div className="hidden sm:flex col-span-3 bg-neutral-950 text-[#faf6ec] px-2 py-1.5 items-center justify-center relative overflow-hidden">
+                    <svg
+                      viewBox="0 0 110 80"
+                      className="absolute inset-0 w-full h-full pointer-events-none opacity-80"
+                      aria-hidden="true"
+                    >
+                      <polygon points="0,80 110,12 110,80" fill="#d97706" fillOpacity="0.28" />
+                      <line x1="6" y1="74" x2="104" y2="6" stroke="#b91c1c" strokeWidth="3" />
+                    </svg>
+                    <div className="relative z-10">
+                      <PlanetPreviewDisc config={planetConfigForLaunch} size={40} />
+                    </div>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={onRandomSeed}
-                  className="sm:col-span-4 h-8 px-3 border-2 border-neutral-950 bg-[#d97706] hover:bg-[#b45309] text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Shuffle className="w-3.5 h-3.5" />
-                  <span>随机重铸</span>
-                </button>
-              </div>
-            </div>
 
-            {/* Bottom Bold Action Wedge Bar */}
-            <div
-              className={`px-4 py-3 border-t-2 flex flex-wrap items-center justify-between gap-2 ${
-                isRightDock ? 'flex-row-reverse' : ''
-              } ${
-                isLight
-                  ? 'bg-[#e5decb] border-neutral-950'
-                  : 'bg-[#120d0c] border-[#faf6ec]/60'
-              }`}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
-                  className="h-9 px-4 border-2 border-neutral-950 bg-[#b91c1c] hover:bg-[#991b1b] text-white font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-[2px_2px_0_#111111]"
+                <div
+                  className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${
+                    isRightDock ? 'flex-row-reverse' : ''
+                  } ${
+                    isLight
+                      ? 'bg-[#e5decb] border-neutral-950'
+                      : 'bg-[#120d0c] border-[#faf6ec]/60'
+                  }`}
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>构筑进入 #{planetConfigForLaunch.seed}</span>
-                </button>
-                {latestSave && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
+                      className="h-10 px-4 border-2 border-neutral-950 bg-[#b91c1c] hover:bg-[#991b1b] text-white font-black text-sm flex items-center gap-1.5 cursor-pointer shadow-[2px_2px_0_#111111]"
+                    >
+                      <Play className="w-4 h-4 fill-current shrink-0" />
+                      <span>进入 #{planetConfigForLaunch.seed}</span>
+                    </button>
+                    {latestSave && (
+                      <button
+                        type="button"
+                        data-testid="main-quick-continue-btn"
+                        disabled={isGenerating}
+                        onClick={() => onLoadSaveSlot(latestSave.id)}
+                        className="h-10 px-3.5 border-2 border-neutral-950 bg-[#15803d] hover:bg-[#166534] text-white font-bold text-sm flex items-center gap-1 cursor-pointer shadow-[2px_2px_0_#111111]"
+                      >
+                        <Play className="w-4 h-4 fill-current shrink-0" />
+                        <span>继续</span>
+                      </button>
+                    )}
+                  </div>
+
                   <button
                     type="button"
-                    data-testid="main-quick-continue-btn"
-                    disabled={isGenerating}
-                    onClick={() => onLoadSaveSlot(latestSave.id)}
-                    className="h-9 px-3 border-2 border-neutral-950 bg-[#15803d] hover:bg-[#166534] text-white font-bold text-xs flex items-center gap-1 cursor-pointer shadow-[2px_2px_0_#111111]"
+                    data-testid="main-tile-worlds"
+                    onClick={() => onOpenSubmenu('worlds')}
+                    className={`h-10 px-3.5 border-2 font-bold text-sm flex items-center gap-1 cursor-pointer transition-colors ${
+                      isLight
+                        ? 'border-neutral-950 bg-white hover:bg-neutral-950 hover:text-white text-neutral-950'
+                        : 'border-white/75 bg-[#271e1c] hover:bg-white hover:text-neutral-950 text-[#faf6ec]'
+                    }`}
                   >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>继续存档</span>
+                    <span>档案</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
                   </button>
-                )}
-              </div>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Top Crimson & Black Structural Banner */}
+                <div
+                  className={`grid grid-cols-12 border-b-2 ${
+                    isLight ? 'border-neutral-950' : 'border-[#faf6ec]/75'
+                  }`}
+                >
+                  <div className="col-span-8 bg-[#b91c1c] text-[#faf6ec] px-4 py-3 flex flex-col justify-between">
+                    <div className="flex items-center gap-2 font-mono-tabular text-[11px] tracking-widest uppercase text-amber-200">
+                      <span
+                        data-jump-left-anchor="true"
+                        className="font-mono-tabular text-xs font-bold inline-block px-1.5 py-0.5 rounded-xs border border-amber-200/80 bg-neutral-950/60 text-amber-200 shrink-0 tracking-normal"
+                      >
+                        01
+                      </span>
+                      <span>构成体素实验室 // METABOLISM</span>
+                    </div>
+                    <h2 className="font-display text-2xl sm:text-3xl font-black tracking-tight leading-none mt-1">
+                      {activePlanetTile?.title ?? worldSpec.title}
+                    </h2>
+                  </div>
+                  <div className="col-span-4 bg-neutral-950 text-[#faf6ec] px-3 py-2 flex items-center justify-center relative overflow-hidden">
+                    <svg
+                      viewBox="0 0 110 80"
+                      className="absolute inset-0 w-full h-full pointer-events-none opacity-85"
+                      aria-hidden="true"
+                    >
+                      <polygon points="0,80 110,12 110,80" fill="#d97706" fillOpacity="0.28" />
+                      <line x1="6" y1="74" x2="104" y2="6" stroke="#b91c1c" strokeWidth="3" />
+                      <circle cx="55" cy="40" r="30" fill="none" stroke="#f6f1e4" strokeWidth="1.2" strokeDasharray="4 3" />
+                    </svg>
+                    <div className="relative z-10">
+                      <PlanetPreviewDisc config={planetConfigForLaunch} size={56} />
+                    </div>
+                  </div>
+                </div>
 
-              <button
-                type="button"
-                data-testid="main-tile-worlds"
-                onClick={() => onOpenSubmenu('worlds')}
-                className={`h-9 px-3 border-2 font-bold text-xs flex items-center gap-1 cursor-pointer transition-colors ${
-                  isLight
-                    ? 'border-neutral-950 bg-white hover:bg-neutral-950 hover:text-white text-neutral-950'
-                    : 'border-white/70 bg-[#271e1c] hover:bg-white hover:text-neutral-950 text-[#faf6ec]'
-                }`}
-              >
-                <span>存档档案</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+                {/* Middle Structural Parameters & Presets */}
+                <div className="p-4 space-y-3 flex-1">
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 pb-2 border-b ${
+                      isLight ? 'border-neutral-900/25' : 'border-white/20'
+                    }`}
+                  >
+                    <span className={`text-xs font-bold ${isLight ? 'text-neutral-800' : 'text-amber-100'}`}>
+                      {latestSave
+                        ? `最新档案：「${latestSave.name}」(#${latestSave.seed})`
+                        : activePlanetTile?.notes || worldSpec.subtitle}
+                    </span>
+                    <span
+                      className={`font-mono-tabular text-[11px] font-bold px-2 py-0.5 ${
+                        isLight ? 'bg-neutral-950 text-amber-300' : 'bg-[#b91c1c] text-white'
+                      }`}
+                    >
+                      存档 {saves.length} · 预设 {planetTiles.length}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {planetTiles.slice(0, 5).map((pt, idx) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        onClick={() => onSelectPlanetTile(pt.id)}
+                        className={`h-7 px-2.5 border-2 text-xs font-bold cursor-pointer transition-colors ${
+                          pt.id === activePlanetTile?.id
+                            ? isLight
+                              ? 'border-neutral-950 bg-neutral-950 text-[#faf6ec]'
+                              : 'border-amber-300 bg-amber-400 text-neutral-950'
+                            : isLight
+                              ? 'border-neutral-950 bg-white text-neutral-950 hover:bg-amber-200'
+                              : 'border-white/40 bg-[#271e1c] text-[#faf6ec] hover:border-amber-300'
+                        }`}
+                      >
+                        0{idx + 1} · {pt.title}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                    <div className="sm:col-span-8 flex items-center gap-1.5">
+                      <span
+                        className={`h-8 px-2 font-mono-tabular text-xs font-bold flex items-center ${
+                          isLight ? 'bg-neutral-950 text-white' : 'bg-[#b91c1c] text-white'
+                        }`}
+                      >
+                        SEED
+                      </span>
+                      <input
+                        type="text"
+                        aria-label="主种子"
+                        value={seedText}
+                        onChange={(e) => onChangeSeedText(e.target.value)}
+                        className={`flex-1 min-w-0 h-8 border-2 px-2.5 text-xs font-mono-tabular focus:outline-none ${
+                          isLight
+                            ? 'border-neutral-950 bg-white text-neutral-950'
+                            : 'border-white/50 bg-[#120d0c] text-amber-100'
+                        }`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onRandomSeed}
+                      className="sm:col-span-4 h-8 px-3 border-2 border-neutral-950 bg-[#d97706] hover:bg-[#b45309] text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Shuffle className="w-3.5 h-3.5" />
+                      <span>随机重铸</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Bottom Bold Action Wedge Bar */}
+                <div
+                  className={`px-4 py-3 border-t-2 flex flex-wrap items-center justify-between gap-2 ${
+                    isRightDock ? 'flex-row-reverse' : ''
+                  } ${
+                    isLight
+                      ? 'bg-[#e5decb] border-neutral-950'
+                      : 'bg-[#120d0c] border-[#faf6ec]/60'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => onGenerateAndEnter(planetConfigForLaunch)}
+                      className="h-9 px-4 border-2 border-neutral-950 bg-[#b91c1c] hover:bg-[#991b1b] text-white font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-[2px_2px_0_#111111]"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>构筑进入 #{planetConfigForLaunch.seed}</span>
+                    </button>
+                    {latestSave && (
+                      <button
+                        type="button"
+                        data-testid="main-quick-continue-btn"
+                        disabled={isGenerating}
+                        onClick={() => onLoadSaveSlot(latestSave.id)}
+                        className="h-9 px-3 border-2 border-neutral-950 bg-[#15803d] hover:bg-[#166534] text-white font-bold text-xs flex items-center gap-1 cursor-pointer shadow-[2px_2px_0_#111111]"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>继续存档</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="main-tile-worlds"
+                    onClick={() => onOpenSubmenu('worlds')}
+                    className={`h-9 px-3 border-2 font-bold text-xs flex items-center gap-1 cursor-pointer transition-colors ${
+                      isLight
+                        ? 'border-neutral-950 bg-white hover:bg-neutral-950 hover:text-white text-neutral-950'
+                        : 'border-white/70 bg-[#271e1c] hover:bg-white hover:text-neutral-950 text-[#faf6ec]'
+                    }`}
+                  >
+                    <span>存档档案</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
+            )}
           </section>
 
           {/* 4 Interlocking Constructivist Modules */}

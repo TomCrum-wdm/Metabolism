@@ -1457,6 +1457,29 @@ export const DockablePrecisionScrubber: React.FC<DockablePrecisionScrubberProps>
               })}
             </div>
 
+            <button
+              type="button"
+              data-testid={`${testId}-toggle-trackpad-bypass`}
+              onClick={() =>
+                uiScrollModeState.updatePhysics({
+                  disableTrackpadPhysics: !uiScrollModeState.physics.disableTrackpadPhysics,
+                })
+              }
+              title="开启后，在触控板双指滚动时自动停用鼠标加速度和速度积分，保持原生跟手不重叠惯性"
+              className={`w-full h-6.5 px-2 rounded-xs border text-[10px] flex items-center justify-between gap-2 cursor-pointer ${
+                uiScrollModeState.physics.disableTrackpadPhysics
+                  ? isLight
+                    ? 'border-emerald-700 bg-emerald-50 text-emerald-900 font-medium'
+                    : 'border-emerald-400/70 bg-emerald-950/45 text-emerald-100 font-medium'
+                  : subtleBtnClass
+              }`}
+            >
+              <span>触控板停用加速度/积分</span>
+              <span className="font-mono-tabular text-[9.5px]">
+                {uiScrollModeState.physics.disableTrackpadPhysics ? '开' : '关'}
+              </span>
+            </button>
+
             {uiScrollModeState.mode === 'simulated' && (
               <div
                 data-testid={`${testId}-simulated-physics`}

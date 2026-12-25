@@ -4,6 +4,7 @@ import { BottomOverscrollSanctuary } from './BottomOverscrollSanctuary';
 import {
   applySmoothScrollImpulse,
   buildSectionStops,
+  computeContentProgressMaxScroll,
   computeDragScrollFromDelta,
   computeExpandedScrollbarThicknessPx,
   computeFixedPageStops,
@@ -23,6 +24,7 @@ import {
   loadScrubberRailPrefs,
   loadSmoothScrollPhysics,
   loadUiScrollMode,
+  measureOverscrollTailSpanPx,
   normalizeSmoothScrollPhysics,
   normalizeSnapEdgeStops,
   normalizeTileEdgeStops,
@@ -1712,6 +1714,7 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
     scrollPos: 0,
     clientSize: 100,
     scrollSize: 100,
+    overscrollTailSpanPx: 0,
     crossSpanPx: 100,
     rawSections: [] as Array<{ id: string; label: string; offsetPx: number; spanPx: number }>,
   });
@@ -1725,6 +1728,10 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
     const nextClientSize = Math.max(1, isVertical ? el.clientHeight : el.clientWidth);
     const nextScrollSize = Math.max(nextClientSize, isVertical ? el.scrollHeight : el.scrollWidth);
     const nextCrossSpan = Math.max(1, isVertical ? el.clientWidth : el.clientHeight);
+    const nextOverscrollTailSpanPx =
+      isVertical && bottomOverscroll
+        ? measureOverscrollTailSpanPx(el, nextScrollSize)
+        : 0;
 
     let nextRawSections: Array<{ id: string; label: string; offsetPx: number; spanPx: number }> = [];
     if (sectionSelector && isVertical) {
@@ -1761,6 +1768,7 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
         Math.abs(prev.scrollPos - nextScrollPos) < 0.5 &&
         prev.clientSize === nextClientSize &&
         prev.scrollSize === nextScrollSize &&
+        prev.overscrollTailSpanPx === nextOverscrollTailSpanPx &&
         prev.crossSpanPx === nextCrossSpan &&
         sectionsSame
       ) {
@@ -1770,11 +1778,12 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
         scrollPos: nextScrollPos,
         clientSize: nextClientSize,
         scrollSize: nextScrollSize,
+        overscrollTailSpanPx: nextOverscrollTailSpanPx,
         crossSpanPx: nextCrossSpan,
         rawSections: sectionsSame ? prev.rawSections : nextRawSections,
       };
     });
-  }, [isVertical, scrollRef, sectionSelector]);
+  }, [bottomOverscroll, isVertical, scrollRef, sectionSelector]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -1799,23 +1808,62 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
     };
   }, [measure, scrollRef]);
 
+  const progressMaxScroll = useMemo(
+    () =>
+      computeContentProgressMaxScroll({
+        clientSize: snapshot.clientSize,
+        scrollSize: snapshot.scrollSize,
+        overscrollTailSpanPx: snapshot.overscrollTailSpanPx,
+        sectionOffsets: sectionSelector
+          ? snapshot.rawSections.map((s) => s.offsetPx)
+          : undefined,
+      }),
+    [
+      sectionSelector,
+      snapshot.clientSize,
+      snapshot.overscrollTailSpanPx,
+      snapshot.rawSections,
+      snapshot.scrollSize,
+    ],
+  );
+
+  const effectiveContentScrollSize = useMemo(
+    () =>
+      progressMaxScroll > 0
+        ? Math.max(
+            snapshot.clientSize + progressMaxScroll,
+            snapshot.scrollSize - snapshot.overscrollTailSpanPx,
+          )
+        : snapshot.clientSize,
+    [
+      progressMaxScroll,
+      snapshot.clientSize,
+      snapshot.overscrollTailSpanPx,
+      snapshot.scrollSize,
+    ],
+  );
+
   const metrics = useMemo(
     () =>
       computePagedScrollMetrics({
         scrollPos: snapshot.scrollPos,
         clientSize: snapshot.clientSize,
-        scrollSize: snapshot.scrollSize,
+        scrollSize: effectiveContentScrollSize,
         pageOverlapPx,
       }),
-    [pageOverlapPx, snapshot.clientSize, snapshot.scrollPos, snapshot.scrollSize],
+    [effectiveContentScrollSize, pageOverlapPx, snapshot.clientSize, snapshot.scrollPos],
   );
 
   const sectionStops = useMemo(
     () =>
       sectionSelector
-        ? buildSectionStops(snapshot.rawSections, metrics.maxScroll, snapshot.scrollSize)
+        ? buildSectionStops(
+            snapshot.rawSections,
+            metrics.maxScroll,
+            effectiveContentScrollSize,
+          )
         : [],
-    [metrics.maxScroll, sectionSelector, snapshot.rawSections, snapshot.scrollSize],
+    [effectiveContentScrollSize, metrics.maxScroll, sectionSelector, snapshot.rawSections],
   );
 
   const usesSections = sectionStops.length > 1;
@@ -1943,7 +1991,7 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
       let targetIdx = fromIdx;
       if (scrollStrategy === 'continuous_px') {
         offset = computeFixedPixelStepOffset(
-          snapshot.scrollPos,
+          Math.min(snapshot.scrollPos, metrics.maxScroll),
           metrics.maxScroll,
           delta,
           stepPx,

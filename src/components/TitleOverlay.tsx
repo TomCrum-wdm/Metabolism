@@ -58,11 +58,14 @@ import {
 import {
   buildSectionStops,
   clampTileIndex,
+  computeContentProgress,
+  computeContentProgressMaxScroll,
   computeFixedPageStops,
   computeFixedPixelStepOffset,
   computePagedScrollMetrics,
   computeScrollJumpCue,
   computeTileIndexProgress,
+  measureOverscrollTailSpanPx,
   resolveActiveSectionIndex,
   resolveActiveTileIndexFromOffsets,
   resolveDirectionalSnapOffset,
@@ -340,15 +343,37 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     clientSize: number;
     scrollSize: number;
     maxScroll: number;
+    progressMaxScroll: number;
+    overscrollTailSpanPx: number;
     sections: Array<{ id: string; label: string; offsetPx: number; spanPx: number }>;
-  }>({ scrollPos: 0, clientSize: 100, scrollSize: 100, maxScroll: 0, sections: [] });
+  }>({
+    scrollPos: 0,
+    clientSize: 100,
+    scrollSize: 100,
+    maxScroll: 0,
+    progressMaxScroll: 0,
+    overscrollTailSpanPx: 0,
+    sections: [],
+  });
   const [submenuScrollStats, setSubmenuScrollStats] = useState<{
     scrollPos: number;
     clientSize: number;
     scrollSize: number;
     maxScroll: number;
+    progressMaxScroll: number;
+    overscrollTailSpanPx: number;
     sections: Array<{ id: string; label: string; offsetPx: number; spanPx: number }>;
-  }>({ scrollPos: 0, clientSize: 100, scrollSize: 100, maxScroll: 0, sections: [] });
+  }>({
+    scrollPos: 0,
+    clientSize: 100,
+    scrollSize: 100,
+    maxScroll: 0,
+    progressMaxScroll: 0,
+    overscrollTailSpanPx: 0,
+    sections: [],
+  });
+  const minimalProgressMaxRef = useRef<number>(0);
+  const submenuProgressMaxRef = useRef<number>(0);
   const [activeSubmenuSectionIndex, setActiveSubmenuSectionIndex] = useState(0);
   const [submenuJumpCue, setSubmenuJumpCue] = useState<ScrollJumpCue | null>(null);
   const [settingsBridge, setSettingsBridge] = useState<SettingsHeaderBridgeState | null>(null);
@@ -400,10 +425,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         Math.max(0, Math.min(maxS, Math.round(node.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop))),
       );
     },
-    onFrameScroll: (pos, maxS) => {
-      const safeMax = Math.max(1, maxS);
-      const frac = Math.max(0, Math.min(1, pos / safeMax));
-      setStartScrollProgress(frac);
+    onFrameScroll: (pos) => {
+      const pMax = minimalProgressMaxRef.current;
+      if (pMax > 4) {
+        const frac = computeContentProgress(pos, pMax);
+        setStartScrollProgress((prev) => (Math.abs(prev - frac) < 0.004 ? prev : frac));
+      }
       setMinimalScrollStats((prev) =>
         Math.abs(prev.scrollPos - pos) < 0.1 ? prev : { ...prev, scrollPos: Math.round(pos) },
       );
@@ -431,10 +458,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         Math.max(0, Math.min(maxS, Math.round(node.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop))),
       );
     },
-    onFrameScroll: (pos, maxS) => {
-      const safeMax = Math.max(1, maxS);
-      const frac = Math.max(0, Math.min(1, pos / safeMax));
-      setSubmenuScrollProgress(frac);
+    onFrameScroll: (pos) => {
+      const pMax = submenuProgressMaxRef.current;
+      if (pMax > 4) {
+        const frac = computeContentProgress(pos, pMax);
+        setSubmenuScrollProgress((prev) => (Math.abs(prev - frac) < 0.004 ? prev : frac));
+      }
       setSubmenuScrollStats((prev) =>
         Math.abs(prev.scrollPos - pos) < 0.1 ? prev : { ...prev, scrollPos: Math.round(pos) },
       );
@@ -554,6 +583,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     const scrollSize = Math.max(clientSize, Math.round(scroller.scrollHeight));
     const maxScroll = Math.max(0, scrollSize - clientSize);
     const scrollPos = Math.max(0, Math.min(maxScroll, Math.round(scroller.scrollTop)));
+    const overscrollTailSpanPx = measureOverscrollTailSpanPx(scroller, scrollSize);
 
     let sections: Array<{ id: string; label: string; offsetPx: number; spanPx: number }>;
     if (densityMode === 'minimal') {
@@ -585,6 +615,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       });
     }
 
+    const progressMaxScroll = computeContentProgressMaxScroll({
+      clientSize,
+      scrollSize,
+      overscrollTailSpanPx,
+      sectionOffsets: sections.map((s) => s.offsetPx),
+    });
+    minimalProgressMaxRef.current = progressMaxScroll;
+    if (progressMaxScroll > 4) {
+      const nextProg = computeContentProgress(scrollPos, progressMaxScroll);
+      setStartScrollProgress((prev) => (Math.abs(prev - nextProg) < 0.004 ? prev : nextProg));
+    }
+
     setMinimalScrollStats((prev) => {
       const sectionsSame =
         prev.sections.length === sections.length &&
@@ -600,6 +642,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         prev.clientSize === clientSize &&
         prev.scrollSize === scrollSize &&
         prev.maxScroll === maxScroll &&
+        prev.progressMaxScroll === progressMaxScroll &&
+        prev.overscrollTailSpanPx === overscrollTailSpanPx &&
         sectionsSame
       ) {
         return prev;
@@ -609,6 +653,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         clientSize,
         scrollSize,
         maxScroll,
+        progressMaxScroll,
+        overscrollTailSpanPx,
         sections: sectionsSame ? prev.sections : sections,
       };
     });
@@ -646,33 +692,52 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     if (!scroller) return;
 
     const updateProgress = () => {
-      const maxS = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      const nextProg = maxS > 1 ? Math.max(0, Math.min(1, scroller.scrollTop / maxS)) : 0;
-      setStartScrollProgress((prev) => (Math.abs(prev - nextProg) < 0.004 ? prev : nextProg));
-    };
-
-    const onScroll = () => {
-      updateProgress();
       const clientSize = Math.max(1, Math.round(scroller.clientHeight));
       const scrollSize = Math.max(clientSize, Math.round(scroller.scrollHeight));
       const maxS = Math.max(0, scrollSize - clientSize);
+      const overscrollTailSpanPx = measureOverscrollTailSpanPx(scroller, scrollSize);
+      const scrollerRect = scroller.getBoundingClientRect();
+      const nodes = getStartSectionNodes();
+      const offsets = nodes.map((el) =>
+        Math.max(0, Math.min(maxS, Math.round(el.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop))),
+      );
+      const progressMax = computeContentProgressMaxScroll({
+        clientSize,
+        scrollSize,
+        overscrollTailSpanPx,
+        sectionOffsets: offsets,
+      });
+      minimalProgressMaxRef.current = progressMax;
+      if (progressMax > 4) {
+        const nextProg = computeContentProgress(scroller.scrollTop, progressMax);
+        setStartScrollProgress((prev) => (Math.abs(prev - nextProg) < 0.004 ? prev : nextProg));
+      }
+      return { clientSize, scrollSize, maxS, overscrollTailSpanPx, progressMax, offsets };
+    };
+
+    const onScroll = () => {
+      const { clientSize, scrollSize, maxS, overscrollTailSpanPx, progressMax, offsets } = updateProgress();
       const scrollPos = Math.max(0, Math.min(maxS, Math.round(scroller.scrollTop)));
       setMinimalScrollStats((prev) =>
         prev.scrollPos === scrollPos &&
         prev.clientSize === clientSize &&
         prev.scrollSize === scrollSize &&
-        prev.maxScroll === maxS
+        prev.maxScroll === maxS &&
+        prev.progressMaxScroll === progressMax &&
+        prev.overscrollTailSpanPx === overscrollTailSpanPx
           ? prev
-          : { ...prev, scrollPos, clientSize, scrollSize, maxScroll: maxS },
+          : {
+              ...prev,
+              scrollPos,
+              clientSize,
+              scrollSize,
+              maxScroll: maxS,
+              progressMaxScroll: progressMax,
+              overscrollTailSpanPx,
+            },
       );
-      if (maxS <= 4) return;
-      const scrollerRect = scroller.getBoundingClientRect();
-      const nodes = getStartSectionNodes();
-      if (nodes.length === 0) return;
-      const offsets = nodes.map((el) =>
-        Math.max(0, Math.min(maxS, Math.round(el.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop))),
-      );
-      setActiveMinimalTileIndex(resolveActiveTileIndexFromOffsets(offsets, scroller.scrollTop, maxS));
+      if (progressMax <= 4 || offsets.length === 0) return;
+      setActiveMinimalTileIndex(resolveActiveTileIndexFromOffsets(offsets, scroller.scrollTop, progressMax));
     };
 
     const syncFitAndMeasure = () => {
@@ -783,7 +848,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       const el = nodes[clamped] ?? minimalTileRefs.current[clamped];
       if (!scroller || !el) return;
       const maxS = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      if (maxS <= 4) {
+      const progressMax =
+        minimalScrollStats.progressMaxScroll > 4
+          ? minimalScrollStats.progressMaxScroll
+          : minimalProgressMaxRef.current;
+      if (progressMax <= 4) {
+        if (maxS > 4 && scroller.scrollTop > 2) {
+          minimalSimScroll.cancelMomentum();
+          if (effectiveBehavior === 'auto') {
+            scroller.scrollTop = 0;
+          } else {
+            scroller.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }
         const fallbackFrac = computeTileIndexProgress(clamped, startSectionCount);
         setStartScrollProgress(fallbackFrac);
         setMinimalScrollStats((prev) => ({
@@ -805,7 +882,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       } else if (effectiveBehavior === 'auto') {
         minimalSimScroll.cancelMomentum();
         scroller.scrollTop = targetTop;
-        setStartScrollProgress(maxS > 0 ? Math.max(0, Math.min(1, targetTop / maxS)) : 0);
+        setStartScrollProgress(computeContentProgress(targetTop, progressMax));
         setMinimalScrollStats((prev) => ({ ...prev, scrollPos: targetTop }));
       } else {
         scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
@@ -816,6 +893,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       emitMinimalJumpCue,
       getStartSectionNodes,
       markProgrammaticScroll,
+      minimalScrollStats.progressMaxScroll,
       minimalSimScroll,
       startSectionCount,
       uiScrollModeState.effectiveBehavior,
@@ -828,7 +906,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       const scroller = minimalScrollRef.current;
       const clamped = Math.max(0, Math.min(effectiveMax, nextOffsetPx));
       const effectiveBehavior: ScrollBehavior = forceInstant ? 'auto' : uiScrollModeState.effectiveBehavior;
-      if (scroller && minimalScrollStats.maxScroll > 4) {
+      if (scroller && minimalScrollStats.progressMaxScroll > 4) {
         markProgrammaticScroll(
           !forceInstant && (effectiveBehavior === 'smooth' || uiScrollModeState.simulatedActive)
             ? 480
@@ -878,7 +956,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       emitMinimalJumpCue,
       getStartSectionNodes,
       markProgrammaticScroll,
-      minimalScrollStats.maxScroll,
+      minimalScrollStats.progressMaxScroll,
       minimalSimScroll,
       startSectionCount,
       uiScrollModeState.effectiveBehavior,
@@ -887,8 +965,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   );
 
   const minimalTileBridge = useMemo<PagedScrollBridge>(() => {
-    const canScroll = minimalScrollStats.maxScroll > 4;
-    const effectiveMax = canScroll ? minimalScrollStats.maxScroll : 1000;
+    const canScroll = minimalScrollStats.progressMaxScroll > 4;
+    const effectiveMax = canScroll ? minimalScrollStats.progressMaxScroll : 1000;
     const strategy = scrubberRailState.prefs.scrollStrategy;
     const stepPx = scrubberRailState.prefs.stepPx;
     const fallbackDefs = minimalTileIndexItems.map((item, idx) => {
@@ -903,8 +981,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     const activeDefs =
       minimalScrollStats.sections.length > 0 ? minimalScrollStats.sections : fallbackDefs;
     const count = activeDefs.length;
-    const totalSpan = canScroll
-      ? minimalScrollStats.scrollSize
+    const contentScrollSize = canScroll
+      ? Math.max(
+          minimalScrollStats.clientSize + effectiveMax,
+          minimalScrollStats.scrollSize - minimalScrollStats.overscrollTailSpanPx,
+        )
       : Math.max(1, activeDefs.reduce((acc, s) => acc + s.spanPx, 0));
     const stops = buildSectionStops(
       activeDefs.map((s, idx) => ({
@@ -916,18 +997,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         spanPx: s.spanPx,
       })),
       effectiveMax,
-      totalSpan,
+      contentScrollSize,
     );
 
     const activeStopIdx = clampTileIndex(activeMinimalTileIndex, count);
     const activeProg = canScroll
-      ? Math.max(0, Math.min(1, minimalScrollStats.scrollPos / Math.max(1, minimalScrollStats.maxScroll)))
-      : Math.max(0, Math.min(1, minimalScrollStats.scrollPos / effectiveMax));
+      ? computeContentProgress(minimalScrollStats.scrollPos, minimalScrollStats.progressMaxScroll)
+      : startScrollProgress;
     const activeOffsetPx = activeProg * effectiveMax;
     const rawMetrics = computePagedScrollMetrics({
       scrollPos: activeOffsetPx,
       clientSize: canScroll ? minimalScrollStats.clientSize : 250,
-      scrollSize: canScroll ? minimalScrollStats.scrollSize : 250 + effectiveMax,
+      scrollSize: canScroll ? contentScrollSize : 250 + effectiveMax,
     });
     const metrics = {
       ...rawMetrics,
@@ -956,7 +1037,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             return;
           }
           const nextOffset = computeFixedPixelStepOffset(
-            minimalScrollStats.scrollPos,
+            Math.min(minimalScrollStats.scrollPos, effectiveMax),
             effectiveMax,
             dir,
             stepPx,
@@ -972,7 +1053,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           );
           const nextOffset = resolveDirectionalSnapOffset(
             pageStops,
-            minimalScrollStats.scrollPos,
+            Math.min(minimalScrollStats.scrollPos, effectiveMax),
             effectiveMax,
             dir,
             4,
@@ -1025,12 +1106,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     markProgrammaticScroll,
     minimalJumpCue,
     minimalScrollStats,
+    minimalSimScroll,
     minimalTileCount,
     minimalTileIndexItems,
     scrollToMinimalTile,
     scrubberRailState.prefs.scrollStrategy,
     scrubberRailState.prefs.stepPx,
+    startScrollProgress,
     stepMinimalByOffset,
+    uiScrollModeState.simulatedActive,
   ]);
 
   // Level 2 (worlds / browser / help) section measurement & universal scrubber bridge
@@ -1043,6 +1127,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     const scrollSize = Math.max(clientSize, Math.round(scroller.scrollHeight));
     const maxScroll = Math.max(0, scrollSize - clientSize);
     const scrollPos = Math.max(0, Math.min(maxScroll, Math.round(scroller.scrollTop)));
+    const overscrollTailSpanPx = measureOverscrollTailSpanPx(scroller, scrollSize);
 
     const sections: Array<{ id: string; label: string; offsetPx: number; spanPx: number }> = [];
     scroller.querySelectorAll<HTMLElement>('[data-scrub-section]').forEach((node, idx) => {
@@ -1056,6 +1141,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         spanPx: Math.max(18, Math.round(rect.height)),
       });
     });
+
+    const progressMaxScroll = computeContentProgressMaxScroll({
+      clientSize,
+      scrollSize,
+      overscrollTailSpanPx,
+      sectionOffsets: sections.map((s) => s.offsetPx),
+    });
+    submenuProgressMaxRef.current = progressMaxScroll;
+    if (progressMaxScroll > 4) {
+      const nextProg = computeContentProgress(scrollPos, progressMaxScroll);
+      setSubmenuScrollProgress((prev) => (Math.abs(prev - nextProg) < 0.004 ? prev : nextProg));
+    }
 
     setSubmenuScrollStats((prev) => {
       const sectionsSame =
@@ -1072,6 +1169,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         prev.clientSize === clientSize &&
         prev.scrollSize === scrollSize &&
         prev.maxScroll === maxScroll &&
+        prev.progressMaxScroll === progressMaxScroll &&
+        prev.overscrollTailSpanPx === overscrollTailSpanPx &&
         sectionsSame
       ) {
         return prev;
@@ -1081,6 +1180,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         clientSize,
         scrollSize,
         maxScroll,
+        progressMaxScroll,
+        overscrollTailSpanPx,
         sections: sectionsSame ? prev.sections : sections,
       };
     });
@@ -1148,26 +1249,33 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     if (activeSubmenu === null || activeSubmenu === 'settings') return null;
     const strategy = scrubberRailState.prefs.scrollStrategy;
     const stepPx = scrubberRailState.prefs.stepPx;
-    const canScroll = submenuScrollStats.maxScroll > 4;
-    const effectiveMax = canScroll ? submenuScrollStats.maxScroll : 1000;
+    const canScroll = submenuScrollStats.progressMaxScroll > 4;
+    const effectiveMax = canScroll ? submenuScrollStats.progressMaxScroll : 1000;
     const rawSections = submenuScrollStats.sections;
     const hasSections = rawSections.length > 1;
+    const contentScrollSize = canScroll
+      ? Math.max(
+          submenuScrollStats.clientSize + effectiveMax,
+          submenuScrollStats.scrollSize - submenuScrollStats.overscrollTailSpanPx,
+        )
+      : Math.max(1, rawSections.reduce((acc, s) => acc + s.spanPx, 0));
+    const activeProg = canScroll
+      ? computeContentProgress(submenuScrollStats.scrollPos, submenuScrollStats.progressMaxScroll)
+      : submenuScrollProgress;
+    const activeScrollPos = canScroll
+      ? Math.min(submenuScrollStats.scrollPos, effectiveMax)
+      : Math.round(activeProg * effectiveMax);
     const metrics = computePagedScrollMetrics({
-      scrollPos: canScroll ? submenuScrollStats.scrollPos : submenuScrollStats.scrollPos,
+      scrollPos: activeScrollPos,
       clientSize: canScroll ? submenuScrollStats.clientSize : 250,
-      scrollSize: canScroll ? submenuScrollStats.scrollSize : 250 + effectiveMax,
+      scrollSize: canScroll ? contentScrollSize : 250 + effectiveMax,
     });
     const resolvedMetrics = {
       ...metrics,
       hasOverflow: true,
       maxScroll: effectiveMax,
-      progress: canScroll
-        ? Math.max(0, Math.min(1, submenuScrollStats.scrollPos / Math.max(1, submenuScrollStats.maxScroll)))
-        : Math.max(0, Math.min(1, submenuScrollStats.scrollPos / effectiveMax)),
+      progress: activeProg,
     };
-    const totalSpan = canScroll
-      ? submenuScrollStats.scrollSize
-      : Math.max(1, rawSections.reduce((acc, s) => acc + s.spanPx, 0));
     const sectionStops = hasSections
       ? buildSectionStops(
           rawSections.map((s, idx) => ({
@@ -1177,12 +1285,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               : Math.round(computeTileIndexProgress(idx, rawSections.length) * effectiveMax),
           })),
           effectiveMax,
-          totalSpan,
+          contentScrollSize,
         )
       : [];
     const activeSecIdx = hasSections
       ? canScroll
-        ? resolveActiveSectionIndex(sectionStops, submenuScrollStats.scrollPos, effectiveMax)
+        ? resolveActiveSectionIndex(sectionStops, activeScrollPos, effectiveMax)
         : clampTileIndex(activeSubmenuSectionIndex, sectionStops.length)
       : resolvedMetrics.currentPageIndex;
 
@@ -1248,7 +1356,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             return;
           }
           const offset = computeFixedPixelStepOffset(
-            submenuScrollStats.scrollPos,
+            activeScrollPos,
             effectiveMax,
             dir,
             stepPx,
@@ -1267,7 +1375,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           );
           const offset = resolveDirectionalSnapOffset(
             pageStops,
-            submenuScrollStats.scrollPos,
+            activeScrollPos,
             effectiveMax,
             dir,
             4,
@@ -1307,6 +1415,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     scrubberRailState.prefs.scrollStrategy,
     scrubberRailState.prefs.stepPx,
     submenuJumpCue,
+    submenuScrollProgress,
     submenuScrollStats,
     submenuSimScroll,
     uiScrollModeState.effectiveBehavior,
@@ -1355,7 +1464,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     setSubmenuScrollProgress(0);
     setActiveSubmenuSectionIndex(0);
     setSubmenuJumpCue(null);
-    setSubmenuScrollStats({ scrollPos: 0, clientSize: 100, scrollSize: 100, maxScroll: 0, sections: [] });
+    submenuProgressMaxRef.current = 0;
+    setSubmenuScrollStats({
+      scrollPos: 0,
+      clientSize: 100,
+      scrollSize: 100,
+      maxScroll: 0,
+      progressMaxScroll: 0,
+      overscrollTailSpanPx: 0,
+      sections: [],
+    });
     if (submenuBodyScrollRef.current) {
       submenuBodyScrollRef.current.scrollTop = 0;
     }
@@ -1749,9 +1867,21 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       : dockSide === 'left'
         ? 'mr-auto ml-0'
         : 'mx-auto';
+  const startRawMaxScroll = minimalScrollStats.progressMaxScroll;
+  const startRawScrollPos =
+    startRawMaxScroll > 4
+      ? Math.min(minimalScrollStats.scrollPos, startRawMaxScroll)
+      : minimalScrollStats.scrollPos;
+  const startContentScrollSize =
+    startRawMaxScroll > 4
+      ? Math.max(
+          minimalScrollStats.clientSize + startRawMaxScroll,
+          minimalScrollStats.scrollSize - minimalScrollStats.overscrollTailSpanPx,
+        )
+      : minimalScrollStats.clientSize;
   const startViewportSpanFraction =
-    minimalScrollStats.maxScroll > 4
-      ? Math.max(0.08, Math.min(1, minimalScrollStats.clientSize / Math.max(1, minimalScrollStats.scrollSize)))
+    startRawMaxScroll > 4
+      ? Math.max(0.08, Math.min(1, minimalScrollStats.clientSize / Math.max(1, startContentScrollSize)))
       : 0.25;
   const level2ViewportSpanFraction =
     activeLevel2Bridge && activeLevel2Bridge.metrics.scrollSize > 0
@@ -1840,8 +1970,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               prefs={scrubberRailState.prefs}
               onUpdatePrefs={scrubberRailState.updatePrefs}
               viewportSpanFraction={startViewportSpanFraction}
-              rawScrollPos={minimalScrollStats.scrollPos}
-              rawMaxScroll={minimalScrollStats.maxScroll}
+              rawScrollPos={startRawScrollPos}
+              rawMaxScroll={startRawMaxScroll}
               jumpCue={minimalJumpCue}
               isLight={isLight}
               testId="minimal-tile-scrubber"
@@ -2325,8 +2455,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   prefs={scrubberRailState.prefs}
                   onUpdatePrefs={scrubberRailState.updatePrefs}
                   viewportSpanFraction={startViewportSpanFraction}
-                  rawScrollPos={minimalScrollStats.scrollPos}
-                  rawMaxScroll={minimalScrollStats.maxScroll}
+                  rawScrollPos={startRawScrollPos}
+                  rawMaxScroll={startRawMaxScroll}
                   jumpCue={minimalJumpCue}
                   isLight={isLight}
                   compact={!effectiveHeaderCompact}
@@ -2620,8 +2750,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     prefs={scrubberRailState.prefs}
                     onUpdatePrefs={scrubberRailState.updatePrefs}
                     viewportSpanFraction={startViewportSpanFraction}
-                    rawScrollPos={minimalScrollStats.scrollPos}
-                    rawMaxScroll={minimalScrollStats.maxScroll}
+                    rawScrollPos={startRawScrollPos}
+                    rawMaxScroll={startRawMaxScroll}
                     jumpCue={minimalJumpCue}
                     isLight={isLight}
                     testId="minimal-tile-scrubber"
@@ -2637,7 +2767,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               {/* Low-GPU 2px Continuity Seam Line pinned directly beneath fixed header */}
               <ScrollContinuitySeamLine
                 testId="start-header-continuity-seam"
-                progress={minimalTileBridge.metrics.progress || startScrollProgress}
+                progress={minimalTileBridge.metrics.progress}
                 jumpCue={displayMinimalJumpCue}
                 tickFractions={minimalTileBridge.sectionStops.map((s) => s.fraction)}
                 activeIndex={activeMinimalTileIndex}
@@ -4286,7 +4416,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               <div className={`${isFullWidthScrubber ? 'w-full' : `max-w-[1440px] w-full ${edgeMarginCls}`}`}>
                 <ScrollContinuitySeamLine
                   testId="start-bottom-continuity-seam"
-                  progress={minimalTileBridge.metrics.progress || startScrollProgress}
+                  progress={minimalTileBridge.metrics.progress}
                   jumpCue={displayMinimalJumpCue}
                   tickFractions={minimalTileBridge.sectionStops.map((s) => s.fraction)}
                   activeIndex={activeMinimalTileIndex}
@@ -4298,8 +4428,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     prefs={scrubberRailState.prefs}
                     onUpdatePrefs={scrubberRailState.updatePrefs}
                     viewportSpanFraction={startViewportSpanFraction}
-                    rawScrollPos={minimalScrollStats.scrollPos}
-                    rawMaxScroll={minimalScrollStats.maxScroll}
+                    rawScrollPos={startRawScrollPos}
+                    rawMaxScroll={startRawMaxScroll}
                     jumpCue={minimalJumpCue}
                     isLight={isLight}
                     testId="minimal-tile-scrubber"
@@ -4323,8 +4453,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               prefs={scrubberRailState.prefs}
               onUpdatePrefs={scrubberRailState.updatePrefs}
               viewportSpanFraction={startViewportSpanFraction}
-              rawScrollPos={minimalScrollStats.scrollPos}
-              rawMaxScroll={minimalScrollStats.maxScroll}
+              rawScrollPos={startRawScrollPos}
+              rawMaxScroll={startRawMaxScroll}
               jumpCue={minimalJumpCue}
               isLight={isLight}
               testId="minimal-tile-scrubber"
@@ -4887,35 +5017,53 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     const scrollSize = Math.max(clientSize, Math.round(el.scrollHeight));
                     const maxS = Math.max(0, scrollSize - clientSize);
                     const scrollPos = Math.max(0, Math.min(maxS, Math.round(el.scrollTop)));
-                    const nextProg = maxS > 1 ? Math.max(0, Math.min(1, scrollPos / maxS)) : 0;
-                    setSubmenuScrollProgress((prev) =>
-                      Math.abs(prev - nextProg) < 0.004 ? prev : nextProg,
-                    );
+                    const overscrollTailSpanPx = measureOverscrollTailSpanPx(el, scrollSize);
+                    const scrollerRect = el.getBoundingClientRect();
+                    const offsets: number[] = [];
+                    el.querySelectorAll<HTMLElement>('[data-scrub-section]').forEach((node) => {
+                      if (node.offsetParent === null) return;
+                      offsets.push(
+                        Math.max(
+                          0,
+                          Math.min(maxS, Math.round(node.getBoundingClientRect().top - scrollerRect.top + el.scrollTop)),
+                        ),
+                      );
+                    });
+                    const progressMax = computeContentProgressMaxScroll({
+                      clientSize,
+                      scrollSize,
+                      overscrollTailSpanPx,
+                      sectionOffsets: offsets,
+                    });
+                    submenuProgressMaxRef.current = progressMax;
+                    if (progressMax > 4) {
+                      const nextProg = computeContentProgress(scrollPos, progressMax);
+                      setSubmenuScrollProgress((prev) =>
+                        Math.abs(prev - nextProg) < 0.004 ? prev : nextProg,
+                      );
+                    }
                     setSubmenuScrollStats((prev) =>
                       prev.scrollPos === scrollPos &&
                       prev.clientSize === clientSize &&
                       prev.scrollSize === scrollSize &&
-                      prev.maxScroll === maxS
+                      prev.maxScroll === maxS &&
+                      prev.progressMaxScroll === progressMax &&
+                      prev.overscrollTailSpanPx === overscrollTailSpanPx
                         ? prev
-                        : { ...prev, scrollPos, clientSize, scrollSize, maxScroll: maxS },
+                        : {
+                            ...prev,
+                            scrollPos,
+                            clientSize,
+                            scrollSize,
+                            maxScroll: maxS,
+                            progressMaxScroll: progressMax,
+                            overscrollTailSpanPx,
+                          },
                     );
-                    if (!programmaticSubmenuScrollRef.current && maxS > 4) {
-                      const scrollerRect = el.getBoundingClientRect();
-                      const offsets: number[] = [];
-                      el.querySelectorAll<HTMLElement>('[data-scrub-section]').forEach((node) => {
-                        if (node.offsetParent === null) return;
-                        offsets.push(
-                          Math.max(
-                            0,
-                            Math.min(maxS, Math.round(node.getBoundingClientRect().top - scrollerRect.top + el.scrollTop)),
-                          ),
-                        );
-                      });
-                      if (offsets.length > 0) {
-                        setActiveSubmenuSectionIndex(
-                          resolveActiveTileIndexFromOffsets(offsets, el.scrollTop, maxS),
-                        );
-                      }
+                    if (!programmaticSubmenuScrollRef.current && progressMax > 4 && offsets.length > 0) {
+                      setActiveSubmenuSectionIndex(
+                        resolveActiveTileIndexFromOffsets(offsets, el.scrollTop, progressMax),
+                      );
                     }
                   }
             }

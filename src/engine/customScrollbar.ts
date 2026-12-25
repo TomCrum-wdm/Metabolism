@@ -236,6 +236,86 @@ export function computeScrubTargetFromFraction(
   };
 }
 
+export interface ContentProgressMaxScrollInput {
+  clientSize: number;
+  scrollSize: number;
+  overscrollTailSpanPx?: number;
+  sectionOffsets?: ReadonlyArray<number>;
+}
+
+/**
+ * Computes the effective scroll ceiling representing 100% of real UI content/tiles,
+ * excluding any passive bottom overscroll sanctuary space so reaching the last tile
+ * (or end of real content) reports 100% cleanly rather than treating blank/art
+ * overscroll breathing room as unfinished scroll progress.
+ */
+export function computeContentProgressMaxScroll(input: ContentProgressMaxScrollInput): number {
+  const safeClient = Math.max(1, Number.isFinite(input.clientSize) ? input.clientSize : 1);
+  const safeScroll = Math.max(
+    safeClient,
+    Number.isFinite(input.scrollSize) ? input.scrollSize : safeClient,
+  );
+  const physicalMax = Math.max(0, safeScroll - safeClient);
+  if (physicalMax <= 0) return 0;
+
+  const tailSpan =
+    typeof input.overscrollTailSpanPx === 'number' && Number.isFinite(input.overscrollTailSpanPx)
+      ? Math.max(0, input.overscrollTailSpanPx)
+      : 0;
+  const contentScrollSize = Math.max(safeClient, safeScroll - tailSpan);
+  const preOverscrollMax = Math.max(0, contentScrollSize - safeClient);
+
+  let lastSectionOffset = 0;
+  if (input.sectionOffsets && input.sectionOffsets.length > 0) {
+    for (const rawOffset of input.sectionOffsets) {
+      if (Number.isFinite(rawOffset)) {
+        lastSectionOffset = Math.max(lastSectionOffset, rawOffset);
+      }
+    }
+  }
+  const clampedLastSection = Math.min(physicalMax, lastSectionOffset);
+  if (input.sectionOffsets && input.sectionOffsets.length > 0) {
+    return Math.min(physicalMax, Math.max(clampedLastSection, preOverscrollMax));
+  }
+  return Math.min(physicalMax, preOverscrollMax);
+}
+
+/**
+ * Maps current scroll offset onto [0..1] progress using contentProgressMaxScroll so
+ * scrolling into bottom overscroll sanctuary stays cleanly clamped at 1 (100%).
+ */
+export function computeContentProgress(scrollPos: number, contentProgressMaxScroll: number): number {
+  const safeMax = Number.isFinite(contentProgressMaxScroll) ? contentProgressMaxScroll : 0;
+  if (safeMax <= 0) return 0;
+  const safePos = Number.isFinite(scrollPos) ? scrollPos : 0;
+  return clampNum(safePos / safeMax, 0, 1);
+}
+
+/**
+ * Measures the total trailing span occupied by `[data-overscroll-sanctuary="true"]`
+ * inside a vertical scroll container.
+ */
+export function measureOverscrollTailSpanPx(
+  scroller: HTMLElement,
+  scrollSize: number,
+  selector = '[data-overscroll-sanctuary="true"]',
+): number {
+  if (typeof scroller.querySelectorAll !== 'function') return 0;
+  const scrollerRect = scroller.getBoundingClientRect();
+  const sanctuaries = scroller.querySelectorAll<HTMLElement>(selector);
+  let tailStart = Number.POSITIVE_INFINITY;
+  sanctuaries.forEach((node) => {
+    if (node.offsetParent === null) return;
+    const rect = node.getBoundingClientRect();
+    const topPx = Math.max(0, Math.round(rect.top - scrollerRect.top + scroller.scrollTop));
+    if (topPx < tailStart) {
+      tailStart = topPx;
+    }
+  });
+  if (!Number.isFinite(tailStart)) return 0;
+  return Math.max(0, Math.round(scrollSize - tailStart));
+}
+
 export interface ScrollSectionStop {
   id: string;
   label: string;

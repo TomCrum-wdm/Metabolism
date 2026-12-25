@@ -336,6 +336,8 @@ import {
   clampScrubberStepPx,
   clampTileIndex,
   computeCompositeRulerTicks,
+  computeContentProgress,
+  computeContentProgressMaxScroll,
   computeDragScrollFromDelta,
   computeExpandedScrollbarThicknessPx,
   applySmoothScrollImpulse,
@@ -11148,6 +11150,66 @@ test('Viewport tile fit simplifies and keeps primary tile at zoom=1 under high z
 
   // Secondary tiles clamp gently to minZoom floor (never crushed to microscopic text)
   assert.equal(computeTileFitZoom(2000, 100, 0.72), 0.72);
+});
+
+test('Custom paged scrollbar: computeContentProgressMaxScroll excludes bottom overscroll sanctuary and reaches 100% at last tile', () => {
+  // 1. Stacked tiles with an 84% bottom overscroll sanctuary:
+  // clientSize=500, content ends at 990 (preOverscrollMax=490), sanctuary=420 -> DOM scrollSize=1410 (physicalMax=910)
+  // Last tile starts at 800 (within physicalMax=910 so it can reach the top of the viewport)
+  const stackedMax = computeContentProgressMaxScroll({
+    clientSize: 500,
+    scrollSize: 1410,
+    overscrollTailSpanPx: 420,
+    sectionOffsets: [0, 260, 440, 620, 800],
+  });
+  assert.equal(stackedMax, 800);
+  assert.equal(computeContentProgress(0, stackedMax), 0);
+  assert.equal(computeContentProgress(400, stackedMax), 0.5);
+  assert.equal(computeContentProgress(800, stackedMax), 1); // Last tile at top = 100%
+  assert.equal(computeContentProgress(910, stackedMax), 1); // Scrolling inside blank/art overscroll stays 100%
+
+  const stackedStops = buildSectionStops(
+    [
+      { id: 't1', label: '01', offsetPx: 0, spanPx: 240 },
+      { id: 't2', label: '02', offsetPx: 260, spanPx: 160 },
+      { id: 't3', label: '03', offsetPx: 440, spanPx: 160 },
+      { id: 't4', label: '04', offsetPx: 620, spanPx: 160 },
+      { id: 't5', label: '05', offsetPx: 800, spanPx: 160 },
+    ],
+    stackedMax,
+    500 + stackedMax,
+  );
+  assert.equal(stackedStops[stackedStops.length - 1].fraction, 1);
+
+  // 2. Desktop minimal layout where all tiles fit on row 1 (offset=0) and ONLY overscroll sanctuary causes DOM overflow
+  const singleRowMax = computeContentProgressMaxScroll({
+    clientSize: 700,
+    scrollSize: 1288,
+    overscrollTailSpanPx: 588,
+    sectionOffsets: [0, 0, 0, 0, 0],
+  });
+  assert.equal(singleRowMax, 0);
+  assert.equal(computeContentProgress(300, singleRowMax), 0);
+
+  // 3. Tall final section extending beyond 1 viewport (preOverscrollMax=820 > lastSectionOffset=600) still excludes 500px overscroll tail
+  const tallLastMax = computeContentProgressMaxScroll({
+    clientSize: 700,
+    scrollSize: 2020,
+    overscrollTailSpanPx: 500,
+    sectionOffsets: [0, 300, 600],
+  });
+  assert.equal(tallLastMax, 820);
+  assert.equal(computeContentProgress(820, tallLastMax), 1);
+  assert.equal(computeContentProgress(1320, tallLastMax), 1);
+
+  // 4. Unsectioned scroll container with bottomOverscroll excludes sanctuary completely
+  const plainOverscrollMax = computeContentProgressMaxScroll({
+    clientSize: 500,
+    scrollSize: 1320,
+    overscrollTailSpanPx: 410,
+  });
+  assert.equal(plainOverscrollMax, 410);
+  assert.equal(computeContentProgress(410, plainOverscrollMax), 1);
 });
 
 

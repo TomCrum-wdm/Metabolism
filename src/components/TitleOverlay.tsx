@@ -113,6 +113,7 @@ import {
 } from '../engine/voxelPlanet';
 import { CameraMode, SandboxConfig } from '../engine/webgpuScene';
 import { useAppUpdate } from '../pwa/useAppUpdate';
+import { TutorialActionId } from '../engine/beginnerTutorial';
 import { AppUpdateControl } from './AppUpdateControl';
 import { ArchitectureObservatoryModal } from './ArchitectureObservatoryModal';
 import { PlanetPreviewDisc } from './DesktopLiveTileCard';
@@ -131,6 +132,7 @@ import {
 } from './PagedScrollbar';
 import { PWAInstallButton } from './PWAInstallButton';
 import type { SettingsHeaderBridgeState } from './SystemSettingsPanel';
+import { ChronometerWideLauncher } from './ChronometerWideLauncher';
 import { TitleBrowserAdaptView } from './TitleBrowserAdaptView';
 import { TitleHelpView } from './TitleHelpView';
 import { TitleUiStyleViews } from './TitleUiStyleViews';
@@ -1453,6 +1455,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     [],
   );
 
+  const handleTutorialAction = React.useCallback((actionId: TutorialActionId) => {
+    setLogoMenuOpen(false);
+    setStyleDropdownOpen(false);
+    setSubmenuMoreOpen(false);
+    if (actionId === 'open_worlds') setActiveSubmenu('worlds');
+    else if (actionId === 'open_browser') setActiveSubmenu('browser');
+    else if (actionId === 'open_settings') setActiveSubmenu('settings');
+    else if (actionId === 'open_help') setActiveSubmenu('help');
+  }, []);
+
   useEffect(() => {
     saveSeedTiles(tiles);
   }, [tiles]);
@@ -1521,7 +1533,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   useEffect(() => {
     if (!logoMenuOpen && !styleDropdownOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-app-modal-portal="true"]')) return;
       if (logoMenuOpen && logoMenuRef.current && !logoMenuRef.current.contains(target)) {
         setLogoMenuOpen(false);
       }
@@ -1540,7 +1553,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   useEffect(() => {
     if (!submenuMoreOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (submenuMoreRef.current && !submenuMoreRef.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-app-modal-portal="true"]')) return;
+      if (submenuMoreRef.current && !submenuMoreRef.current.contains(target)) {
         setSubmenuMoreOpen(false);
       }
     };
@@ -1551,6 +1566,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-app-modal-portal="true"]')) return;
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
         if (logoMenuOpen) {
@@ -1950,7 +1966,42 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       </svg>
 
       {/* LEVEL 1: INTERACTIVE START DESKTOP (Zero 3D / Zero GPU Cost) */}
-      {activeSubmenu === null ? (
+      {activeSubmenu === null && densityMode === 'chronometer_wide' ? (
+        <div className="relative z-10 flex-1 min-h-0 w-full overflow-hidden">
+          <ChronometerWideLauncher
+            appearanceMode={appearanceMode}
+            onToggleAppearance={toggleAppearanceMode}
+            densityMode={densityMode}
+            onChangeDensityMode={setDensityMode}
+            planetTiles={planetTiles}
+            activePlanetTile={activePlanetTile}
+            planetConfigForLaunch={planetConfigForLaunch}
+            latestSave={latestSave}
+            saves={saves}
+            seedText={seedText}
+            isGenerating={isGenerating}
+            uiLayoutMode={uiLayoutMode}
+            gravityScale={gravityScale}
+            qualityTier={qualityTier}
+            qualityLabel={qualityLabelMap[qualityTier]}
+            gpuBackendName={gpuBackendName}
+            fullscreenMode={fullscreenMode}
+            onSelectPlanetTile={setSelectedPlanetId}
+            onChangeSeedText={(v) => {
+              setSeedText(v);
+              updateActivePlanetConfig({ seed: hashSeedString(v || '1') });
+            }}
+            onRandomSeed={handleRandomSeed}
+            onUpdatePlanetConfig={updateActivePlanetConfig}
+            onGenerateAndEnter={onGenerateAndEnter}
+            onLoadSaveSlot={onLoadSaveSlot}
+            onOpenSubmenu={setActiveSubmenu}
+            onChangeUiLayoutMode={onChangeUiLayoutMode}
+            onChangeGravityScale={onChangeGravityScale}
+            onToggleFullscreen={onToggleFullscreen}
+          />
+        </div>
+      ) : activeSubmenu === null ? (
         <div
           data-scrubber-dock={dockSide}
           data-jump-tracking={scrubberRailState.prefs.jumpTrackingMode}
@@ -2352,6 +2403,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                                 compact
                                 alwaysShowVersionLabel
                                 launchUrl={launchUrl}
+                                isLight={isLight}
+                                onTutorialAction={handleTutorialAction}
                               />
                               <PWAInstallButton
                                 compact
@@ -2641,6 +2694,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     compact
                     alwaysShowVersionLabel
                     launchUrl={launchUrl}
+                    isLight={isLight}
+                    onTutorialAction={handleTutorialAction}
                   />
                   <PWAInstallButton
                     compact
@@ -4280,6 +4335,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       compact
                       alwaysShowVersionLabel
                       launchUrl={launchUrl}
+                      isLight={isLight}
+                      onTutorialAction={handleTutorialAction}
                     />
                     <PWAInstallButton
                       compact
@@ -4312,7 +4369,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 </button>
               </section>
             </div>
-            ) : (
+            ) : densityMode !== 'chronometer_wide' ? (
               <TitleUiStyleViews
                 mode={densityMode}
                 appearanceMode={appearanceMode}
@@ -4354,7 +4411,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 onToggleFullscreen={onToggleFullscreen}
                 simplifyPrimaryTile={simplifyPrimaryTile}
               />
-            )}
+            ) : null}
 
             {/* Compact Persistent Footer Bar (Always Displays Version & PWA Install) */}
             <footer
@@ -4813,6 +4870,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                             compact
                             alwaysShowVersionLabel
                             launchUrl={launchUrl}
+                            isLight={isLight}
+                            onTutorialAction={handleTutorialAction}
                           />
                           <PWAInstallButton
                             compact
@@ -4900,6 +4959,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   compact
                   alwaysShowVersionLabel
                   launchUrl={launchUrl}
+                  isLight={isLight}
+                  onTutorialAction={handleTutorialAction}
                 />
                 <PWAInstallButton
                   compact
@@ -5859,7 +5920,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               />
             )}
 
-            {activeSubmenu === 'help' && <TitleHelpView appearanceMode={appearanceMode} dockSide={dockSide} />}
+            {activeSubmenu === 'help' && (
+              <TitleHelpView
+                appearanceMode={appearanceMode}
+                dockSide={dockSide}
+                onTutorialAction={handleTutorialAction}
+              />
+            )}
 
             {activeSubmenu !== 'settings' && (
               <BottomOverscrollSanctuary

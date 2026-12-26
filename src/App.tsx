@@ -172,6 +172,7 @@ import { SurveyPanel, SurveyPanelTab } from './components/SurveyPanel';
 import { MetabolismPanel, MetabolismPanelTab } from './components/MetabolismPanel';
 import { VoxelFieldLegend } from './components/VoxelFieldLegend';
 import {
+  DEFAULT_UI_LAYOUT_MODE,
   getLocomotionMeta,
   getUiLayoutLabel,
   NEXT_LOCOMOTION_MODE,
@@ -179,6 +180,13 @@ import {
   PlayerLocomotionMode,
   UiLayoutMode,
 } from './engine/locomotion';
+import {
+  ObservatoryBottomVernier,
+  ObservatoryCornerReticles,
+  ObservatoryLeftRail,
+  ObservatoryRightDrawer,
+  ObservatoryTopBar,
+} from './components/ObservatoryWidescreenShell';
 import { SporeHudOverlay } from './components/SporeHudOverlay';
 import {
   StudioMultiViewportOverlays,
@@ -572,9 +580,18 @@ export default function App() {
   const [workspaceDensity, setWorkspaceDensity] = useState<'compact' | 'standard'>(
     () => loadStoredPrefs().workspaceDensity ?? 'standard',
   );
-  const [uiLayoutMode, setUiLayoutMode] = useState<UiLayoutMode>(
-    () => loadStoredPrefs().uiLayoutMode ?? 'workstation',
-  );
+  const [uiLayoutMode, setUiLayoutMode] = useState<UiLayoutMode>(() => {
+    try {
+      const migrationKey = 'metabolism_ui_layout_observatory_v1';
+      if (typeof localStorage !== 'undefined' && !localStorage.getItem(migrationKey)) {
+        localStorage.setItem(migrationKey, '1');
+        return DEFAULT_UI_LAYOUT_MODE;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return loadStoredPrefs().uiLayoutMode ?? DEFAULT_UI_LAYOUT_MODE;
+  });
   const [buttonDisplayMode, setButtonDisplayMode] = useState<UiButtonDisplayMode>(() => {
     const stored = loadStoredPrefs();
     return resolveUiButtonDisplayMode(stored.buttonDisplayMode, stored.iconOnlyMode);
@@ -2841,6 +2858,7 @@ export default function App() {
     ) : null;
 
   const showHud = phase === 'playing' && !directorOpen && !browserAdapt.zenViewport;
+  const showObservatoryChrome = showHud && uiLayoutMode === 'observatory';
   const showWorkstationChrome = showHud && uiLayoutMode === 'workstation';
   const showDesktopWorkstationChrome = showWorkstationChrome && !isMobileUi;
   const showMobileWorkstationChrome = showWorkstationChrome && isMobileUi;
@@ -3222,6 +3240,16 @@ export default function App() {
         />
       )}
 
+      {showObservatoryChrome && (
+        <ObservatoryTopBar
+          activeTab={rightTab}
+          mapsOpen={mapsOpen}
+          onSelectTab={selectRightTab}
+          onToggleMaps={() => setMapsOpen((v) => !v)}
+          onPause={() => setPhase('paused')}
+        />
+      )}
+
       {showStudioProChrome && <StudioProTopChrome ctrl={studioCtrl} />}
 
       {showMobileWorkstationChrome && !isMobileLandscape && (
@@ -3287,6 +3315,22 @@ export default function App() {
               setDebugPickModeActive(true);
               setDebugInspectorOpen(true);
             }}
+          />
+        )}
+
+        {showObservatoryChrome && (
+          <ObservatoryLeftRail
+            tools={allTools}
+            activeTool={activeTool}
+            config={config}
+            canUndo={telemetry.canUndo}
+            canRedo={telemetry.canRedo}
+            onSelectTool={handleSelectTool}
+            onUpdateConfig={handleUpdateConfig}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onClearWater={handleClearWater}
+            onOpenStudio={() => selectRightTab('studio')}
           />
         )}
 
@@ -3444,27 +3488,31 @@ export default function App() {
                   isDirectorProgramPinned && directorProgramRect
                     ? 'contents'
                     : `relative shrink-0 bg-[#03050a] ${
-                        showStudioProChrome && !studioCtrl.viewportFrameRect.isFill
-                          ? 'border border-sky-500/45 shadow-[0_0_0_1px_rgba(56,189,248,0.16)]'
-                          : 'border border-slate-800/60'
+                        showObservatoryChrome
+                          ? 'w-full h-full'
+                          : showStudioProChrome && !studioCtrl.viewportFrameRect.isFill
+                            ? 'border border-sky-500/45 shadow-[0_0_0_1px_rgba(56,189,248,0.16)]'
+                            : 'border border-slate-800/60'
                       }`
                 }
                 style={
                   isDirectorProgramPinned && directorProgramRect
                     ? undefined
-                    : showStudioProChrome && !isMobileUi
-                      ? studioCtrl.viewportFrameRect.width > 0
-                        ? {
-                            width: `${studioCtrl.viewportFrameRect.width}px`,
-                            height: `${studioCtrl.viewportFrameRect.height}px`,
-                          }
-                        : { width: '100%', height: '100%' }
-                      : stageSquarePx > 0
-                        ? {
-                            width: `${stageSquarePx}px`,
-                            height: `${stageSquarePx}px`,
-                          }
-                        : { width: '100%', height: '100%' }
+                    : showObservatoryChrome || uiLayoutMode === 'observatory'
+                      ? { width: '100%', height: '100%' }
+                      : showStudioProChrome && !isMobileUi
+                        ? studioCtrl.viewportFrameRect.width > 0
+                          ? {
+                              width: `${studioCtrl.viewportFrameRect.width}px`,
+                              height: `${studioCtrl.viewportFrameRect.height}px`,
+                            }
+                          : { width: '100%', height: '100%' }
+                        : stageSquarePx > 0
+                          ? {
+                              width: `${stageSquarePx}px`,
+                              height: `${stageSquarePx}px`,
+                            }
+                          : { width: '100%', height: '100%' }
                 }
               >
                 <div
@@ -3622,6 +3670,20 @@ export default function App() {
           </RightInspectorDock>
         )}
 
+        {showObservatoryChrome && <ObservatoryCornerReticles />}
+
+        {showObservatoryChrome && (
+          <ObservatoryRightDrawer
+            activeTab={rightTab}
+            uiLayoutMode={uiLayoutMode}
+            onSelectTab={selectRightTab}
+            onClose={() => setRightTab(null)}
+            onChangeUiLayoutMode={handleChangeUiLayoutMode}
+          >
+            {renderActiveInspectorContent()}
+          </ObservatoryRightDrawer>
+        )}
+
         {showStudioProChrome && (
           <StudioProRightDock
             ctrl={studioCtrl}
@@ -3631,6 +3693,19 @@ export default function App() {
           />
         )}
       </div>
+
+      {showObservatoryChrome && (
+        <ObservatoryBottomVernier
+          telemetry={telemetry}
+          locomotionMode={config.locomotionMode}
+          uiLayoutMode={uiLayoutMode}
+          onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
+          onOpenSeedModal={() => setSeedModalOpen(true)}
+          onToggleDirector={() => setDirectorOpen((v) => !v)}
+          onCycleLayout={() => handleChangeUiLayoutMode(NEXT_UI_LAYOUT_MODE[uiLayoutMode])}
+          onToggleMaps={() => setMapsOpen((v) => !v)}
+        />
+      )}
 
       {showDesktopWorkstationChrome && (
         <BottomParameterBench

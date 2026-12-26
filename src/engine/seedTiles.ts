@@ -682,6 +682,7 @@ export const START_COLOR_BLOCK_THEMES: ReadonlyArray<StartColorBlockTheme> = [
 ];
 
 export type TitleStartDensityMode =
+  | 'chronometer_wide'
   | 'minimal'
   | 'dense'
   | 'orbital_glass'
@@ -728,6 +729,13 @@ export interface TitleUiStyleSpec {
 }
 
 export const TITLE_UI_STYLE_SPECS: ReadonlyArray<TitleUiStyleSpec> = [
+  {
+    id: 'chronometer_wide',
+    label: '天文台精密宽屏',
+    shortLabel: '天文台宽屏',
+    desc: '瑞士钟表与天文台星图仪宽幅分栏，黄铜发丝刻度与横向标本序列',
+    accentHex: '#c8a96e',
+  },
   {
     id: 'minimal',
     label: '极简色块',
@@ -830,8 +838,9 @@ export const COSMIC_FIVE_UI_STYLE_IDS: ReadonlyArray<TitleStartDensityMode> = [
   'astronomical_codex',
 ];
 
-export const DEFAULT_TITLE_DENSITY_MODE: TitleStartDensityMode = 'minimal';
+export const DEFAULT_TITLE_DENSITY_MODE: TitleStartDensityMode = 'chronometer_wide';
 const TITLE_DENSITY_STORAGE_KEY = 'metabolism_title_density_mode_v1';
+const TITLE_DENSITY_MIGRATION_KEY = 'metabolism_title_density_chronometer_v1';
 
 const VALID_TITLE_DENSITY_SET = new Set<string>(
   TITLE_UI_STYLE_SPECS.map((s) => s.id),
@@ -840,6 +849,11 @@ const VALID_TITLE_DENSITY_SET = new Set<string>(
 export function loadTitleDensityMode(): TitleStartDensityMode {
   try {
     if (typeof localStorage === 'undefined') return DEFAULT_TITLE_DENSITY_MODE;
+    if (!localStorage.getItem(TITLE_DENSITY_MIGRATION_KEY)) {
+      localStorage.setItem(TITLE_DENSITY_MIGRATION_KEY, '1');
+      localStorage.setItem(TITLE_DENSITY_STORAGE_KEY, DEFAULT_TITLE_DENSITY_MODE);
+      return DEFAULT_TITLE_DENSITY_MODE;
+    }
     const raw = localStorage.getItem(TITLE_DENSITY_STORAGE_KEY);
     return raw && VALID_TITLE_DENSITY_SET.has(raw)
       ? (raw as TitleStartDensityMode)
@@ -852,6 +866,7 @@ export function loadTitleDensityMode(): TitleStartDensityMode {
 export function saveTitleDensityMode(mode: TitleStartDensityMode): void {
   try {
     if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(TITLE_DENSITY_MIGRATION_KEY, '1');
     localStorage.setItem(TITLE_DENSITY_STORAGE_KEY, mode);
   } catch {
     // Ignore storage quota errors

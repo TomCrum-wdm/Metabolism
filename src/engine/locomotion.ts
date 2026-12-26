@@ -1,5 +1,7 @@
 export type PlayerLocomotionMode = 'walk_jetpack' | 'vector_flight' | 'xyz_ortho';
-export type UiLayoutMode = 'workstation' | 'spore' | 'studio_pro';
+export type UiLayoutMode = 'observatory' | 'workstation' | 'spore' | 'studio_pro';
+
+export const DEFAULT_UI_LAYOUT_MODE: UiLayoutMode = 'observatory';
 
 export const UI_LAYOUT_MODE_META: ReadonlyArray<{
   id: UiLayoutMode;
@@ -7,6 +9,12 @@ export const UI_LAYOUT_MODE_META: ReadonlyArray<{
   shortLabel: string;
   desc: string;
 }> = [
+  {
+    id: 'observatory',
+    label: '天文台宽屏',
+    shortLabel: '天文台',
+    desc: '全幅宽屏视口、极细黄铜刻度顶栏与可折叠精密侧边面板',
+  },
   {
     id: 'workstation',
     label: '工程工作台',
@@ -28,13 +36,14 @@ export const UI_LAYOUT_MODE_META: ReadonlyArray<{
 ];
 
 export const NEXT_UI_LAYOUT_MODE: Record<UiLayoutMode, UiLayoutMode> = {
+  observatory: 'workstation',
   workstation: 'spore',
   spore: 'studio_pro',
-  studio_pro: 'workstation',
+  studio_pro: 'observatory',
 };
 
 export function getUiLayoutLabel(mode: UiLayoutMode): string {
-  return UI_LAYOUT_MODE_META.find((m) => m.id === mode)?.label ?? '工程工作台';
+  return UI_LAYOUT_MODE_META.find((m) => m.id === mode)?.label ?? '天文台宽屏';
 }
 
 export interface LocomotionModeMeta {

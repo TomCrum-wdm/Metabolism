@@ -205,15 +205,43 @@ export const PerformanceMonitorSection: React.FC<PerformanceMonitorSectionProps>
           <div className="truncate" title={backendInfo.adapterLabel}>
             适配器: <span className="text-white">{backendInfo.adapterLabel}</span>
           </div>
-          <div className="truncate">
-            GPU 计时:{' '}
-            <span
-              className={
-                backendInfo.gpuTimestampSupported ? 'text-emerald-300' : 'text-amber-300'
-              }
-            >
-              {backendInfo.gpuTimestampSupported ? '硬件时间戳已开启' : '驱动未开放'}
+          <div className="flex items-center justify-between gap-1 min-w-0">
+            <span className="truncate">
+              GPU 计时:{' '}
+              <span
+                className={
+                  !backendInfo.gpuTimestampSupported
+                    ? 'text-amber-300'
+                    : config?.gpuTimestampPollingEnabled
+                      ? 'text-emerald-300'
+                      : 'text-slate-300'
+                }
+              >
+                {!backendInfo.gpuTimestampSupported
+                  ? '驱动未开放'
+                  : config?.gpuTimestampPollingEnabled
+                    ? '实时采样中'
+                    : '按需开启'}
+              </span>
             </span>
+            {backendInfo.gpuTimestampSupported && onUpdateConfig && (
+              <button
+                type="button"
+                data-testid="toggle-gpu-timestamp-polling"
+                onClick={() =>
+                  onUpdateConfig({
+                    gpuTimestampPollingEnabled: !config?.gpuTimestampPollingEnabled,
+                  })
+                }
+                className={`px-1.5 py-0.5 text-[9px] rounded-xs border transition-colors cursor-pointer shrink-0 ${
+                  config?.gpuTimestampPollingEnabled
+                    ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-200 hover:bg-emerald-900/60'
+                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                {config?.gpuTimestampPollingEnabled ? '关闭' : '开启'}
+              </button>
+            )}
           </div>
           <div>
             画布分辨率:{' '}
@@ -263,16 +291,20 @@ export const PerformanceMonitorSection: React.FC<PerformanceMonitorSectionProps>
             </span>
           </div>
           <div className={`text-sm font-semibold mt-0.5 ${gpuToneClass}`}>
-            {perf.gpuTimeMs !== null
-              ? `${perf.gpuTimeMs.toFixed(2)} ms`
-              : backendInfo.gpuTimestampSupported
-                ? '采样中...'
-                : '无硬件时间戳'}
+            {!config?.gpuTimestampPollingEnabled && backendInfo.gpuTimestampSupported
+              ? '按需关闭'
+              : perf.gpuTimeMs !== null
+                ? `${perf.gpuTimeMs.toFixed(2)} ms`
+                : backendInfo.gpuTimestampSupported
+                  ? '采样中...'
+                  : '无硬件时间戳'}
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5 truncate" title={backendInfo.gpuTimestampSource}>
-            {perf.gpuTimeLastMs !== null
-              ? `最新 ${perf.gpuTimeLastMs.toFixed(2)}ms · ${backendInfo.gpuTimestampSource}`
-              : `CPU 提交 ${perf.renderSubmitMs.toFixed(2)}ms`}
+            {!config?.gpuTimestampPollingEnabled && backendInfo.gpuTimestampSupported
+              ? '默认关闭以避免同步停顿'
+              : perf.gpuTimeLastMs !== null
+                ? `最新 ${perf.gpuTimeLastMs.toFixed(2)}ms · ${backendInfo.gpuTimestampSource}`
+                : `CPU 提交 ${perf.renderSubmitMs.toFixed(2)}ms`}
           </div>
         </div>
 

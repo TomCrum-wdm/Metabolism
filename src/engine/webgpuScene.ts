@@ -629,6 +629,7 @@ export interface SandboxConfig {
   gpuVoxelPipelineEnabled?: boolean;
   gpuMultiphaseFluidEnabled?: boolean;
   fluidGeoCouplingEnabled?: boolean;
+  gpuTimestampPollingEnabled?: boolean;
   magmaInjectionTempK?: number;
   fluidPressureScale?: number;
   mouseSensitivity?: number;
@@ -670,18 +671,9 @@ export interface SandboxConfig {
 }
 
 function detectSoftwareRenderer(): boolean {
-  try {
-    const c = document.createElement('canvas');
-    const gl = c.getContext('webgl2');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-  } catch {
-    return false;
-  }
+  // Do not probe WebGL2 to guess WebGPU capability: missing/emulated WebGL2 causes false software
+  // downgrades that throttle the frame loop to ~12 FPS and disable hardware compute pipelines.
+  return false;
 }
 
 const BOX_EDGES: ReadonlyArray<[number, number, number, number, number, number]> = [
@@ -1563,6 +1555,7 @@ export class PlanetarySandboxEngine {
     fluidSmoothScale: 1.0,
     renderResolutionScale: DEFAULT_RENDER_RESOLUTION_SCALE,
     adaptiveResolutionEnabled: true,
+    gpuTimestampPollingEnabled: false,
     ddaMaxSteps: DEFAULT_DDA_MAX_STEPS,
     ddaDensityThreshold: DEFAULT_DDA_DENSITY_THRESHOLD,
     voxelEdgeWidth: DEFAULT_VOXEL_EDGE_WIDTH,
@@ -2008,7 +2001,7 @@ export class PlanetarySandboxEngine {
     let adapterArchitecture = '';
     let fallbackProbeReason = '';
     let maxTextureDim = 8192;
-    let isSoftwareAdapter = this.isSoftware;
+    let isSoftwareAdapter = false;
 
     if (isWebGPUBackend) {
       const devInfo = backendObj?.device?.adapterInfo;
@@ -2020,7 +2013,7 @@ export class PlanetarySandboxEngine {
       if (backendObj?.device?.limits?.maxTextureDimension2D) {
         maxTextureDim = backendObj.device.limits.maxTextureDimension2D;
       }
-      if ((!devInfo || !adapterLabel) && navGpu?.requestAdapter) {
+      if (navGpu?.requestAdapter) {
         try {
           const adapter = await navGpu.requestAdapter({ powerPreference: 'high-performance' });
           if (adapter?.info) {
@@ -2082,6 +2075,7 @@ export class PlanetarySandboxEngine {
       }
     }
 
+    this.isSoftware = isSoftwareAdapter;
     this.backendDiagnostic = classifyBackendDiagnostic({
       isWebGPUBackend,
       navigatorGpuAvailable,
@@ -19133,38 +19127,9 @@ export class PlanetarySandboxEngine {
 
   private scheduleNextFrame(): void {
     if (this.isDisposed) return;
-    if (this.isSoftware) {
-      const backendAny = this.renderer?.backend as
-        | { gl?: WebGL2RenderingContext }
-        | undefined;
-      const gl = backendAny?.gl;
-      if (gl && typeof gl.fenceSync === 'function') {
-        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-        gl.flush();
-        const poll = () => {
-          if (this.isDisposed) {
-            if (sync) gl.deleteSync(sync);
-            return;
-          }
-          const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
-          if (state === gl.UNSIGNALED) {
-            this.timerHandle = window.setTimeout(poll, 6);
-          } else {
-            if (sync) gl.deleteSync(sync);
-            this.timerHandle = window.setTimeout(() => {
-              this.frameHandle = requestAnimationFrame(this.tick);
-            }, 75);
-          }
-        };
-        this.timerHandle = window.setTimeout(poll, 6);
-        return;
-      }
-      this.timerHandle = window.setTimeout(() => {
-        this.frameHandle = requestAnimationFrame(this.tick);
-      }, 80);
-    } else {
-      this.frameHandle = requestAnimationFrame(this.tick);
-    }
+    // Always pace the main loop with native display-synced requestAnimationFrame.
+    // Never inject artificial setTimeout(80) sleeps or blocking fenceSync polling loops.
+    this.frameHandle = requestAnimationFrame(this.tick);
   }
 
   private tick = (): void => {
@@ -20205,6 +20170,7 @@ export class PlanetarySandboxEngine {
 
   private pollGpuTimestamps(): void {
     if (
+      !this.config.gpuTimestampPollingEnabled ||
       !this.backendDiagnostic.gpuTimestampSupported ||
       this.gpuTimestampInFlight ||
       this.isOfflineRendering ||

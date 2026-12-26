@@ -465,12 +465,22 @@ import {
 } from './fractalPlanetRaymarch';
 import { uniform, vec3 } from 'three/tsl';
 import {
+  APP_RELEASE_NOTES,
   compareSemver,
   DEFAULT_APP_VERSION,
   evaluateVersionComparison,
+  getCurrentReleaseNote,
   getNextSequentialVersion,
+  getReleaseNoteForVersion,
   parseRemoteVersionInfo,
 } from './appVersion';
+import {
+  BEGINNER_TUTORIAL_STEPS,
+  clampBeginnerTutorialStepIndex,
+  loadBeginnerTutorialState,
+  markBeginnerTutorialCompleted,
+  resetBeginnerTutorialState,
+} from './beginnerTutorial';
 import {
   ARCH_EDGE_DEFS,
   ARCH_MODULE_DEFS,
@@ -4481,13 +4491,52 @@ test('AppVersion comparison & remote version manifest parsing handle semver, bui
   });
 
   // 4. Sequential versioning increments patch step by step
-  assert.equal(DEFAULT_APP_VERSION, '0.1.6');
+  assert.equal(DEFAULT_APP_VERSION, '0.1.7');
+  assert.equal(getNextSequentialVersion('0.1.6'), '0.1.7');
   assert.equal(getNextSequentialVersion('0.1.5'), '0.1.6');
   assert.equal(getNextSequentialVersion('0.1.4'), '0.1.5');
   assert.equal(getNextSequentialVersion('0.1.3'), '0.1.4');
   assert.equal(getNextSequentialVersion('0.1.0'), '0.1.1');
   assert.equal(getNextSequentialVersion('v0.1.1'), '0.1.2');
   assert.ok(compareSemver(getNextSequentialVersion('0.1.0'), '0.1.0') > 0);
+
+  // 5. Built-in release notes cover every release strictly descending and include current version
+  assert.ok(APP_RELEASE_NOTES.length >= 7);
+  assert.equal(APP_RELEASE_NOTES[0].version, DEFAULT_APP_VERSION);
+  assert.equal(getCurrentReleaseNote().version, DEFAULT_APP_VERSION);
+  assert.equal(getReleaseNoteForVersion('v0.1.5')?.version, '0.1.5');
+  for (let i = 0; i < APP_RELEASE_NOTES.length; i++) {
+    const entry = APP_RELEASE_NOTES[i];
+    assert.ok(entry.title.trim().length > 0);
+    assert.ok(entry.summary.trim().length > 0);
+    assert.ok(entry.highlights.length >= 2);
+    if (i > 0) {
+      assert.ok(
+        compareSemver(APP_RELEASE_NOTES[i - 1].version, entry.version) > 0,
+        `Expected ${APP_RELEASE_NOTES[i - 1].version} > ${entry.version}`,
+      );
+    }
+  }
+
+  // 6. Beginner tutorial curriculum and step index clamping
+  assert.ok(BEGINNER_TUTORIAL_STEPS.length >= 5);
+  BEGINNER_TUTORIAL_STEPS.forEach((step, idx) => {
+    assert.equal(step.stepNum, String(idx + 1).padStart(2, '0'));
+    assert.ok(step.title.trim().length > 0);
+    assert.ok(step.summary.trim().length > 0);
+    assert.ok(step.bullets.length >= 3);
+    assert.ok(step.tip.trim().length > 0);
+  });
+  assert.equal(clampBeginnerTutorialStepIndex(-2), 0);
+  assert.equal(clampBeginnerTutorialStepIndex(Number.NaN), 0);
+  assert.equal(clampBeginnerTutorialStepIndex(99), BEGINNER_TUTORIAL_STEPS.length - 1);
+  const completedState = markBeginnerTutorialCompleted(4);
+  assert.equal(completedState.completed, true);
+  assert.equal(completedState.lastStepIndex, 4);
+  const resetState = resetBeginnerTutorialState();
+  assert.equal(resetState.completed, false);
+  assert.equal(resetState.lastStepIndex, 0);
+  assert.equal(loadBeginnerTutorialState().completed, false);
 });
 
 test('Companion Suite: KidSafeGuard, Parent Math Gate, Spherical Geo-Treasure Radar, Presets, Quiz & Badges', () => {
@@ -6491,8 +6540,8 @@ test('Main title launcher defers 3D initialization cleanly and exposes focused p
     },
   };
   try {
-    assert.equal(DEFAULT_TITLE_DENSITY_MODE, 'minimal');
-    assert.equal(loadTitleDensityMode(), 'minimal');
+    assert.equal(DEFAULT_TITLE_DENSITY_MODE, 'chronometer_wide');
+    assert.equal(loadTitleDensityMode(), 'chronometer_wide');
     saveTitleDensityMode('dense');
     assert.equal(loadTitleDensityMode(), 'dense');
     saveTitleDensityMode('minimal');
@@ -6867,11 +6916,12 @@ test('RenderStyle controls: terrain isosurface algorithms, fluid surface modes, 
 });
 
 test('StudioPro Hybrid Office+CAD Workspace: 3-mode layout transitions, 6 multi-discipline presets, manual quick favorites & persistence', () => {
-  // 1. All 3 UI layout modes preserve cycle & labels cleanly
-  assert.equal(UI_LAYOUT_MODE_META.length, 3);
+  // 1. All 4 UI layout modes preserve cycle & labels cleanly
+  assert.equal(UI_LAYOUT_MODE_META.length, 4);
+  assert.equal(NEXT_UI_LAYOUT_MODE.observatory, 'workstation');
   assert.equal(NEXT_UI_LAYOUT_MODE.workstation, 'spore');
   assert.equal(NEXT_UI_LAYOUT_MODE.spore, 'studio_pro');
-  assert.equal(NEXT_UI_LAYOUT_MODE.studio_pro, 'workstation');
+  assert.equal(NEXT_UI_LAYOUT_MODE.studio_pro, 'observatory');
   assert.ok(getUiLayoutLabel('studio_pro').includes('融合工坊'));
 
   // 2. All 7 workspace discipline presets (游戏, 建模, 渲染, 视频, 地质, 代谢, 宇宙) resolve cleanly
@@ -8362,15 +8412,15 @@ test('Genuine multi-viewpoint compound eye lattice, parallax poses, atlas packin
 });
 
 test('Start screen 12 UI design styles & unified independent Light/Dark appearance persistence', () => {
-  assert.equal(TITLE_UI_STYLE_SPECS.length, 12);
+  assert.equal(TITLE_UI_STYLE_SPECS.length, 13);
   assert.equal(NEW_FIVE_UI_STYLE_IDS.length, 5);
   assert.equal(COSMIC_FIVE_UI_STYLE_IDS.length, 5);
   assert.equal(DEFAULT_TITLE_APPEARANCE_MODE, 'dark');
 
   const ids = new Set(TITLE_UI_STYLE_SPECS.map((s) => s.id));
   const shortLabels = new Set(TITLE_UI_STYLE_SPECS.map((s) => s.shortLabel));
-  assert.equal(ids.size, 12);
-  assert.equal(shortLabels.size, 12);
+  assert.equal(ids.size, 13);
+  assert.equal(shortLabels.size, 13);
 
   for (const styleId of [...NEW_FIVE_UI_STYLE_IDS, ...COSMIC_FIVE_UI_STYLE_IDS]) {
     assert.ok(ids.has(styleId), `Missing style id ${styleId}`);

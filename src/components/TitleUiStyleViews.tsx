@@ -39,7 +39,7 @@ import { PlanetPreviewDisc } from './DesktopLiveTileCard';
 import { TitleUiStyleViewsCosmic } from './TitleUiStyleViewsCosmic';
 
 export interface TitleUiStyleRenderProps {
-  mode: Exclude<TitleStartDensityMode, 'minimal' | 'dense'>;
+  mode: Exclude<TitleStartDensityMode, 'chronometer_wide' | 'minimal' | 'dense'>;
   appearanceMode: TitleAppearanceMode;
   dockSide?: ScrubberDockSide;
   saves: PlanetSaveSummary[];

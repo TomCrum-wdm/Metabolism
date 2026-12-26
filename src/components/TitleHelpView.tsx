@@ -2,16 +2,21 @@ import React, { useState } from 'react';
 import {
   Camera,
   Compass,
+  GraduationCap,
   Hammer,
   HelpCircle,
+  History,
   Keyboard,
   MousePointerClick,
 } from 'lucide-react';
 
+import { APP_RELEASE_NOTES, CURRENT_VERSION_INFO } from '../engine/appVersion';
+import { loadBeginnerTutorialState, TutorialActionId } from '../engine/beginnerTutorial';
 import { TitleAppearanceMode } from '../engine/seedTiles';
 import { ScrubberDockSide } from '../engine/customScrollbar';
+import { BeginnerTutorialModal } from './BeginnerTutorialModal';
 
-type HelpTopic = 'all' | 'camera' | 'radial' | 'sculpt' | 'shortcuts';
+type HelpTopic = 'all' | 'camera' | 'radial' | 'sculpt' | 'shortcuts' | 'changelog';
 
 interface ShortcutRow {
   keys: string;
@@ -34,11 +39,15 @@ const SHORTCUT_ROWS: ReadonlyArray<ShortcutRow> = [
 export const TitleHelpView: React.FC<{
   appearanceMode?: TitleAppearanceMode;
   dockSide?: ScrubberDockSide;
+  onTutorialAction?: (actionId: TutorialActionId) => void;
 }> = ({
   appearanceMode = 'dark',
   dockSide = 'top',
+  onTutorialAction,
 }) => {
   const [topic, setTopic] = useState<HelpTopic>('all');
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [tutorialState, setTutorialState] = useState(() => loadBeginnerTutorialState());
   const isLight = appearanceMode === 'light';
   const isRightDock = dockSide === 'right';
   const edgeMarginCls = isRightDock ? 'ml-auto mr-0' : dockSide === 'left' ? 'mr-auto ml-0' : 'mx-auto';
@@ -79,7 +88,7 @@ export const TitleHelpView: React.FC<{
         </div>
 
         <div
-          className={`flex items-center gap-1 p-1 rounded-xs border ${
+          className={`flex flex-wrap items-center gap-1 p-1 rounded-xs border ${
             isLight ? 'border-slate-300 bg-white' : 'border-slate-800 bg-[#0b111e]'
           }`}
         >
@@ -90,6 +99,7 @@ export const TitleHelpView: React.FC<{
               { id: 'radial', label: '径向圆盘' },
               { id: 'sculpt', label: '雕刻与流体' },
               { id: 'shortcuts', label: '快捷键' },
+              { id: 'changelog', label: '版本更新内容' },
             ] as const
           ).map((item) => (
             <button
@@ -110,6 +120,63 @@ export const TitleHelpView: React.FC<{
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Interactive Beginner Tutorial Quick Launch Banner */}
+      <div
+        className={`rounded-sm border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+          isLight
+            ? 'border-sky-300 bg-sky-50/90 text-slate-900'
+            : 'border-cyan-500/45 bg-[#091528] text-slate-100'
+        }`}
+      >
+        <div className="flex items-start gap-2.5 min-w-0">
+          <span
+            className={`w-8 h-8 rounded-xs border flex items-center justify-center shrink-0 ${
+              isLight
+                ? 'border-sky-300 bg-white text-sky-700'
+                : 'border-cyan-400/50 bg-cyan-950/70 text-cyan-300'
+            }`}
+          >
+            <GraduationCap className="w-4 h-4" />
+          </span>
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-display text-sm font-bold">
+                交互式新手引导教程（5 步上手）
+              </span>
+              <span
+                className={`font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-xs border ${
+                  tutorialState.completed
+                    ? isLight
+                      ? 'border-emerald-300 bg-emerald-100 text-emerald-800'
+                      : 'border-emerald-500/50 bg-emerald-950/60 text-emerald-300'
+                    : isLight
+                      ? 'border-amber-300 bg-amber-100 text-amber-900'
+                      : 'border-amber-400/50 bg-amber-950/60 text-amber-200'
+                }`}
+              >
+                {tutorialState.completed ? '已完成学习' : '新手推荐'}
+              </span>
+            </div>
+            <p className={`text-xs leading-snug ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+              循序讲解零负载开局生成、精密进度条三模式滚动、相机微距操控、多相流体与径向圆盘。
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          data-testid="help-open-tutorial-btn"
+          onClick={() => setTutorialOpen(true)}
+          className={`h-8 px-3.5 rounded-xs border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+            isLight
+              ? 'border-sky-700 bg-sky-600 hover:bg-sky-700 text-white'
+              : 'border-cyan-400 bg-cyan-600/85 hover:bg-cyan-500 text-white'
+          }`}
+        >
+          <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+          <span>{tutorialState.completed ? '重温新手教程' : '开始新手教程'}</span>
+        </button>
       </div>
 
       {/* Help Grid */}
@@ -295,6 +362,89 @@ export const TitleHelpView: React.FC<{
           </div>
         </div>
       )}
+
+      {/* Built-in Version Release History */}
+      {showSection('changelog') && (
+        <div
+          data-scrub-section="06·更新日志"
+          className={`rounded-sm border overflow-hidden ${
+            isLight ? 'border-slate-300 bg-white shadow-xs' : 'border-slate-800 bg-[#0b111e]'
+          }`}
+        >
+          <div
+            className={`px-4 py-2.5 border-b flex items-center justify-between gap-2 ${
+              isLight ? 'border-slate-200' : 'border-slate-800'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <span
+                data-jump-left-anchor="true"
+                className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+              >
+                06
+              </span>
+              <History className={`w-4 h-4 shrink-0 ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`} />
+              <h3 className={headingClass}>
+                内置版本更新内容（v{CURRENT_VERSION_INFO.version}）
+              </h3>
+            </div>
+            <span className={`font-mono-tabular text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+              共 {APP_RELEASE_NOTES.length} 个版本
+            </span>
+          </div>
+          <div className={`divide-y ${isLight ? 'divide-slate-200' : 'divide-slate-800/70'}`}>
+            {APP_RELEASE_NOTES.map((entry) => {
+              const isCurrent = entry.version === CURRENT_VERSION_INFO.version;
+              return (
+                <div key={entry.version} className="px-4 py-3 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`font-mono-tabular text-[11px] font-bold px-1.5 py-0.5 rounded-xs border ${
+                          isCurrent
+                            ? isLight
+                              ? 'border-sky-700 bg-sky-600 text-white'
+                              : 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                            : isLight
+                              ? 'border-slate-300 bg-slate-100 text-slate-800'
+                              : 'border-slate-700 bg-slate-900 text-slate-300'
+                        }`}
+                      >
+                        v{entry.version}
+                      </span>
+                      <span className={strongClass}>{entry.title}</span>
+                    </div>
+                    <span className={`font-mono-tabular text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                      {entry.date}
+                    </span>
+                  </div>
+                  <p className={`text-xs ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                    {entry.summary}
+                  </p>
+                  <ul className={`space-y-1 text-[11.5px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                    {entry.highlights.map((hl) => (
+                      <li key={hl} className="flex items-start gap-1.5">
+                        <span className={isLight ? 'text-sky-700' : 'text-cyan-400'}>•</span>
+                        <span>{hl}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <BeginnerTutorialModal
+        open={tutorialOpen}
+        isLight={isLight}
+        onAction={onTutorialAction}
+        onClose={() => {
+          setTutorialOpen(false);
+          setTutorialState(loadBeginnerTutorialState());
+        }}
+      />
     </div>
   );
 };

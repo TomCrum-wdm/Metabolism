@@ -54,6 +54,7 @@ import { buildRenderQualityConfig, RayTracingMode } from '../engine/renderQualit
 import { PlanetToolDef } from '../engine/toolRegistry';
 import { MATERIAL_NAMES } from '../engine/voxelPlanet';
 import { SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
+import { FullArtUiIcon, POINTER_PRESET_FULL_ART_MAP } from './FullArtUiIcon';
 
 export function PointerPresetIcon({
   presetId,
@@ -62,30 +63,49 @@ export function PointerPresetIcon({
   presetId: PointerPresetId;
   className?: string;
 }): React.ReactElement {
+  let fallback: React.ReactElement;
   switch (presetId) {
     case 'ui_cursor':
-      return <MousePointer2 className={className} />;
+      fallback = <MousePointer2 className={className} />;
+      break;
     case 'browser_native':
-      return <MousePointer className={className} />;
+      fallback = <MousePointer className={className} />;
+      break;
     case 'camera_orbit':
     case 'camera_focus':
-      return <Camera className={className} />;
+      fallback = <Camera className={className} />;
+      break;
     case 'destroy_blast':
-      return <Flame className={className} />;
+      fallback = <Flame className={className} />;
+      break;
     case 'destroy_cosmic':
-      return <Crosshair className={className} />;
+      fallback = <Crosshair className={className} />;
+      break;
     case 'survey_probe':
-      return <Compass className={className} />;
+      fallback = <Compass className={className} />;
+      break;
     case 'create_sculpt':
-      return <Hammer className={className} />;
+      fallback = <Hammer className={className} />;
+      break;
     case 'cosmos_astro':
-      return <Orbit className={className} />;
+      fallback = <Orbit className={className} />;
+      break;
     case 'debug_inspector':
-      return <Terminal className={className} />;
+      fallback = <Terminal className={className} />;
+      break;
     case 'auto_tool':
     default:
-      return <Sparkles className={className} />;
+      fallback = <Sparkles className={className} />;
+      break;
   }
+
+  return (
+    <FullArtUiIcon
+      id={POINTER_PRESET_FULL_ART_MAP[presetId] ?? 'ui_ptr_auto_tool'}
+      fallback={fallback}
+      className={className}
+    />
+  );
 }
 
 interface PointerSelectorPopoverProps {

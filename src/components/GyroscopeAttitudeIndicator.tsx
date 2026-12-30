@@ -22,6 +22,7 @@ import {
   GyroscopeStyleId,
   resolveGyroscopeStyle,
 } from '../engine/cameraMath';
+import { useHelperContextReveal } from './CameraHelperWidgets';
 
 export interface GyroscopeAttitudeIndicatorProps {
   pitchDeg: number;
@@ -99,6 +100,8 @@ export const GyroscopeAttitudeIndicator: React.FC<GyroscopeAttitudeIndicatorProp
 }) => {
   const clipId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const { menuOpen, setMenuOpen, cancelLongPress, bindLongPress } =
+    useHelperContextReveal(rootRef);
   const activeStyle = resolveGyroscopeStyle(styleId);
 
   const handleDragStart = (e: React.PointerEvent<HTMLElement>) => {
@@ -652,232 +655,172 @@ export const GyroscopeAttitudeIndicator: React.FC<GyroscopeAttitudeIndicatorProp
     );
   };
 
-  if (minimalMode) {
-    return (
-      <div
-        ref={rootRef}
-        data-testid="gyroscope-attitude-hud"
-        data-gyro-style={activeStyle}
-        data-gyro-minimal="true"
-        data-ui-viewport-shield="true"
-        onPointerDown={handleDragStart}
-        className={`pointer-events-auto select-none rounded-sm border bg-[#060a14]/78 backdrop-blur-xs shadow-lg text-slate-100 px-1.5 pt-1 pb-1.5 cursor-grab active:cursor-grabbing ${
-          isInverted ? 'border-violet-400/75' : 'border-slate-700/75'
-        }`}
-        style={{ touchAction: 'none' }}
-      >
-        {/* Ultra-compact top bar: Drag grip + degree + expand + close */}
-        <div className="flex items-center justify-between gap-1 pb-1 text-[9px] font-mono-tabular leading-none">
-          <div
-            data-testid="gyro-drag-handle"
-            onDoubleClick={(e) => {
-              e.stopPropagation();
-              onPositionChange?.(null);
-            }}
-            title="拖拽移动俯仰指示器位置 · 双击重置默认角落"
-            className="flex items-center gap-0.5 text-slate-400 hover:text-slate-200 cursor-grab active:cursor-grabbing"
-          >
-            <GripHorizontal className="w-2.5 h-2.5 shrink-0" />
-            <span data-testid="gyro-pitch-deg" className={`font-semibold tabular-nums ${stateColor}`}>
-              {pitchDeg >= 0 ? '+' : ''}
-              {pitchDeg.toFixed(0)}°
-            </span>
-          </div>
-          <div className="flex items-center gap-0.5 shrink-0">
-            {onChangeStyle && (
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="gyro-cycle-style-btn"
-                title={`切换陀螺仪样式 (当前: ${activeStyleMeta.label})`}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.currentTarget.blur();
-                  onChangeStyle(getNextGyroscopeStyle(activeStyle));
-                }}
-                className="w-4 h-4 rounded-xs hover:bg-slate-800 text-cyan-300 flex items-center justify-center cursor-pointer"
-              >
-                <RefreshCw className="w-2.5 h-2.5" />
-              </button>
-            )}
-            {onToggleMinimal && (
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="gyro-toggle-minimal-btn"
-                title="展开完整俯仰/姿态控制面板"
-                aria-label="展开完整陀螺仪"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.currentTarget.blur();
-                  onToggleMinimal();
-                }}
-                className="w-4 h-4 rounded-xs hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
-              >
-                <Maximize2 className="w-2.5 h-2.5" />
-              </button>
-            )}
-            {onClose && (
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="gyro-close-btn"
-                title="关闭俯仰指示器 [F7]"
-                aria-label="关闭俯仰指示器"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.currentTarget.blur();
-                  onClose();
-                }}
-                className="w-4 h-4 rounded-xs hover:bg-rose-950/90 text-slate-400 hover:text-rose-200 flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-2.5 h-2.5" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Pure Compact Dial Indicator */}
-        <div className={`relative mx-auto ${compact ? 'w-13 h-13' : 'w-16 h-16'}`}>
-          {renderDialSvg()}
-        </div>
-      </div>
-    );
-  }
+  const dialSizeClass = minimalMode
+    ? compact
+      ? 'w-12 h-12'
+      : 'w-14 h-14'
+    : compact
+      ? 'w-14 h-14'
+      : 'w-[68px] h-[68px]';
 
   return (
     <div
       ref={rootRef}
       data-testid="gyroscope-attitude-hud"
       data-gyro-style={activeStyle}
-      data-gyro-minimal="false"
+      data-gyro-minimal={minimalMode ? 'true' : 'false'}
+      data-helper-menu-open={menuOpen ? 'true' : 'false'}
       data-ui-viewport-shield="true"
-      className={`pointer-events-auto select-none rounded-sm border bg-[#060a14]/84 backdrop-blur-sm shadow-lg text-slate-100 ${
-        isInverted ? 'border-violet-400/75' : 'border-slate-700/80'
-      } ${compact ? 'p-1.5' : 'px-2 pt-1 pb-2'}`}
+      data-radial-ignore="true"
+      data-no-context-menu="true"
+      {...bindLongPress}
+      className={`pointer-events-auto relative select-none p-0 m-0 ${
+        menuOpen
+          ? 'bg-[#060a14]/65 outline outline-1 outline-cyan-400/60 backdrop-blur-[1px]'
+          : 'bg-transparent border-0'
+      }`}
       style={{ touchAction: 'none' }}
     >
-      {/* Slim draggable chrome header with drag handle + minimal mode + close */}
+      {/* Pure Frameless 3D Indicator Dial — 100% of space is the dial itself */}
       <div
-        data-testid="gyro-drag-handle"
-        onPointerDown={handleDragStart}
-        onDoubleClick={(e) => {
-          e.stopPropagation();
-          onPositionChange?.(null);
-        }}
-        title="拖拽移动指示器 · 双击恢复默认位置"
-        className="flex items-center justify-between gap-2 pb-1 mb-1 border-b border-slate-800/80 text-[9.5px] text-slate-400 cursor-grab active:cursor-grabbing"
+        title={`${activeStyleMeta.label} · ${pitchDeg >= 0 ? '+' : ''}${pitchDeg.toFixed(1)}° · ${headingTxt}（右键/长按显示控制与按钮）`}
+        className={`relative ${dialSizeClass} drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-opacity ${
+          menuOpen ? 'opacity-100' : 'opacity-85 hover:opacity-100'
+        }`}
       >
-        <div className="flex items-center gap-1 min-w-0">
-          <GripHorizontal className="w-3 h-3 shrink-0 text-slate-500" />
-          <span className="truncate font-mono-tabular text-slate-300">
-            {activeStyleMeta.shortLabel}
-          </span>
-        </div>
-        <div className="flex items-center gap-1 shrink-0">
-          {onToggleMinimal && (
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="gyro-toggle-minimal-btn"
-              title="切换为精简模式（仅保留指示器表盘，避免遮挡视口）"
-              aria-label="精简模式"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                e.currentTarget.blur();
-                onToggleMinimal();
-              }}
-              className="h-4 px-1 rounded-xs border border-slate-800 bg-[#0a0f1a] hover:border-cyan-400 text-[9px] text-slate-300 hover:text-white flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
-            >
-              <Minimize2 className="w-2.5 h-2.5" />
-              <span>精简</span>
-            </button>
-          )}
-          {onClose && (
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="gyro-close-btn"
-              title="关闭俯仰指示器 [F7]"
-              aria-label="关闭俯仰指示器"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                e.currentTarget.blur();
-                onClose();
-              }}
-              className="w-4 h-4 rounded-xs border border-slate-800 bg-[#0a0f1a] hover:border-rose-400 hover:bg-rose-950/80 text-slate-400 hover:text-rose-200 flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-2.5 h-2.5" />
-            </button>
-          )}
-        </div>
+        {renderDialSvg()}
       </div>
 
-      <div className={`flex items-center ${compact ? 'gap-2' : 'gap-2.5'}`}>
-        {/* Inline Interactive SVG Dial */}
-        <div className={`relative shrink-0 ${compact ? 'w-14 h-14' : 'w-[70px] h-[70px]'}`}>
-          {renderDialSvg()}
-        </div>
-
-        {/* Attitude Readout + Quick Actions */}
-        <div className="min-w-0 flex flex-col gap-1">
-          <div className="flex items-baseline justify-between gap-2 font-mono-tabular leading-none">
-            <span
-              data-testid="gyro-pitch-status"
-              className={`text-[11px] font-semibold whitespace-nowrap ${stateColor}`}
-            >
-              {arrowChar} {pitchLabel}
-            </span>
-            <div className="flex items-center gap-1 shrink-0">
+      {/* Control Panel & Background — revealed ONLY on right-click or long-press */}
+      {menuOpen && (
+        <div
+          data-testid="gyro-context-menu"
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          className="absolute top-full right-0 mt-1 z-[40] w-[238px] max-w-[85vw] rounded-none border border-cyan-500/70 bg-[#060a14]/95 backdrop-blur-md shadow-2xl p-1.5 space-y-1 text-slate-100"
+        >
+          {/* Header / Drag Handle / Close */}
+          <div
+            data-testid="gyro-drag-handle"
+            onPointerDown={(e) => {
+              cancelLongPress();
+              handleDragStart(e);
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              onPositionChange?.(null);
+            }}
+            title="拖拽移动指示器 · 双击恢复默认角落"
+            className="flex items-center justify-between gap-1 pb-1 border-b border-slate-800/90 text-[9.5px] text-slate-300 cursor-grab active:cursor-grabbing"
+          >
+            <div className="flex items-center gap-1 min-w-0">
+              <GripHorizontal className="w-3 h-3 shrink-0 text-cyan-400" />
+              <span className="truncate font-mono-tabular">
+                {activeStyleMeta.shortLabel}
+              </span>
+              <span
+                data-testid="gyro-pitch-status"
+                className={`text-[9px] font-semibold whitespace-nowrap ${stateColor}`}
+              >
+                {arrowChar} {pitchLabel}
+              </span>
               <span
                 data-testid="gyro-pitch-deg"
-                className="text-xs font-semibold text-white tabular-nums whitespace-nowrap"
+                className="text-[9.5px] font-mono-tabular font-semibold text-white tabular-nums whitespace-nowrap"
               >
                 {pitchDeg >= 0 ? '+' : ''}
                 {pitchDeg.toFixed(1)}°
               </span>
-              {onChangeStyle && (
+            </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              {onToggleMinimal && (
                 <button
                   type="button"
                   tabIndex={-1}
-                  data-testid="gyro-cycle-style-btn"
-                  title={`切换 XYZ 陀螺仪样式 (当前: ${activeStyleMeta.label})`}
-                  onPointerDown={(e) => e.stopPropagation()}
+                  data-testid="gyro-toggle-minimal-btn"
+                  title={minimalMode ? '切换正常表盘尺寸' : '切换超小表盘尺寸'}
+                  aria-label="切换表盘尺寸"
                   onClick={(e) => {
+                    e.stopPropagation();
                     e.currentTarget.blur();
-                    onChangeStyle(getNextGyroscopeStyle(activeStyle));
+                    onToggleMinimal();
                   }}
-                  className="h-4 px-1 rounded-xs border border-slate-700 bg-[#0b101d] hover:border-cyan-400 text-[9px] text-cyan-300 flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+                  className="w-4 h-4 rounded-none hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
                 >
-                  <RefreshCw className="w-2.5 h-2.5" />
-                  <span>{activeStyleMeta.shortLabel}</span>
+                  {minimalMode ? (
+                    <Maximize2 className="w-2.5 h-2.5" />
+                  ) : (
+                    <Minimize2 className="w-2.5 h-2.5" />
+                  )}
                 </button>
               )}
+              {onClose && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="gyro-close-btn"
+                  title="关闭俯仰指示器 [F7]"
+                  aria-label="关闭俯仰指示器"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                    onClose();
+                  }}
+                  className="w-4 h-4 rounded-none hover:bg-rose-950/90 text-slate-400 hover:text-rose-200 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                tabIndex={-1}
+                title="隐藏控制面板"
+                aria-label="隐藏控制面板"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpen(false);
+                }}
+                className="h-4 px-1 rounded-none border border-slate-700/80 text-[8.5px] text-cyan-200 hover:text-white cursor-pointer"
+              >
+                收起
+              </button>
             </div>
           </div>
 
+          {/* Attitude Readout */}
           {activeStyle === 'vector_axes' ? (
-            <div className="flex items-center gap-1.5 text-[9.5px] font-mono-tabular text-slate-300 whitespace-nowrap leading-none">
+            <div className="flex items-center justify-between text-[9px] font-mono-tabular text-slate-300 leading-none">
               <span className="text-rose-300">X {basis.eulerXDeg.toFixed(0)}°</span>
               <span className="text-emerald-300">Y {basis.eulerYDeg.toFixed(0)}°</span>
               <span className="text-sky-300">Z {basis.eulerZDeg.toFixed(0)}°</span>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 text-[10px] font-mono-tabular text-slate-400 whitespace-nowrap leading-none">
+            <div className="flex items-center justify-between text-[9px] font-mono-tabular text-slate-400 leading-none">
               <span>航向 {headingTxt}</span>
-              <span aria-hidden="true">·</span>
-              <span>滚 {rollDeg >= 0 ? '+' : ''}{rollDeg.toFixed(0)}°</span>
+              <span>翻滚 {rollDeg >= 0 ? '+' : ''}{rollDeg.toFixed(0)}°</span>
             </div>
           )}
 
           {/* Style Switcher Strip */}
-          {onChangeStyle && !compact && (
-            <div className="flex items-center gap-0.5 pt-0.5">
+          {onChangeStyle && (
+            <div className="flex items-center gap-0.5 flex-wrap">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="gyro-cycle-style-btn"
+                title={`轮换样式 (当前: ${activeStyleMeta.label})`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                  onChangeStyle(getNextGyroscopeStyle(activeStyle));
+                }}
+                className="h-4.5 px-1 rounded-none border border-cyan-500/60 bg-[#0b101d] hover:border-cyan-400 text-[8.5px] text-cyan-300 flex items-center gap-0.5 cursor-pointer"
+              >
+                <RefreshCw className="w-2.5 h-2.5" />
+              </button>
               {GYROSCOPE_STYLE_OPTIONS.map((opt) => {
                 const selected = activeStyle === opt.id;
                 return (
@@ -888,12 +831,12 @@ export const GyroscopeAttitudeIndicator: React.FC<GyroscopeAttitudeIndicatorProp
                     data-testid={`gyro-style-btn-${opt.id}`}
                     title={opt.desc}
                     aria-pressed={selected}
-                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
+                      e.stopPropagation();
                       e.currentTarget.blur();
                       onChangeStyle(opt.id);
                     }}
-                    className={`h-4 px-1 rounded-xs border text-[9px] cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                    className={`h-4.5 px-1 rounded-none border text-[8.5px] cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                       selected
                         ? 'border-cyan-400 bg-cyan-950/85 text-cyan-100 font-semibold'
                         : 'border-slate-800 bg-[#0a0f1a] text-slate-400 hover:text-white'
@@ -906,9 +849,9 @@ export const GyroscopeAttitudeIndicator: React.FC<GyroscopeAttitudeIndicatorProp
             </div>
           )}
 
-          {/* Cardinal Axis Snap Strip (Interactive XYZ Snap) */}
-          {onSnapAxis && (activeStyle === 'triaxis_cube' || activeStyle === 'vector_axes' || activeStyle === 'gimbal_rings' || activeStyle === 'navball_3d') && (
-            <div className="flex items-center gap-0.5">
+          {/* Cardinal Axis Snap Strip */}
+          {onSnapAxis && (
+            <div className="grid grid-cols-6 gap-0.5">
               {CARDINAL_SNAP_LIST.map((ax) => (
                 <button
                   key={ax.id}
@@ -916,12 +859,12 @@ export const GyroscopeAttitudeIndicator: React.FC<GyroscopeAttitudeIndicatorProp
                   tabIndex={-1}
                   data-testid={`gyro-snap-${ax.id}`}
                   title={ax.title}
-                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
+                    e.stopPropagation();
                     e.currentTarget.blur();
                     onSnapAxis(ax.id);
                   }}
-                  className={`h-4 px-1 rounded-xs border bg-[#090e1a] font-mono-tabular text-[9px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${ax.colorClass}`}
+                  className={`h-4.5 rounded-none border bg-[#090e1a] font-mono-tabular text-[8.5px] font-semibold cursor-pointer ${ax.colorClass}`}
                 >
                   {ax.label}
                 </button>
@@ -929,21 +872,21 @@ export const GyroscopeAttitudeIndicator: React.FC<GyroscopeAttitudeIndicatorProp
             </div>
           )}
 
-          <div className="flex items-center gap-1 pt-0.5">
+          {/* Quick Camera Buttons */}
+          <div className="flex items-center gap-0.5 flex-wrap">
             <button
               type="button"
               tabIndex={-1}
               data-testid="gyro-level-horizon-btn"
               title="一键平视归正地平线 [\]"
-              aria-label="平视归正"
-              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
+                e.stopPropagation();
                 e.currentTarget.blur();
                 onLevelHorizon();
               }}
-              className="h-6 px-1.5 rounded-xs border border-slate-700 bg-[#0b101d] hover:border-emerald-400 text-[10px] text-emerald-200 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              className="h-5 px-1.5 rounded-none border border-slate-700 bg-[#0b101d] hover:border-emerald-400 text-[9px] text-emerald-200 flex items-center gap-0.5 cursor-pointer"
             >
-              <RotateCcw className="w-3 h-3 shrink-0" />
+              <RotateCcw className="w-2.5 h-2.5 shrink-0" />
               {!iconOnlyMode && <span>平视</span>}
             </button>
 
@@ -954,29 +897,26 @@ export const GyroscopeAttitudeIndicator: React.FC<GyroscopeAttitudeIndicatorProp
               aria-pressed={orbitCameraUnlocked}
               title={
                 orbitCameraUnlocked
-                  ? '环绕相机极点已解锁：可 360° 越过南北极无限环绕 [O]'
-                  : '点击解锁环绕相机极点限制，允许 360° 连续环绕 [O]'
+                  ? '环绕极点已解锁 [O]'
+                  : '解锁环绕极点限制 [O]'
               }
-              aria-label="环绕相机极点解锁"
-              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
+                e.stopPropagation();
                 e.currentTarget.blur();
                 onToggleOrbitUnlock();
               }}
-              className={`h-6 px-1.5 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              className={`h-5 px-1.5 rounded-none border text-[9px] flex items-center gap-0.5 cursor-pointer transition-colors ${
                 orbitCameraUnlocked
                   ? 'border-cyan-400 bg-cyan-950/80 text-cyan-100'
                   : 'border-slate-700 bg-[#0b101d] text-slate-300 hover:border-slate-500'
               }`}
             >
               {orbitCameraUnlocked ? (
-                <Unlock className="w-3 h-3 shrink-0 text-cyan-300" />
+                <Unlock className="w-2.5 h-2.5 shrink-0 text-cyan-300" />
               ) : (
-                <Lock className="w-3 h-3 shrink-0 text-slate-400" />
+                <Lock className="w-2.5 h-2.5 shrink-0 text-slate-400" />
               )}
-              {!iconOnlyMode && (
-                <span>{orbitCameraUnlocked ? '极点已解锁' : '环绕解锁'}</span>
-              )}
+              {!iconOnlyMode && <span>{orbitCameraUnlocked ? '已解锁' : '解锁'}</span>}
             </button>
 
             <button
@@ -984,24 +924,19 @@ export const GyroscopeAttitudeIndicator: React.FC<GyroscopeAttitudeIndicatorProp
               tabIndex={-1}
               data-testid="gyro-smart-cam-btn"
               aria-pressed={smartCameraEnabled}
-              title={
-                smartCameraEnabled
-                  ? '智能相机已开启：自动防遮挡、平滑推进与智能视角拖拽'
-                  : '智能相机已关闭 (点击开启)'
-              }
-              aria-label="智能相机"
-              onPointerDown={(e) => e.stopPropagation()}
+              title={smartCameraEnabled ? '智能相机已开启' : '智能相机已关闭'}
               onClick={(e) => {
+                e.stopPropagation();
                 e.currentTarget.blur();
                 onToggleSmartCamera();
               }}
-              className={`h-6 px-1.5 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              className={`h-5 px-1.5 rounded-none border text-[9px] flex items-center gap-0.5 cursor-pointer transition-colors ${
                 smartCameraEnabled
                   ? 'border-sky-400/75 bg-sky-950/70 text-sky-100'
                   : 'border-slate-700 bg-[#0b101d] text-slate-400'
               }`}
             >
-              <Globe2 className="w-3 h-3 shrink-0" />
+              <Globe2 className="w-2.5 h-2.5 shrink-0" />
               {!iconOnlyMode && <span>智能</span>}
             </button>
 
@@ -1011,26 +946,25 @@ export const GyroscopeAttitudeIndicator: React.FC<GyroscopeAttitudeIndicatorProp
                 tabIndex={-1}
                 data-testid="gyro-pointer-lock-btn"
                 aria-pressed={pointerLocked}
-                title={pointerLocked ? '已锁定准星视角 (Esc 解锁)' : '点击锁定鼠标准星自由转视角'}
-                aria-label="锁定准星视角"
-                onPointerDown={(e) => e.stopPropagation()}
+                title={pointerLocked ? '已锁定准星视角 (Esc 解锁)' : '点击锁定鼠标准星'}
                 onClick={(e) => {
+                  e.stopPropagation();
                   e.currentTarget.blur();
                   onTogglePointerLock();
                 }}
-                className={`h-6 px-1.5 rounded-xs border text-[10px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                className={`h-5 px-1.5 rounded-none border text-[9px] flex items-center gap-0.5 cursor-pointer transition-colors ${
                   pointerLocked
                     ? 'border-amber-400 bg-amber-950/80 text-amber-100'
                     : 'border-slate-700 bg-[#0b101d] text-slate-300 hover:border-slate-500'
                 }`}
               >
-                <Crosshair className="w-3 h-3 shrink-0" />
-                {!iconOnlyMode && <span>{pointerLocked ? '已锁视角' : '锁视角'}</span>}
+                <Crosshair className="w-2.5 h-2.5 shrink-0" />
+                {!iconOnlyMode && <span>{pointerLocked ? '已锁' : '锁视角'}</span>}
               </button>
             )}
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

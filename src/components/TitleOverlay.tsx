@@ -1909,6 +1909,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   return (
     <div
       data-testid="title-launcher"
+      data-title-screen="true"
       data-ts-ui-zoom-layer="true"
       data-ui-style={densityMode}
       data-appearance={appearanceMode}

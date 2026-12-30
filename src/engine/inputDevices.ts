@@ -21,7 +21,28 @@ import {
   StickSample,
 } from './stickCameraControl';
 
-export type KeyBindingActionCategory = 'movement' | 'camera' | 'system';
+export type KeyBindingActionCategory =
+  | 'movement'
+  | 'camera'
+  | 'workspace'
+  | 'panels'
+  | 'tools'
+  | 'render'
+  | 'system';
+
+export const KEY_BINDING_CATEGORY_META: ReadonlyArray<{
+  readonly id: KeyBindingActionCategory;
+  readonly label: string;
+  readonly shortLabel: string;
+}> = [
+  { id: 'workspace', label: '工作台切换', shortLabel: '工作台' },
+  { id: 'movement', label: '移动操控', shortLabel: '移动' },
+  { id: 'camera', label: '视角调度', shortLabel: '视角' },
+  { id: 'panels', label: '面板与窗口', shortLabel: '面板' },
+  { id: 'tools', label: '工具快捷槽', shortLabel: '工具' },
+  { id: 'render', label: '渲染与模拟', shortLabel: '渲染' },
+  { id: 'system', label: '系统与编辑', shortLabel: '系统' },
+];
 
 export interface KeyBindingActionMeta {
   readonly id: string;
@@ -30,9 +51,12 @@ export interface KeyBindingActionMeta {
   readonly defaultCode: string;
   readonly category: KeyBindingActionCategory;
   readonly fallbackCodes?: ReadonlyArray<string>;
+  /** True when the action naturally binds to a standalone modifier key (e.g. Left Ctrl / Left Shift). */
+  readonly allowStandaloneModifier?: boolean;
 }
 
 export const KEY_BINDING_ACTIONS: ReadonlyArray<KeyBindingActionMeta> = [
+  // ---- Movement (7) ----
   {
     id: 'forward',
     label: '向前移动',
@@ -79,6 +103,7 @@ export const KEY_BINDING_ACTIONS: ReadonlyArray<KeyBindingActionMeta> = [
     defaultCode: 'ControlLeft',
     category: 'movement',
     fallbackCodes: ['ControlRight', 'KeyZ'],
+    allowStandaloneModifier: true,
   },
   {
     id: 'sprint',
@@ -87,7 +112,10 @@ export const KEY_BINDING_ACTIONS: ReadonlyArray<KeyBindingActionMeta> = [
     defaultCode: 'ShiftLeft',
     category: 'movement',
     fallbackCodes: ['ShiftRight'],
+    allowStandaloneModifier: true,
   },
+
+  // ---- Camera (7) ----
   {
     id: 'interact',
     label: '交互 / 视角旋转辅助',
@@ -117,10 +145,419 @@ export const KEY_BINDING_ACTIONS: ReadonlyArray<KeyBindingActionMeta> = [
     category: 'camera',
   },
   {
+    id: 'locomotionCycle',
+    label: '轮换移动操控模式',
+    shortLabel: '移控',
+    defaultCode: 'KeyH',
+    category: 'camera',
+  },
+  {
+    id: 'orbitUnlock',
+    label: '解锁/锁定 360° 极点环绕',
+    shortLabel: '极点',
+    defaultCode: 'KeyO',
+    category: 'camera',
+  },
+  {
+    id: 'toggleGyro',
+    label: '显示/隐藏三维陀螺仪',
+    shortLabel: '陀螺',
+    defaultCode: 'F7',
+    category: 'camera',
+  },
+
+  // ---- Workspace & Layout Switching (12) ----
+  {
+    id: 'layoutCycle',
+    label: '轮换 UI 布局工作台',
+    shortLabel: '换布局',
+    defaultCode: 'F4',
+    category: 'workspace',
+  },
+  {
+    id: 'layoutObservatory',
+    label: '切换至：天文台布局',
+    shortLabel: '天文台',
+    defaultCode: 'Ctrl+Digit1',
+    category: 'workspace',
+  },
+  {
+    id: 'layoutWorkstation',
+    label: '切换至：经典工作站布局',
+    shortLabel: '工作站',
+    defaultCode: 'Ctrl+Digit2',
+    category: 'workspace',
+  },
+  {
+    id: 'layoutSpore',
+    label: '切换至：孢子紧凑布局',
+    shortLabel: '孢子版',
+    defaultCode: 'Ctrl+Digit3',
+    category: 'workspace',
+  },
+  {
+    id: 'layoutStudioPro',
+    label: '切换至：专业工作台布局',
+    shortLabel: '专业台',
+    defaultCode: 'Ctrl+Digit4',
+    category: 'workspace',
+  },
+  {
+    id: 'wsGame',
+    label: '工作台：游戏探索',
+    shortLabel: '探索台',
+    defaultCode: 'Alt+Digit1',
+    category: 'workspace',
+  },
+  {
+    id: 'wsModeling',
+    label: '工作台：体素建模',
+    shortLabel: '建模台',
+    defaultCode: 'Alt+Digit2',
+    category: 'workspace',
+  },
+  {
+    id: 'wsRendering',
+    label: '工作台：渲染着色',
+    shortLabel: '渲染台',
+    defaultCode: 'Alt+Digit3',
+    category: 'workspace',
+  },
+  {
+    id: 'wsVideo',
+    label: '工作台：导演剪辑',
+    shortLabel: '导演台',
+    defaultCode: 'Alt+Digit4',
+    category: 'workspace',
+  },
+  {
+    id: 'wsGeology',
+    label: '工作台：地质勘测',
+    shortLabel: '勘测台',
+    defaultCode: 'Alt+Digit5',
+    category: 'workspace',
+  },
+  {
+    id: 'wsMetabolism',
+    label: '工作台：生态代谢',
+    shortLabel: '生态台',
+    defaultCode: 'Alt+Digit6',
+    category: 'workspace',
+  },
+  {
+    id: 'wsCosmos',
+    label: '工作台：宇宙引力',
+    shortLabel: '宇宙台',
+    defaultCode: 'Alt+Digit7',
+    category: 'workspace',
+  },
+
+  // ---- Panels, Docks & Modals (15) ----
+  {
+    id: 'panelSurvey',
+    label: '打开/关闭：地质勘测面板',
+    shortLabel: '勘测',
+    defaultCode: 'KeyU',
+    category: 'panels',
+  },
+  {
+    id: 'panelSystem',
+    label: '打开/关闭：系统设置面板',
+    shortLabel: '设置',
+    defaultCode: 'F2',
+    category: 'panels',
+  },
+  {
+    id: 'panelDebug',
+    label: '打开/关闭：调试探测面板',
+    shortLabel: '调试',
+    defaultCode: 'F3',
+    category: 'panels',
+  },
+  {
+    id: 'panelArchitecture',
+    label: '打开/关闭：架构观测台',
+    shortLabel: '架构',
+    defaultCode: 'F8',
+    category: 'panels',
+  },
+  {
+    id: 'panelCompanion',
+    label: '打开/关闭：亲子伴学面板',
+    shortLabel: '伴学',
+    defaultCode: 'F6',
+    category: 'panels',
+  },
+  {
+    id: 'panelGravity',
+    label: '打开/关闭：宇宙引力面板',
+    shortLabel: '引力',
+    defaultCode: 'F9',
+    category: 'panels',
+  },
+  {
+    id: 'panelAtmos',
+    label: '打开/关闭：大气热力面板',
+    shortLabel: '大气',
+    defaultCode: 'KeyC',
+    category: 'panels',
+  },
+  {
+    id: 'panelMetabolism',
+    label: '打开/关闭：生态代谢面板',
+    shortLabel: '代谢',
+    defaultCode: 'KeyJ',
+    category: 'panels',
+  },
+  {
+    id: 'panelStudio',
+    label: '打开/关闭：工具工坊面板',
+    shortLabel: '工坊',
+    defaultCode: 'Alt+KeyS',
+    category: 'panels',
+  },
+  {
+    id: 'panelObservatory',
+    label: '打开/关闭：行星观测台面板',
+    shortLabel: '观测',
+    defaultCode: 'Alt+KeyO',
+    category: 'panels',
+  },
+  {
+    id: 'modalSeed',
+    label: '打开/关闭：世界种子与存档',
+    shortLabel: '种子',
+    defaultCode: 'KeyB',
+    category: 'panels',
+  },
+  {
+    id: 'modalMaps',
+    label: '打开/关闭：地图总览窗口',
+    shortLabel: '地图',
+    defaultCode: 'KeyN',
+    category: 'panels',
+  },
+  {
+    id: 'modalDirector',
+    label: '打开/关闭：导演摄影棚',
+    shortLabel: '导演',
+    defaultCode: 'Alt+KeyD',
+    category: 'panels',
+  },
+  {
+    id: 'toggleLeftDock',
+    label: '显示/隐藏左侧工具栏',
+    shortLabel: '左栏',
+    defaultCode: 'BracketLeft',
+    category: 'panels',
+  },
+  {
+    id: 'toggleBottomDock',
+    label: '显示/隐藏底部参数栏',
+    shortLabel: '底栏',
+    defaultCode: 'BracketRight',
+    category: 'panels',
+  },
+
+  // ---- Tool Quick Slots (13) ----
+  {
+    id: 'toolProbe',
+    label: '工具：探测仪',
+    shortLabel: '探测',
+    defaultCode: 'KeyI',
+    category: 'tools',
+  },
+  {
+    id: 'toolCarve',
+    label: '工具：雕刻铲',
+    shortLabel: '雕刻',
+    defaultCode: 'Digit1',
+    category: 'tools',
+  },
+  {
+    id: 'toolTunnel',
+    label: '工具：钻洞掘进',
+    shortLabel: '钻洞',
+    defaultCode: 'Digit2',
+    category: 'tools',
+  },
+  {
+    id: 'toolLaser',
+    label: '工具：脉冲激光',
+    shortLabel: '激光',
+    defaultCode: 'Digit3',
+    category: 'tools',
+  },
+  {
+    id: 'toolContinuousLaser',
+    label: '工具：连续激光',
+    shortLabel: '连激',
+    defaultCode: 'Digit4',
+    category: 'tools',
+  },
+  {
+    id: 'toolMegaLaser',
+    label: '工具：超级巨炮激光',
+    shortLabel: '巨炮',
+    defaultCode: 'Digit5',
+    category: 'tools',
+  },
+  {
+    id: 'toolExplosion',
+    label: '工具：常规爆破',
+    shortLabel: '爆破',
+    defaultCode: 'Digit6',
+    category: 'tools',
+  },
+  {
+    id: 'toolNuke',
+    label: '工具：核弹冲击',
+    shortLabel: '核弹',
+    defaultCode: 'Digit7',
+    category: 'tools',
+  },
+  {
+    id: 'toolBurn',
+    label: '工具：烈焰焚烧',
+    shortLabel: '焚烧',
+    defaultCode: 'Digit8',
+    category: 'tools',
+  },
+  {
+    id: 'toolMagma',
+    label: '工具：倾泻岩浆',
+    shortLabel: '岩浆',
+    defaultCode: 'Digit9',
+    category: 'tools',
+  },
+  {
+    id: 'toolWater',
+    label: '工具：注水造海',
+    shortLabel: '注水',
+    defaultCode: 'Digit0',
+    category: 'tools',
+  },
+  {
+    id: 'toolDrain',
+    label: '工具：抽水排空',
+    shortLabel: '抽水',
+    defaultCode: 'KeyX',
+    category: 'tools',
+  },
+  {
+    id: 'toolTractorBeam',
+    label: '工具：牵引光束',
+    shortLabel: '牵引',
+    defaultCode: 'KeyY',
+    category: 'tools',
+  },
+
+  // ---- Render & Simulation (7) ----
+  {
+    id: 'toggleRenderMode',
+    label: '切换体素 / 平滑渲染',
+    shortLabel: '渲染态',
+    defaultCode: 'KeyV',
+    category: 'render',
+  },
+  {
+    id: 'cycleOverlay',
+    label: '切换叠加视图（材质/温压/密度）',
+    shortLabel: '叠加层',
+    defaultCode: 'KeyT',
+    category: 'render',
+  },
+  {
+    id: 'toggleSimPause',
+    label: '暂停 / 继续物理模拟',
+    shortLabel: '冻模拟',
+    defaultCode: 'KeyK',
+    category: 'render',
+  },
+  {
+    id: 'toggleGravityVectors',
+    label: '显示/隐藏引力矢量',
+    shortLabel: '引力线',
+    defaultCode: 'KeyG',
+    category: 'render',
+  },
+  {
+    id: 'toggleMetabolismLock',
+    label: '切换代谢体素锁定',
+    shortLabel: '代谢锁',
+    defaultCode: 'KeyL',
+    category: 'render',
+  },
+  {
+    id: 'reselectLanding',
+    label: '重选降落点（着陆模式）',
+    shortLabel: '重着陆',
+    defaultCode: 'KeyR',
+    category: 'render',
+  },
+  {
+    id: 'toggleSemanticMesh',
+    label: '切换语义网格总览',
+    shortLabel: '语义网',
+    defaultCode: 'Ctrl+KeyK',
+    category: 'render',
+  },
+
+  // ---- System & Editing (8) ----
+  {
     id: 'pause',
     label: '暂停 / 恢复游戏',
     shortLabel: '暂停',
     defaultCode: 'KeyP',
+    category: 'system',
+  },
+  {
+    id: 'undo',
+    label: '撤销上一步',
+    shortLabel: '撤销',
+    defaultCode: 'Ctrl+KeyZ',
+    category: 'system',
+  },
+  {
+    id: 'redo',
+    label: '重做下一步',
+    shortLabel: '重做',
+    defaultCode: 'Ctrl+KeyY',
+    category: 'system',
+  },
+  {
+    id: 'maximizeArea',
+    label: '全屏单个模块（Blender 模式）',
+    shortLabel: '全模块',
+    defaultCode: 'Ctrl+Space',
+    category: 'system',
+  },
+  {
+    id: 'screenshot',
+    label: '快速截图',
+    shortLabel: '截图',
+    defaultCode: 'F10',
+    category: 'system',
+  },
+  {
+    id: 'toggleFullscreen',
+    label: '浏览器全屏切换',
+    shortLabel: '全屏',
+    defaultCode: 'F11',
+    category: 'system',
+  },
+  {
+    id: 'toggleMute',
+    label: '静音 / 开启音效',
+    shortLabel: '静音',
+    defaultCode: 'KeyM',
+    category: 'system',
+  },
+  {
+    id: 'toggleIconOnly',
+    label: '纯图标显示模式切换',
+    shortLabel: '纯图标',
+    defaultCode: 'Shift+F8',
     category: 'system',
   },
 ];
@@ -144,7 +581,7 @@ export const KEYBOARD_BINDING_PRESETS: ReadonlyArray<KeyboardBindingPreset> = [
   {
     id: 'wasd_standard',
     label: '标准 WASD',
-    desc: '经典左手移动 + 空格跳跃 + 左Ctrl下降',
+    desc: '经典左手移动 + 空格跳跃 + 左Ctrl下降 + 全套工作台/工具快捷键',
     bindings: { ...DEFAULT_KEY_BINDINGS },
   },
   {
@@ -152,6 +589,7 @@ export const KEYBOARD_BINDING_PRESETS: ReadonlyArray<KeyboardBindingPreset> = [
     label: '探险 ESDF',
     desc: '整体右移一格，释放更多左侧快捷键空间',
     bindings: {
+      ...DEFAULT_KEY_BINDINGS,
       forward: 'KeyE',
       backward: 'KeyD',
       left: 'KeyS',
@@ -164,13 +602,16 @@ export const KEYBOARD_BINDING_PRESETS: ReadonlyArray<KeyboardBindingPreset> = [
       focus: 'KeyG',
       levelHorizon: 'Backslash',
       pause: 'KeyP',
+      toggleGravityVectors: 'KeyW',
+      reselectLanding: 'KeyZ',
     },
   },
   {
     id: 'arrows_right',
     label: '右手方向键',
-    desc: '方向键控位 + 右Shift冲刺 + Enter跳跃',
+    desc: '方向键控位 + 右Shift冲刺 + Enter交互',
     bindings: {
+      ...DEFAULT_KEY_BINDINGS,
       forward: 'ArrowUp',
       backward: 'ArrowDown',
       left: 'ArrowLeft',
@@ -190,6 +631,7 @@ export const KEYBOARD_BINDING_PRESETS: ReadonlyArray<KeyboardBindingPreset> = [
     label: '右手 IJKL',
     desc: '适合左手鼠标/触控板玩家反手操作',
     bindings: {
+      ...DEFAULT_KEY_BINDINGS,
       forward: 'KeyI',
       backward: 'KeyK',
       left: 'KeyJ',
@@ -202,9 +644,83 @@ export const KEYBOARD_BINDING_PRESETS: ReadonlyArray<KeyboardBindingPreset> = [
       focus: 'KeyH',
       levelHorizon: 'Backslash',
       pause: 'KeyP',
+      toolProbe: 'KeyQ',
+      toggleSimPause: 'KeyZ',
+      toggleMetabolismLock: 'Comma',
+      orbitUnlock: 'Period',
+      panelSurvey: 'Semicolon',
+      panelMetabolism: 'KeyE',
+      locomotionCycle: 'Quote',
+      modalMaps: 'Slash',
     },
   },
 ];
+
+export function isModifierKeyCode(code: string): boolean {
+  return (
+    code === 'ControlLeft' ||
+    code === 'ControlRight' ||
+    code === 'AltLeft' ||
+    code === 'AltRight' ||
+    code === 'ShiftLeft' ||
+    code === 'ShiftRight' ||
+    code === 'MetaLeft' ||
+    code === 'MetaRight'
+  );
+}
+
+/**
+ * Canonicalizes a keybinding string (single physical code like "KeyW" or combo like "Ctrl+Alt+Digit1").
+ */
+export function normalizeKeyCombo(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!trimmed.includes('+')) return trimmed;
+  const parts = trimmed.split('+').map((p) => p.trim()).filter(Boolean);
+  let ctrl = false;
+  let alt = false;
+  let shift = false;
+  let meta = false;
+  let baseCode = '';
+  for (const part of parts) {
+    const low = part.toLowerCase();
+    if (low === 'ctrl' || low === 'control') ctrl = true;
+    else if (low === 'alt' || low === 'option') alt = true;
+    else if (low === 'shift') shift = true;
+    else if (low === 'meta' || low === 'cmd' || low === 'win' || low === 'super') meta = true;
+    else baseCode = part;
+  }
+  if (!baseCode) return trimmed;
+  const out: string[] = [];
+  if (ctrl) out.push('Ctrl');
+  if (alt) out.push('Alt');
+  if (shift) out.push('Shift');
+  if (meta) out.push('Meta');
+  out.push(baseCode);
+  return out.join('+');
+}
+
+/**
+ * Builds a canonical binding string from a physical KeyboardEvent.
+ * Standalone modifiers keep their physical side code when no other key is pressed.
+ */
+export function formatKeyBindingFromEvent(e: {
+  code: string;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  metaKey?: boolean;
+}): string {
+  if (!e.code) return '';
+  if (isModifierKeyCode(e.code)) return e.code;
+  const out: string[] = [];
+  if (e.ctrlKey) out.push('Ctrl');
+  if (e.altKey) out.push('Alt');
+  if (e.shiftKey) out.push('Shift');
+  if (e.metaKey) out.push('Meta');
+  out.push(e.code);
+  return out.join('+');
+}
 
 export function resolveKeyBindings(raw?: Record<string, string> | null): Record<string, string> {
   const merged: Record<string, string> = { ...DEFAULT_KEY_BINDINGS };
@@ -212,7 +728,7 @@ export function resolveKeyBindings(raw?: Record<string, string> | null): Record<
     for (const key of Object.keys(DEFAULT_KEY_BINDINGS)) {
       const val = raw[key];
       if (typeof val === 'string' && val.trim().length > 0) {
-        merged[key] = val.trim();
+        merged[key] = normalizeKeyCombo(val);
       }
     }
   }
@@ -225,19 +741,20 @@ export function assignKeyBinding(
   newCode: string,
 ): { bindings: Record<string, string>; swappedActionId: string | null } {
   const base = resolveKeyBindings(current);
-  if (!newCode || !(actionId in base)) {
+  const normalized = normalizeKeyCombo(newCode);
+  if (!normalized || !(actionId in base)) {
     return { bindings: base, swappedActionId: null };
   }
   const previousCode = base[actionId];
   let swappedActionId: string | null = null;
   for (const [otherId, otherCode] of Object.entries(base)) {
-    if (otherId !== actionId && otherCode === newCode) {
+    if (otherId !== actionId && otherCode === normalized) {
       base[otherId] = previousCode;
       swappedActionId = otherId;
       break;
     }
   }
-  base[actionId] = newCode;
+  base[actionId] = normalized;
   return { bindings: base, swappedActionId };
 }
 
@@ -249,7 +766,7 @@ export function matchesActionKey(
 ): boolean {
   const resolved = keyBindings ?? DEFAULT_KEY_BINDINGS;
   const bound = resolved[actionId] ?? DEFAULT_KEY_BINDINGS[actionId];
-  if (bound && keysHeld.has(bound)) return true;
+  if (bound && !bound.includes('+') && keysHeld.has(bound)) return true;
   for (const code of extraCodes) {
     if (keysHeld.has(code)) return true;
   }
@@ -263,6 +780,48 @@ export function matchesSingleKeyEvent(
 ): boolean {
   const bound = keyBindings?.[actionId] ?? DEFAULT_KEY_BINDINGS[actionId];
   return Boolean(bound && code === bound);
+}
+
+/**
+ * Matches a full KeyboardEvent against either a single physical code ("KeyU", "F4")
+ * or a modifier combo ("Ctrl+Digit1", "Alt+Digit2", "Shift+F8", "Ctrl+Space").
+ */
+export function matchesKeyBindingEvent(
+  e: {
+    code: string;
+    ctrlKey?: boolean;
+    altKey?: boolean;
+    shiftKey?: boolean;
+    metaKey?: boolean;
+  },
+  keyBindings: Record<string, string> | undefined,
+  actionId: string,
+): boolean {
+  const raw = keyBindings?.[actionId] ?? DEFAULT_KEY_BINDINGS[actionId];
+  if (!raw) return false;
+  const bound = normalizeKeyCombo(raw);
+  if (!bound.includes('+')) {
+    if (isModifierKeyCode(bound)) {
+      return e.code === bound;
+    }
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) {
+      return false;
+    }
+    return e.code === bound;
+  }
+  const parts = bound.split('+');
+  const code = parts[parts.length - 1];
+  const needCtrl = parts.includes('Ctrl');
+  const needAlt = parts.includes('Alt');
+  const needShift = parts.includes('Shift');
+  const needMeta = parts.includes('Meta');
+  return (
+    e.code === code &&
+    Boolean(e.ctrlKey) === needCtrl &&
+    Boolean(e.altKey) === needAlt &&
+    Boolean(e.shiftKey) === needShift &&
+    Boolean(e.metaKey) === needMeta
+  );
 }
 
 const KEY_CODE_LABEL_MAP: Record<string, string> = {
@@ -295,10 +854,20 @@ const KEY_CODE_LABEL_MAP: Record<string, string> = {
   ArrowDown: '↓',
   ArrowLeft: '←',
   ArrowRight: '→',
+  Ctrl: 'CTRL',
+  Alt: 'ALT',
+  Shift: 'SHIFT',
+  Meta: 'WIN',
 };
 
 export function formatKeyCodeShort(code: string): string {
   if (!code) return '?';
+  if (code.includes('+')) {
+    return normalizeKeyCombo(code)
+      .split('+')
+      .map((part) => formatKeyCodeShort(part))
+      .join('+');
+  }
   if (KEY_CODE_LABEL_MAP[code]) return KEY_CODE_LABEL_MAP[code];
   if (code.startsWith('Key') && code.length === 4) return code.slice(3);
   if (code.startsWith('Digit') && code.length === 6) return code.slice(5);

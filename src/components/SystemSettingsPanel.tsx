@@ -20,8 +20,16 @@ import {
   Orbit,
   Menu,
 } from 'lucide-react';
-import { ToolIcon } from './ToolIcon';
+import { TOOL_ICON_MAP, ToolIcon } from './ToolIcon';
 import {
+  ADAPTIVE_PREVIEW_SAMPLES,
+  AdaptiveSciFiIcon,
+} from './AdaptiveSciFiIcon';
+import {
+  ADAPTIVE_ICON_DENSITIES,
+  ADAPTIVE_ICON_SHAPE_PREFS,
+  AdaptiveIconDensity,
+  AdaptiveIconShapePref,
   UI_BUTTON_DISPLAY_MODES,
   UI_ICON_STYLES,
   UiButtonDisplayMode,
@@ -56,6 +64,16 @@ import {
   FullscreenRuntimeMode,
   resolveBrowserAdaptConfig,
 } from '../engine/browserAdapt';
+import {
+  DEFAULT_RADIAL_LAYER_SLOT_COUNTS,
+  MAX_RADIAL_LAYERS,
+  MAX_RADIAL_SLOTS_PER_LAYER,
+  MIN_RADIAL_LAYERS,
+  MIN_RADIAL_SLOTS_PER_LAYER,
+  normalizeRadialLayerCount,
+  normalizeRadialLayerSlotCounts,
+  RADIAL_LAYOUT_PRESETS,
+} from '../engine/radialMenu';
 import { formatShortBuildStamp } from '../engine/appVersion';
 import { useAppUpdate } from '../pwa/useAppUpdate';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -149,6 +167,10 @@ interface SystemSettingsPanelProps {
   onChangeButtonDisplayMode?: (mode: UiButtonDisplayMode) => void;
   iconStyle?: UiIconStyle;
   onChangeIconStyle?: (style: UiIconStyle) => void;
+  adaptiveIconShape?: AdaptiveIconShapePref;
+  onChangeAdaptiveIconShape?: (pref: AdaptiveIconShapePref) => void;
+  adaptiveIconDensity?: AdaptiveIconDensity;
+  onChangeAdaptiveIconDensity?: (density: AdaptiveIconDensity) => void;
   newTabUrl?: string;
   browserCaps?: BrowserCapabilities;
   fullscreenMode?: FullscreenRuntimeMode;
@@ -288,6 +310,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   onChangeButtonDisplayMode,
   iconStyle = 'outline',
   onChangeIconStyle,
+  adaptiveIconShape = 'auto',
+  onChangeAdaptiveIconShape,
+  adaptiveIconDensity = 'standard',
+  onChangeAdaptiveIconDensity,
   newTabUrl,
   browserCaps,
   fullscreenMode = 'off',
@@ -318,6 +344,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   onClose,
 }) => {
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>('general');
+  const [adaptiveSampleIdx, setAdaptiveSampleIdx] = useState<number>(0);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [scrollBridge, setScrollBridge] = useState<PagedScrollBridge | null>(null);
   const uiScrollModeState = useUiScrollMode();
@@ -755,113 +782,591 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 </div>
 
                 {onChangeIconStyle && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-                    {UI_ICON_STYLES.map((st) => {
-                      const active = iconStyle === st.id;
-                      const previewColors = typesToMarkerColors(
-                        st.id === 'square_solid' ? ['render', 'destroy', 'create'] : ['layout', 'camera'],
-                      );
-                      return (
-                        <button
-                          key={st.id}
-                          type="button"
-                          tabIndex={-1}
-                          data-testid={`settings-icon-style-${st.id}`}
-                          aria-pressed={active}
-                          data-active={active || undefined}
-                          {...buildExplicitButtonMarkerProps(previewColors)}
-                          onClick={() => onChangeIconStyle(st.id)}
-                          className={`p-1 rounded-xs border text-left flex flex-col gap-1 cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-purple-950/35 text-white'
-                              : 'border-slate-800 bg-[#070a13] text-slate-300 hover:border-slate-600'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[11px] font-semibold">{st.label}</span>
-                            {active && <Check className="w-3.5 h-3.5 text-purple-300 shrink-0" />}
-                          </div>
-
-                          <div className="flex items-center gap-2 py-1 px-1.5 border border-slate-800/80 bg-[#050810]">
-                            <div
-                              data-icon-style-preview={st.id}
-                              data-btn-has-text="false"
-                              style={{
-                                color: '#F43F5E',
-                                borderWidth: '1.5px',
-                                borderStyle: 'solid',
-                                borderImageSource: 'linear-gradient(135deg, #F43F5E 0%, #F43F5E 50%, #F59E0B 50%, #F59E0B 100%)',
-                                borderImageSlice: 1,
-                              }}
-                              className="w-7 h-7 bg-[#0c1220] flex items-center justify-center shrink-0"
-                            >
-                              <span
-                                className={
-                                  st.id === 'square_solid'
-                                    ? 'w-full h-full flex items-center justify-center'
-                                    : 'w-3.5 h-3.5 flex items-center justify-center'
-                                }
-                              >
-                                <ToolIcon
-                                  iconName="flame"
-                                  iconStyleOverride={st.id}
-                                  className={st.id === 'square_solid' ? 'w-full h-full' : 'w-3.5 h-3.5'}
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                      {UI_ICON_STYLES.map((st) => {
+                        const active = iconStyle === st.id;
+                        const isCadEng = st.id === 'cad_eng';
+                        const isCadEngLight = st.id === 'cad_eng_light';
+                        const isGeoSquare = st.id === 'geo_square';
+                        const isStainedGlass = st.id === 'stained_glass';
+                        const isFullArt = st.id === 'full_art_tile';
+                        const isGouache = st.id === 'gouache_print';
+                        const isConstruct = st.id === 'constructivist';
+                        const isAdaptive = st.id === 'adaptive_hud';
+                        const isSolid = st.id === 'square_solid';
+                        const previewColors = typesToMarkerColors(
+                          isCadEng || isCadEngLight
+                            ? ['camera', 'probe', 'sim']
+                            : isGeoSquare
+                              ? ['destroy', 'create', 'camera']
+                              : isStainedGlass
+                                ? ['camera', 'sim', 'create']
+                                : isFullArt
+                                  ? ['sim', 'destroy', 'create']
+                                  : isGouache
+                                    ? ['sim', 'create', 'destroy']
+                                    : isConstruct
+                                      ? ['system', 'destroy']
+                                      : isAdaptive
+                                        ? ['camera', 'render', 'history']
+                                        : isSolid
+                                          ? ['render', 'destroy', 'create']
+                                          : ['layout', 'camera'],
+                        );
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            tabIndex={-1}
+                            data-testid={`settings-icon-style-${st.id}`}
+                            aria-pressed={active}
+                            data-active={active || undefined}
+                            {...buildExplicitButtonMarkerProps(previewColors)}
+                            onClick={() => onChangeIconStyle(st.id)}
+                            className={`p-1.5 rounded-xs border text-left flex flex-col gap-1 cursor-pointer transition-colors ${
+                              active
+                                ? isCadEng
+                                  ? 'bg-[#14171D] border-[#38BDF8] text-[#E6EDF7]'
+                                  : isCadEngLight
+                                    ? 'bg-[#F3F6FA] border-[#0284C7] text-[#0F172A]'
+                                    : isGeoSquare
+                                    ? 'bg-[#0B1E36]/85 border-[#38BDF8] text-[#E0F2FE]'
+                                    : isStainedGlass
+                                      ? 'bg-[#0B4F6C]/80 border-[#FFF8E6] text-[#FFF8E6]'
+                                      : isFullArt
+                                        ? 'bg-[#3B2618]/75 border-[#F5E6C8] text-[#F5E6C8]'
+                                        : isGouache
+                                          ? 'bg-[#C9A66B]/20 border-[#EFE9DD] text-[#EFE9DD]'
+                                          : isAdaptive
+                                            ? 'bg-cyan-950/30 border-cyan-400/80 text-white'
+                                            : 'bg-purple-950/35 text-white'
+                                : 'border-slate-800 bg-[#070a13] text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[11px] font-semibold truncate">{st.label}</span>
+                              {active && (
+                                <Check
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    isCadEng
+                                      ? 'text-[#38BDF8]'
+                                      : isCadEngLight
+                                        ? 'text-[#0284C7]'
+                                        : isGeoSquare
+                                        ? 'text-[#38BDF8]'
+                                        : isStainedGlass
+                                          ? 'text-[#FFF8E6]'
+                                          : isFullArt
+                                            ? 'text-[#F5E6C8]'
+                                            : isGouache
+                                              ? 'text-[#EFE9DD]'
+                                              : isAdaptive
+                                                ? 'text-cyan-300'
+                                                : 'text-purple-300'
+                                  }`}
                                 />
-                              </span>
-                            </div>
-
-                            <div
-                              data-icon-style-preview={st.id}
-                              data-btn-has-text="false"
-                              style={{
-                                borderWidth: '1.5px',
-                                borderStyle: 'solid',
-                                borderImageSource: 'linear-gradient(135deg, #38BDF8 0%, #38BDF8 50%, #A855F7 50%, #A855F7 100%)',
-                                borderImageSlice: 1,
-                                '--btn-primary-color': '#38BDF8',
-                              } as React.CSSProperties}
-                              className="w-7 h-7 bg-[#0c1220] flex items-center justify-center shrink-0"
-                            >
-                              {st.id === 'square_solid' ? (
-                                <Orbit className="w-full h-full text-sky-400" />
-                              ) : (
-                                <Orbit className="w-3.5 h-3.5 text-sky-400" />
                               )}
                             </div>
 
-                            <div
-                              data-icon-style-preview={st.id}
-                              data-btn-has-text="true"
-                              style={{
-                                borderWidth: '1.5px',
-                                borderStyle: 'solid',
-                                borderImageSource: 'linear-gradient(135deg, #10B981 0%, #10B981 50%, #38BDF8 50%, #38BDF8 100%)',
-                                borderImageSlice: 1,
-                                '--btn-primary-color': '#10B981',
-                              } as React.CSSProperties}
-                              className="h-7 flex-1 bg-[#0c1220] flex items-center gap-1 pr-1.5 min-w-0"
-                            >
-                              <span
-                                className={
-                                  st.id === 'square_solid'
-                                    ? 'h-full aspect-square flex items-center justify-center text-emerald-400 shrink-0'
-                                    : 'w-3.5 h-3.5 ml-1.5 flex items-center justify-center text-emerald-400 shrink-0'
-                                }
+                            {isCadEng ? (
+                              <div
+                                data-icon-style-preview="cad_eng"
+                                className="grid grid-cols-5 gap-0 border border-[#2C3442] bg-[#14171D] overflow-hidden"
                               >
                                 <ToolIcon
-                                  iconName="trees"
-                                  iconStyleOverride={st.id}
-                                  className={st.id === 'square_solid' ? 'w-full h-full' : 'w-3.5 h-3.5'}
+                                  iconName="crosshair"
+                                  iconStyleOverride="cad_eng"
+                                  className="w-full aspect-square"
                                 />
+                                <ToolIcon
+                                  iconName="trees"
+                                  iconStyleOverride="cad_eng"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="sun"
+                                  iconStyleOverride="cad_eng"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="compass"
+                                  iconStyleOverride="cad_eng"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="radar"
+                                  iconStyleOverride="cad_eng"
+                                  className="w-full aspect-square"
+                                />
+                              </div>
+                            ) : isCadEngLight ? (
+                              <div
+                                data-icon-style-preview="cad_eng_light"
+                                className="grid grid-cols-5 gap-0 border border-[#CBD5E1] bg-[#F3F6FA] overflow-hidden"
+                              >
+                                <ToolIcon
+                                  iconName="crosshair"
+                                  iconStyleOverride="cad_eng_light"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="trees"
+                                  iconStyleOverride="cad_eng_light"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="sun"
+                                  iconStyleOverride="cad_eng_light"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="compass"
+                                  iconStyleOverride="cad_eng_light"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="radar"
+                                  iconStyleOverride="cad_eng_light"
+                                  className="w-full aspect-square"
+                                />
+                              </div>
+                            ) : isGeoSquare ? (
+                              <div
+                                data-icon-style-preview="geo_square"
+                                className="grid grid-cols-5 gap-0 border border-[#38BDF8]/40 bg-[#060B14] overflow-hidden"
+                              >
+                                <ToolIcon
+                                  iconName="flame"
+                                  iconStyleOverride="geo_square"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="trees"
+                                  iconStyleOverride="geo_square"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="sun"
+                                  iconStyleOverride="geo_square"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="orbit"
+                                  iconStyleOverride="geo_square"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="radar"
+                                  iconStyleOverride="geo_square"
+                                  className="w-full aspect-square"
+                                />
+                              </div>
+                            ) : isStainedGlass ? (
+                              <div
+                                data-icon-style-preview="stained_glass"
+                                className="grid grid-cols-5 gap-0 border border-[#FFF8E6]/40 bg-[#0B192C] overflow-hidden"
+                              >
+                                <ToolIcon
+                                  iconName="flame"
+                                  iconStyleOverride="stained_glass"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="trees"
+                                  iconStyleOverride="stained_glass"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="sun"
+                                  iconStyleOverride="stained_glass"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="orbit"
+                                  iconStyleOverride="stained_glass"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="radar"
+                                  iconStyleOverride="stained_glass"
+                                  className="w-full aspect-square"
+                                />
+                              </div>
+                            ) : isFullArt ? (
+                              <div
+                                data-icon-style-preview="full_art_tile"
+                                className="grid grid-cols-5 gap-0 border border-[#F5E6C8]/30 bg-[#14110E] overflow-hidden"
+                              >
+                                <ToolIcon
+                                  iconName="flame"
+                                  iconStyleOverride="full_art_tile"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="trees"
+                                  iconStyleOverride="full_art_tile"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="droplets"
+                                  iconStyleOverride="full_art_tile"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="orbit"
+                                  iconStyleOverride="full_art_tile"
+                                  className="w-full aspect-square"
+                                />
+                                <ToolIcon
+                                  iconName="compass"
+                                  iconStyleOverride="full_art_tile"
+                                  className="w-full aspect-square"
+                                />
+                              </div>
+                            ) : isGouache ? (
+                              <div
+                                data-icon-style-preview="gouache_print"
+                                className="flex items-center justify-between gap-1.5 py-1 px-1.5 rounded-[8px] border border-[#EFE9DD]/20 bg-[#1C1B1A] overflow-hidden"
+                              >
+                                <ToolIcon
+                                  iconName="flame"
+                                  iconStyleOverride="gouache_print"
+                                  semanticGroup="destroy"
+                                  className="w-7 h-7 shrink-0"
+                                />
+                                <ToolIcon
+                                  iconName="trees"
+                                  iconStyleOverride="gouache_print"
+                                  semanticGroup="create"
+                                  className="w-7 h-7 shrink-0"
+                                />
+                                <ToolIcon
+                                  iconName="sun"
+                                  iconStyleOverride="gouache_print"
+                                  semanticGroup="sim"
+                                  className="w-7 h-7 shrink-0"
+                                />
+                                <ToolIcon
+                                  iconName="orbit"
+                                  iconStyleOverride="gouache_print"
+                                  semanticGroup="nav"
+                                  className="w-7 h-7 shrink-0"
+                                />
+                                <ToolIcon
+                                  iconName="compass"
+                                  iconStyleOverride="gouache_print"
+                                  semanticGroup="probe"
+                                  className="w-7 h-7 shrink-0"
+                                />
+                              </div>
+                            ) : isAdaptive ? (
+                              <div
+                                data-icon-style-preview="adaptive_hud"
+                                className="flex items-center gap-1.5 py-1 px-1.5 border border-slate-800/80 bg-[#050810] overflow-hidden"
+                              >
+                                <AdaptiveSciFiIcon
+                                  shape="square"
+                                  icon={TOOL_ICON_MAP.flame}
+                                  accentColor="#F43F5E"
+                                  secondaryColor="#F59E0B"
+                                  code="THR"
+                                  progress={0.78}
+                                  density="standard"
+                                  size="xs"
+                                />
+                                <AdaptiveSciFiIcon
+                                  shape="circle"
+                                  icon={TOOL_ICON_MAP.zap}
+                                  accentColor="#38BDF8"
+                                  secondaryColor="#F59E0B"
+                                  code="LAS"
+                                  progress={0.86}
+                                  density="standard"
+                                  size="xs"
+                                />
+                                <AdaptiveSciFiIcon
+                                  shape="wheel"
+                                  icon={TOOL_ICON_MAP.orbit}
+                                  accentColor="#A855F7"
+                                  secondaryColor="#38BDF8"
+                                  code="ORB"
+                                  progress={0.64}
+                                  density="standard"
+                                  size="xs"
+                                />
+                                <AdaptiveSciFiIcon
+                                  shape="rect"
+                                  icon={TOOL_ICON_MAP.trees}
+                                  accentColor="#10B981"
+                                  secondaryColor="#38BDF8"
+                                  code="BIO"
+                                  metric="LV.3"
+                                  progress={0.85}
+                                  density="detailed"
+                                  size="xs"
+                                  className="flex-1 min-w-0"
+                                />
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2 py-1 px-1.5 border border-slate-800/80 bg-[#050810]">
+                                <div
+                                  data-icon-style-preview={st.id}
+                                  data-btn-has-text="false"
+                                  style={{
+                                    color: '#F43F5E',
+                                    borderWidth: '1.5px',
+                                    borderStyle: 'solid',
+                                    borderImageSource:
+                                      'linear-gradient(135deg, #F43F5E 0%, #F43F5E 50%, #F59E0B 50%, #F59E0B 100%)',
+                                    borderImageSlice: 1,
+                                  }}
+                                  className="w-7 h-7 bg-[#0c1220] flex items-center justify-center shrink-0"
+                                >
+                                  <span
+                                    className={
+                                      isSolid
+                                        ? 'w-full h-full flex items-center justify-center'
+                                        : 'w-3.5 h-3.5 flex items-center justify-center'
+                                    }
+                                  >
+                                    <ToolIcon
+                                      iconName="flame"
+                                      iconStyleOverride={st.id}
+                                      className={isSolid ? 'w-full h-full' : 'w-3.5 h-3.5'}
+                                    />
+                                  </span>
+                                </div>
+
+                                <div
+                                  data-icon-style-preview={st.id}
+                                  data-btn-has-text="false"
+                                  style={
+                                    {
+                                      borderWidth: '1.5px',
+                                      borderStyle: 'solid',
+                                      borderImageSource:
+                                        'linear-gradient(135deg, #38BDF8 0%, #38BDF8 50%, #A855F7 50%, #A855F7 100%)',
+                                      borderImageSlice: 1,
+                                      '--btn-primary-color': '#38BDF8',
+                                    } as React.CSSProperties
+                                  }
+                                  className="w-7 h-7 bg-[#0c1220] flex items-center justify-center shrink-0"
+                                >
+                                  {isSolid ? (
+                                    <Orbit className="w-full h-full text-sky-400" />
+                                  ) : (
+                                    <Orbit className="w-3.5 h-3.5 text-sky-400" />
+                                  )}
+                                </div>
+
+                                <div
+                                  data-icon-style-preview={st.id}
+                                  data-btn-has-text="true"
+                                  style={
+                                    {
+                                      borderWidth: '1.5px',
+                                      borderStyle: 'solid',
+                                      borderImageSource:
+                                        'linear-gradient(135deg, #10B981 0%, #10B981 50%, #38BDF8 50%, #38BDF8 100%)',
+                                      borderImageSlice: 1,
+                                      '--btn-primary-color': '#10B981',
+                                    } as React.CSSProperties
+                                  }
+                                  className="h-7 flex-1 bg-[#0c1220] flex items-center gap-1 pr-1.5 min-w-0"
+                                >
+                                  <span
+                                    className={
+                                      isSolid
+                                        ? 'h-full aspect-square flex items-center justify-center text-emerald-400 shrink-0'
+                                        : 'w-3.5 h-3.5 ml-1.5 flex items-center justify-center text-emerald-400 shrink-0'
+                                    }
+                                  >
+                                    <ToolIcon
+                                      iconName="trees"
+                                      iconStyleOverride={st.id}
+                                      className={isSolid ? 'w-full h-full' : 'w-3.5 h-3.5'}
+                                    />
+                                  </span>
+                                  <span className="text-[10px] text-slate-200 truncate">示例按钮</span>
+                                </div>
+                              </div>
+                            )}
+
+                            <span className="text-[9.5px] text-slate-400 leading-snug">{st.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Interactive Adaptive Sci-Fi 4-Shape Gallery & Customization */}
+                    {iconStyle === 'adaptive_hud' && (() => {
+                      const sample =
+                        ADAPTIVE_PREVIEW_SAMPLES[adaptiveSampleIdx % ADAPTIVE_PREVIEW_SAMPLES.length];
+                      const SampleIcon = TOOL_ICON_MAP[sample.iconName];
+                      return (
+                        <div
+                          data-testid="adaptive-icon-studio"
+                          className="border border-slate-800 bg-[#050810] p-2 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10.5px] font-semibold text-cyan-200">
+                              多形态自适应预览
+                              <span className="font-normal text-slate-400 ml-1.5">
+                                {sample.code} · {sample.label} · {sample.metric}
                               </span>
-                              <span className="text-[10px] text-slate-200 truncate">示例按钮</span>
+                            </span>
+                            <div className="flex items-center gap-1">
+                              {ADAPTIVE_PREVIEW_SAMPLES.map((s, idx) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  data-btn-raw="true"
+                                  onClick={() => setAdaptiveSampleIdx(idx)}
+                                  className={`px-1.5 py-0.5 text-[9.5px] border transition-colors cursor-pointer whitespace-nowrap ${
+                                    idx === adaptiveSampleIdx
+                                      ? 'border-cyan-400/80 bg-cyan-950/60 text-cyan-100'
+                                      : 'border-slate-800 bg-[#0a101d] text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  {s.label}
+                                </button>
+                              ))}
                             </div>
                           </div>
 
-                          <span className="text-[9.5px] text-slate-400 leading-snug">{st.desc}</span>
-                        </button>
+                          {/* Live 4-Shape Showcase Grid */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 pb-0.5">
+                            <div className="flex flex-col items-center gap-1.5 py-2 px-1 border border-slate-800/70 bg-[#080d18]">
+                              <AdaptiveSciFiIcon
+                                shape="square"
+                                icon={SampleIcon}
+                                accentColor={sample.accentColor}
+                                secondaryColor={sample.secondaryColor}
+                                code={sample.code}
+                                metric={sample.metric}
+                                progress={sample.progress}
+                                density={adaptiveIconDensity}
+                                active
+                                size="lg"
+                              />
+                              <span className="text-[9.5px] text-slate-400">切角正方形</span>
+                            </div>
+
+                            <div className="flex flex-col items-center gap-1.5 py-2 px-1 border border-slate-800/70 bg-[#080d18]">
+                              <AdaptiveSciFiIcon
+                                shape="circle"
+                                icon={SampleIcon}
+                                accentColor={sample.accentColor}
+                                secondaryColor={sample.secondaryColor}
+                                code={sample.code}
+                                metric={sample.metric}
+                                progress={sample.progress}
+                                density={adaptiveIconDensity}
+                                active
+                                size="lg"
+                              />
+                              <span className="text-[9.5px] text-slate-400">光学刻度圆</span>
+                            </div>
+
+                            <div className="flex flex-col items-center gap-1.5 py-2 px-1 border border-slate-800/70 bg-[#080d18]">
+                              <AdaptiveSciFiIcon
+                                shape="wheel"
+                                icon={SampleIcon}
+                                accentColor={sample.accentColor}
+                                secondaryColor={sample.secondaryColor}
+                                code={sample.code}
+                                metric={sample.metric}
+                                progress={sample.progress}
+                                density={adaptiveIconDensity}
+                                active
+                                size="lg"
+                              />
+                              <span className="text-[9.5px] text-slate-400">星仪轮盘形</span>
+                            </div>
+
+                            <div className="flex flex-col items-center justify-center gap-1.5 py-2 px-2 border border-slate-800/70 bg-[#080d18]">
+                              <AdaptiveSciFiIcon
+                                shape="rect"
+                                icon={SampleIcon}
+                                accentColor={sample.accentColor}
+                                secondaryColor={sample.secondaryColor}
+                                code={sample.code}
+                                label={sample.label}
+                                metric={sample.metric}
+                                progress={sample.progress}
+                                density={adaptiveIconDensity}
+                                active
+                                size="lg"
+                                className="w-full"
+                              />
+                              <span className="text-[9.5px] text-slate-400">遥测长方形</span>
+                            </div>
+                          </div>
+
+                          {/* Shape Preference & Info Density Selectors */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
+                            {onChangeAdaptiveIconShape && (
+                              <div className="space-y-1">
+                                <div className="text-[10px] text-slate-400">默认形态倾向</div>
+                                <div className="grid grid-cols-5 gap-0.5">
+                                  {ADAPTIVE_ICON_SHAPE_PREFS.map((p) => {
+                                    const isSel = adaptiveIconShape === p.id;
+                                    return (
+                                      <button
+                                        key={p.id}
+                                        type="button"
+                                        data-btn-raw="true"
+                                        data-testid={`settings-icon-shape-${p.id}`}
+                                        aria-pressed={isSel}
+                                        title={p.desc}
+                                        onClick={() => onChangeAdaptiveIconShape(p.id)}
+                                        className={`h-6 text-[10px] border transition-colors cursor-pointer whitespace-nowrap ${
+                                          isSel
+                                            ? 'border-cyan-400/80 bg-cyan-950/65 text-cyan-100 font-semibold'
+                                            : 'border-slate-800 bg-[#0a101d] text-slate-400 hover:text-slate-100'
+                                        }`}
+                                      >
+                                        {p.shortLabel}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {onChangeAdaptiveIconDensity && (
+                              <div className="space-y-1">
+                                <div className="text-[10px] text-slate-400">信息密度</div>
+                                <div className="grid grid-cols-3 gap-0.5">
+                                  {ADAPTIVE_ICON_DENSITIES.map((d) => {
+                                    const isSel = adaptiveIconDensity === d.id;
+                                    return (
+                                      <button
+                                        key={d.id}
+                                        type="button"
+                                        data-btn-raw="true"
+                                        data-testid={`settings-icon-density-${d.id}`}
+                                        aria-pressed={isSel}
+                                        title={d.desc}
+                                        onClick={() => onChangeAdaptiveIconDensity(d.id)}
+                                        className={`h-6 text-[10px] border transition-colors cursor-pointer whitespace-nowrap ${
+                                          isSel
+                                            ? 'border-amber-400/80 bg-amber-950/50 text-amber-100 font-semibold'
+                                            : 'border-slate-800 bg-[#0a101d] text-slate-400 hover:text-slate-100'
+                                        }`}
+                                      >
+                                        {d.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       );
-                    })}
+                    })()}
                   </div>
                 )}
 
@@ -1479,6 +1984,213 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Multi-Layer Radial Marking Menu Configuration */}
+              {(() => {
+                const adaptCfg = resolveBrowserAdaptConfig(config.browserAdapt);
+                const layerCount = normalizeRadialLayerCount(adaptCfg.radialLayerCount);
+                const slotCounts = normalizeRadialLayerSlotCounts(adaptCfg.radialLayerSlotCounts);
+                const totalCap = slotCounts.slice(0, layerCount).reduce((s, n) => s + n, 0);
+                const patchAdapt = (partial: Partial<BrowserAdaptConfig>) =>
+                  onUpdateConfig({
+                    browserAdapt: resolveBrowserAdaptConfig({ ...adaptCfg, ...partial }),
+                  });
+                const updateLayerSlots = (layerIdx: number, nextSlots: number) => {
+                  const clamped = Math.max(
+                    MIN_RADIAL_SLOTS_PER_LAYER,
+                    Math.min(MAX_RADIAL_SLOTS_PER_LAYER, Math.round(nextSlots)),
+                  );
+                  const nextTuple: [number, number, number, number] = [...slotCounts];
+                  nextTuple[layerIdx] = clamped;
+                  patchAdapt({ radialLayerSlotCounts: nextTuple });
+                };
+                return (
+                  <div
+                    data-scrub-section="03·环形菜单"
+                    data-testid="settings-radial-menu-config"
+                    className="pt-1.5 border-t border-slate-800 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1 pb-0.5 border-b border-slate-800/80">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          data-jump-left-anchor="true"
+                          className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+                        >
+                          03
+                        </span>
+                        <Orbit className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="text-[10.5px] font-semibold text-white">
+                          多层级全菜单备份圆盘 (Radial Menu)
+                        </span>
+                      </div>
+                      <span className="font-mono-tabular text-[10px] text-cyan-300">
+                        {layerCount} 层 · 每页 {totalCap} 按钮
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1">
+                      <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
+                        <span className="text-[10.5px]">视觉布局模式</span>
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-testid="settings-radial-mode-concentric"
+                            onClick={() => patchAdapt({ radialMenuMode: 'concentric_rings' })}
+                            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                              adaptCfg.radialMenuMode !== 'fisheye_cluster'
+                                ? 'border-sky-400 bg-sky-950/70 text-sky-100 font-semibold'
+                                : 'border-slate-700 bg-[#0b101d] text-slate-400 hover:text-slate-100'
+                            }`}
+                          >
+                            模式1·扇环
+                          </button>
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-testid="settings-radial-mode-fisheye"
+                            onClick={() => patchAdapt({ radialMenuMode: 'fisheye_cluster' })}
+                            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                              adaptCfg.radialMenuMode === 'fisheye_cluster'
+                                ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100 font-semibold'
+                                : 'border-slate-700 bg-[#0b101d] text-slate-400 hover:text-slate-100'
+                            }`}
+                          >
+                            模式2·蜂窝
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
+                        <span className="text-[10.5px]">流畅拖拽拉出模式</span>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-testid="settings-radial-fluid-btn"
+                          onClick={() => patchAdapt({ fluidRadialDrag: !adaptCfg.fluidRadialDrag })}
+                          className={`h-6 px-2 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                            adaptCfg.fluidRadialDrag
+                              ? 'border-cyan-400 bg-cyan-950/65 text-cyan-100'
+                              : 'border-slate-700 bg-[#070a13] text-slate-400'
+                          }`}
+                        >
+                          {adaptCfg.fluidRadialDrag ? '流畅拖拽' : '经典长按'}
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between py-0.5 px-1.5 rounded-xs border border-slate-800 bg-[#070a13]">
+                        <span className="text-[10.5px] shrink-0 mr-1">蜂窝级数</span>
+                        <div className="flex flex-wrap items-center justify-end gap-0.5">
+                          {Array.from({ length: MAX_RADIAL_LAYERS }, (_, i) => i + 1).map((cnt) => (
+                            <button
+                              key={cnt}
+                              type="button"
+                              tabIndex={-1}
+                              data-testid={`settings-radial-layers-${cnt}`}
+                              onClick={() => patchAdapt({ radialLayerCount: cnt })}
+                              className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono-tabular cursor-pointer ${
+                                layerCount === cnt
+                                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100 font-semibold'
+                                  : 'border-slate-700 bg-[#0b101d] text-slate-400 hover:text-slate-100'
+                              }`}
+                            >
+                              {cnt}级
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                      {[0, 1, 2, 3].map((idx) => {
+                        const enabled = idx < layerCount;
+                        const val = slotCounts[idx];
+                        const layerNames = ['第1层 内环', '第2层 中环', '第3层 外环', '第4层 扩展'];
+                        return (
+                          <div
+                            key={idx}
+                            className={`rounded-xs border px-1.5 py-1 flex items-center justify-between gap-1 ${
+                              enabled
+                                ? 'border-slate-700 bg-[#070a13] text-slate-200'
+                                : 'border-slate-800/60 bg-[#050810] text-slate-600 opacity-55'
+                            }`}
+                          >
+                            <span className="text-[9.5px] truncate">{layerNames[idx]}</span>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                disabled={!enabled || val <= MIN_RADIAL_SLOTS_PER_LAYER}
+                                onClick={() => updateLayerSlots(idx, val - 1)}
+                                className="w-5 h-5 rounded-xs border border-slate-700 bg-[#0b101d] text-slate-200 hover:border-cyan-400 disabled:opacity-35 cursor-pointer font-mono-tabular text-[11px]"
+                              >
+                                -
+                              </button>
+                              <span
+                                data-testid={`settings-radial-slot-val-${idx}`}
+                                className="w-6 text-center font-mono-tabular text-[10.5px] text-cyan-200 font-semibold"
+                              >
+                                {val}
+                              </span>
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                disabled={!enabled || val >= MAX_RADIAL_SLOTS_PER_LAYER}
+                                onClick={() => updateLayerSlots(idx, val + 1)}
+                                className="w-5 h-5 rounded-xs border border-slate-700 bg-[#0b101d] text-slate-200 hover:border-cyan-400 disabled:opacity-35 cursor-pointer font-mono-tabular text-[11px]"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {RADIAL_LAYOUT_PRESETS.map((preset) => {
+                          const active =
+                            layerCount === preset.layerCount &&
+                            preset.slotCounts.slice(0, layerCount).every((n, i) => slotCounts[i] === n);
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              tabIndex={-1}
+                              data-testid={`settings-radial-preset-${preset.id}`}
+                              onClick={() =>
+                                patchAdapt({
+                                  radialLayerCount: preset.layerCount,
+                                  radialLayerSlotCounts: [...preset.slotCounts],
+                                })
+                              }
+                              className={`h-6 px-2 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap ${
+                                active
+                                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100 font-semibold'
+                                  : 'border-slate-700 bg-[#070a13] text-slate-300 hover:border-cyan-400/60'
+                              }`}
+                            >
+                              {preset.label} ({preset.slotCounts.slice(0, preset.layerCount).join('/')})
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() =>
+                          patchAdapt({
+                            radialLayerCount: Math.max(MIN_RADIAL_LAYERS, Math.min(MAX_RADIAL_LAYERS, 4)),
+                            radialLayerSlotCounts: [...DEFAULT_RADIAL_LAYER_SLOT_COUNTS],
+                          })
+                        }
+                        className="h-6 px-2 rounded-xs border border-slate-700 bg-[#070a13] hover:border-amber-400/70 text-[10px] text-slate-300 cursor-pointer"
+                      >
+                        恢复4级默认
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Multi-Mode Custom Mouse Pointer & Style Customization */}
               {pointerPrefs && onUpdatePointerPrefs && (

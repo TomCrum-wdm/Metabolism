@@ -103,6 +103,10 @@ import {
   buildExplicitButtonMarkerProps,
   typesToMarkerColors,
 } from '../engine/buttonColorMarkers';
+import {
+  STUDIO_VIEWPORT_FRAME_MODES,
+  StudioViewportFrameMode,
+} from '../engine/studioWorkspace';
 import { CompoundEyeControls } from './CompoundEyeControls';
 
 const CAMERA_LABEL: Record<CameraMode, string> = {
@@ -1396,6 +1400,8 @@ export interface ViewportContextStripProps {
     couplingEnabled?: boolean;
     timeScaleGaPerSec?: number;
   }) => void;
+  viewportFrameMode?: StudioViewportFrameMode;
+  onChangeViewportFrameMode?: (mode: StudioViewportFrameMode) => void;
 }
 
 export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
@@ -1419,6 +1425,8 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
   onToggleObservatory,
   onJumpLifecycleEpoch,
   onSetLifecycleParams,
+  viewportFrameMode = 'fill',
+  onChangeViewportFrameMode,
 }) => {
   const displayMode: UiButtonDisplayMode =
     buttonDisplayMode ?? (iconOnlyMode ? 'icon_only' : 'both');
@@ -1640,6 +1648,43 @@ export const ViewportContextStrip: React.FC<ViewportContextStripProps> = ({
                 {showBtnIcon && <RotateCcw className="w-2.5 h-2.5 shrink-0" />}
                 {showBtnText && <span>平视</span>}
               </button>
+            )}
+
+            {onChangeViewportFrameMode && (
+              <div
+                data-testid="hud-viewport-frame-switcher"
+                className="flex items-center gap-0 border-l border-slate-800 pl-1"
+                title="切换 3D 视口宽高模式（铺满 / 1:1 / 16:9 / 自由拖拽）"
+              >
+                {STUDIO_VIEWPORT_FRAME_MODES.map((m) => {
+                  const active = viewportFrameMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      tabIndex={-1}
+                      data-testid={`hud-vp-frame-${m.id}`}
+                      aria-pressed={active}
+                      aria-label={`视口比例 ${m.label}`}
+                      title={m.desc}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onChangeViewportFrameMode(m.id);
+                      }}
+                      {...buildExplicitButtonMarkerProps(
+                        typesToMarkerColors(['layout', 'camera']),
+                      )}
+                      className={`h-5 rounded-xs border text-[10px] flex items-center justify-center cursor-pointer whitespace-nowrap shrink-0 transition-colors px-1.5 ${
+                        active
+                          ? 'border-sky-400 bg-sky-950/80 text-sky-100'
+                          : 'border-slate-800 bg-slate-900/75 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
             )}
 
             {/* Locomotion Mode Selector (Walk+Jetpack / Vector Flight / XYZ Ortho) */}

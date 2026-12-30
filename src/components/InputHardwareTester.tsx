@@ -18,11 +18,15 @@ import {
   DEFAULT_GAMEPAD_BUTTON_MAP,
   DEFAULT_KEY_BINDINGS,
   EMPTY_GAMEPAD_SNAPSHOT,
+  formatKeyBindingFromEvent,
   formatKeyCodeShort,
   GAMEPAD_BUTTON_ROLE_OPTIONS,
   GamepadAdaptationConfig,
   GamepadRuntimeDiagnostics,
+  isModifierKeyCode,
   KEY_BINDING_ACTIONS,
+  KEY_BINDING_CATEGORY_META,
+  KeyBindingActionCategory,
   KEYBOARD_BINDING_PRESETS,
   KEYBOARD_VISUAL_ROWS,
   matchRemoteButtonFromCode,
@@ -97,9 +101,57 @@ export const KeyboardHardwareTester: React.FC<KeyboardHardwareTesterProps> = ({
   } | null>(null);
   const [recentRibbon, setRecentRibbon] = useState<string[]>([]);
   const [swapBanner, setSwapBanner] = useState<string | null>(null);
+  const [activeCategory, setActiveCategory] = useState<'all' | KeyBindingActionCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const hitTimesRef = useRef<number[]>([]);
   const [kps, setKps] = useState(0);
   const lastHitAtRef = useRef(0);
+
+  // Tell global shortcut listeners to yield while the user is actively recording a keybinding
+  useEffect(() => {
+    if (bindingKeyId) {
+      document.documentElement.dataset.tsBindingKeyActive = 'true';
+    } else {
+      delete document.documentElement.dataset.tsBindingKeyActive;
+    }
+    return () => {
+      delete document.documentElement.dataset.tsBindingKeyActive;
+    };
+  }, [bindingKeyId]);
+
+  const categoryLabelMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const c of KEY_BINDING_CATEGORY_META) {
+      map[c.id] = c.label;
+    }
+    return map;
+  }, []);
+
+  const modifiedCount = useMemo(
+    () =>
+      KEY_BINDING_ACTIONS.reduce(
+        (cnt, item) => cnt + (resolvedBindings[item.id] !== item.defaultCode ? 1 : 0),
+        0,
+      ),
+    [resolvedBindings],
+  );
+
+  const filteredActions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return KEY_BINDING_ACTIONS.filter((item) => {
+      if (activeCategory !== 'all' && item.category !== activeCategory) return false;
+      if (!q) return true;
+      const curCode = resolvedBindings[item.id] ?? item.defaultCode;
+      const formatted = formatKeyCodeShort(curCode).toLowerCase();
+      return (
+        item.label.toLowerCase().includes(q) ||
+        item.shortLabel.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q) ||
+        formatted.includes(q) ||
+        curCode.toLowerCase().includes(q)
+      );
+    });
+  }, [activeCategory, resolvedBindings, searchQuery]);
 
   // Inverse map: key code -> bound action metadata
   const codeToAction = useMemo(() => {
@@ -159,12 +211,20 @@ export const KeyboardHardwareTester: React.FC<KeyboardHardwareTesterProps> = ({
       if (bindingKeyId) {
         e.preventDefault();
         e.stopPropagation();
-        if (e.code === 'Escape') {
+        if (e.code === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
           onSelectBindTarget(null);
           return;
         }
-        handleAssignWithFeedback(bindingKeyId, e.code);
-        recordKeyTap(e.code, e.key);
+        const targetMeta = KEY_BINDING_ACTIONS.find((a) => a.id === bindingKeyId);
+        // Wait for a main key when pressing modifiers for regular/combo actions,
+        // unless the action itself is designed for standalone modifier keys (e.g. descend / sprint).
+        if (isModifierKeyCode(e.code) && !targetMeta?.allowStandaloneModifier) {
+          return;
+        }
+        const bindingStr = formatKeyBindingFromEvent(e);
+        if (!bindingStr) return;
+        handleAssignWithFeedback(bindingKeyId, bindingStr);
+        recordKeyTap(e.code, formatKeyCodeShort(bindingStr));
         return;
       }
 
@@ -419,61 +479,149 @@ export const KeyboardHardwareTester: React.FC<KeyboardHardwareTesterProps> = ({
         </div>
       )}
 
-      {/* Categorized 12-Action Keybinding Editor Grid */}
-      <div data-scrub-section="02·按键绑定" className="space-y-1">
-        <div className="flex items-center gap-1.5 pb-0.5 border-b border-slate-800/80">
-          <span
-            data-jump-left-anchor="true"
-            className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
-          >
-            02
-          </span>
-          <span className="text-[10px] font-semibold text-slate-300">12 动作按键绑定矩阵</span>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-        {KEY_BINDING_ACTIONS.map((item) => {
-          const currentCode = resolvedBindings[item.id] ?? DEFAULT_KEY_BINDINGS[item.id];
-          const isBinding = bindingKeyId === item.id;
-          const isDown = pressedCodes.has(currentCode);
-          return (
-            <div
-              key={item.id}
-              className={`flex items-center justify-between px-1.5 py-0.5 rounded-xs border transition-colors ${
-                isDown
-                  ? 'border-cyan-400 bg-cyan-950/45'
-                  : 'border-slate-800 bg-[#070a13]'
-              }`}
+      {/* Categorized & Searchable Full Keybinding Editor Matrix */}
+      <div data-scrub-section="02·按键绑定" className="space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1 border-b border-slate-800/80">
+          <div className="flex items-center gap-1.5">
+            <span
+              data-jump-left-anchor="true"
+              className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
             >
-              <div className="min-w-0 pr-2">
-                <div className="text-[11px] text-slate-200 truncate">{item.label}</div>
-                <div className="text-[9px] text-slate-500">
-                  {item.category === 'movement'
-                    ? '移动操控'
-                    : item.category === 'camera'
-                      ? '视角调度'
-                      : '系统功能'}
-                </div>
-              </div>
+              02
+            </span>
+            <span className="text-[10.5px] font-semibold text-slate-200">
+              {KEY_BINDING_ACTIONS.length} 项全功能按键绑定矩阵
+            </span>
+            {modifiedCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-[2px] border border-amber-500/50 bg-amber-950/50 text-[9px] font-mono-tabular text-amber-200">
+                已改 {modifiedCount} 项
+              </span>
+            )}
+          </div>
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="搜索动作 / 工作台 / 按键..."
+            data-testid="keybind-search-input"
+            className="h-6 w-44 sm:w-52 px-2 rounded-xs border border-slate-700 bg-[#050810] text-[10px] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+          />
+        </div>
+
+        {/* Category Filter Tabs */}
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-btn-raw="true"
+            tabIndex={-1}
+            data-testid="keybind-cat-all"
+            onClick={() => setActiveCategory('all')}
+            className={`h-6 px-2 rounded-xs border text-[9.5px] font-medium cursor-pointer transition-colors ${
+              activeCategory === 'all'
+                ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
+                : 'border-slate-800 bg-[#070a13] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+            }`}
+          >
+            全部 ({KEY_BINDING_ACTIONS.length})
+          </button>
+          {KEY_BINDING_CATEGORY_META.map((cat) => {
+            const count = KEY_BINDING_ACTIONS.filter((a) => a.category === cat.id).length;
+            const active = activeCategory === cat.id;
+            return (
               <button
+                key={cat.id}
                 type="button"
                 data-btn-raw="true"
-                data-testid={`keybind-btn-${item.id}`}
                 tabIndex={-1}
-                onClick={() => onSelectBindTarget(isBinding ? null : item.id)}
-                className={`h-7 min-w-[74px] px-2.5 rounded-xs border font-mono-tabular text-[10.5px] cursor-pointer transition-all shrink-0 ${
-                  isBinding
-                    ? 'border-amber-400 bg-amber-950/85 text-amber-200 animate-pulse'
-                    : isDown
-                      ? 'border-cyan-300 bg-cyan-500/30 text-white'
-                      : 'border-slate-700 bg-[#0c111d] text-cyan-300 hover:border-cyan-400'
+                data-testid={`keybind-cat-${cat.id}`}
+                onClick={() => setActiveCategory(cat.id)}
+                className={`h-6 px-2 rounded-xs border text-[9.5px] font-medium cursor-pointer transition-colors ${
+                  active
+                    ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
+                    : 'border-slate-800 bg-[#070a13] text-slate-400 hover:border-slate-600 hover:text-slate-200'
                 }`}
               >
-                {isBinding ? '按任意键...' : formatKeyCodeShort(currentCode)}
+                {cat.shortLabel} ({count})
               </button>
-            </div>
-          );
-        })}
+            );
+          })}
         </div>
+
+        {filteredActions.length === 0 ? (
+          <div className="py-4 text-center text-[10.5px] text-slate-500 border border-dashed border-slate-800 rounded-xs bg-[#070a13]">
+            未找到匹配的按键绑定，试试清空搜索或切换分类。
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 max-h-[380px] overflow-y-auto pr-0.5">
+            {filteredActions.map((item) => {
+              const currentCode = resolvedBindings[item.id] ?? DEFAULT_KEY_BINDINGS[item.id];
+              const isBinding = bindingKeyId === item.id;
+              const isModified = currentCode !== item.defaultCode;
+              const isDown = !currentCode.includes('+') && pressedCodes.has(currentCode);
+              return (
+                <div
+                  key={item.id}
+                  className={`flex items-center justify-between gap-1 px-1.5 py-1 rounded-xs border transition-colors ${
+                    isDown
+                      ? 'border-cyan-400 bg-cyan-950/45'
+                      : isModified
+                        ? 'border-amber-600/60 bg-[#0c1118]'
+                        : 'border-slate-800 bg-[#070a13]'
+                  }`}
+                >
+                  <div className="min-w-0 pr-1">
+                    <div className="text-[11px] text-slate-200 truncate">{item.label}</div>
+                    <div className="text-[9px] text-slate-500 flex items-center gap-1">
+                      <span>{categoryLabelMap[item.category] ?? item.category}</span>
+                      {isModified && (
+                        <span className="text-amber-400/90 font-mono-tabular">
+                          · 默认 {formatKeyCodeShort(item.defaultCode)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isModified && (
+                      <button
+                        type="button"
+                        data-btn-raw="true"
+                        tabIndex={-1}
+                        title={`恢复默认 (${formatKeyCodeShort(item.defaultCode)})`}
+                        onClick={() => handleAssignWithFeedback(item.id, item.defaultCode)}
+                        className="h-7 w-6 rounded-xs border border-slate-700 bg-[#0a0f1b] hover:border-amber-400 text-slate-400 hover:text-amber-200 flex items-center justify-center cursor-pointer"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-btn-raw="true"
+                      data-testid={`keybind-btn-${item.id}`}
+                      tabIndex={-1}
+                      onClick={() => onSelectBindTarget(isBinding ? null : item.id)}
+                      title={
+                        isBinding
+                          ? '按下新按键或组合键（Ctrl/Alt/Shift + 键），按 ESC 取消'
+                          : `点击修改「${item.label}」（支持单键或 Ctrl/Alt/Shift 组合键）`
+                      }
+                      className={`h-7 min-w-[78px] px-2 rounded-xs border font-mono-tabular text-[10px] cursor-pointer transition-all whitespace-nowrap ${
+                        isBinding
+                          ? 'border-amber-400 bg-amber-950/85 text-amber-200 animate-pulse'
+                          : isDown
+                            ? 'border-cyan-300 bg-cyan-500/30 text-white'
+                            : isModified
+                              ? 'border-amber-500/70 bg-[#141720] text-amber-200 hover:border-amber-300'
+                              : 'border-slate-700 bg-[#0c111d] text-cyan-300 hover:border-cyan-400'
+                      }`}
+                    >
+                      {isBinding ? '按键/组合...' : formatKeyCodeShort(currentCode)}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

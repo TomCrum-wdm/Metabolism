@@ -14,6 +14,9 @@ import { RadialMenuState } from './useBrowserPrecisionAdapt';
 const RADIAL_GROUP_ORDER: ReadonlyArray<RadialMenuGroup> = [
   'ui_hub',
   'tools',
+  'panels',
+  'modals',
+  'workspace',
   'camera',
   'locomotion',
   'overlay',
@@ -187,6 +190,7 @@ export function useGamepadNavigation(opts: UseGamepadNavigationOptions): Gamepad
   const lastNavDirRef = useRef<SpatialNavDirection | null>(null);
   const nextRepeatAtRef = useRef(0);
   const radialAngleRef = useRef(-Math.PI / 2);
+  const radialRingLayerRef = useRef(0);
   const prevLtPressedRef = useRef(false);
   const ltHoldStartedAtRef = useRef(0);
   const ltOpenedRadialRef = useRef(false);
@@ -359,7 +363,17 @@ export function useGamepadNavigation(opts: UseGamepadNavigationOptions): Gamepad
       if (o.radialMenu) {
         o.onSetEngineUiBlocked(true);
 
-        // Aim radial selector smoothly via Left Stick, Right Stick, or D-Pad
+        // Aim radial selector smoothly via Left Stick, Right Stick, or D-Pad across ring layers
+        if (justPressed('X')) {
+          radialRingLayerRef.current = (radialRingLayerRef.current + 1) % 3;
+          const layerRadii = [65, 122, 184];
+          const aimR = layerRadii[radialRingLayerRef.current] ?? 65;
+          o.onUpdateRadialPointer(
+            o.radialMenu.centerX + Math.cos(radialAngleRef.current) * aimR,
+            o.radialMenu.centerY + Math.sin(radialAngleRef.current) * aimR,
+          );
+          radialAimedRef.current = true;
+        }
         const sx =
           Math.abs(snap.rightStick.x) > 0.2
             ? snap.rightStick.x
@@ -375,7 +389,8 @@ export function useGamepadNavigation(opts: UseGamepadNavigationOptions): Gamepad
 
         if (Math.hypot(sx, sy) > 0.22) {
           radialAimedRef.current = true;
-          const aimR = 88;
+          const layerRadii = [65, 122, 184];
+          const aimR = layerRadii[radialRingLayerRef.current % layerRadii.length] ?? 65;
           const norm = Math.hypot(sx, sy);
           const nx = sx / norm;
           const ny = sy / norm;

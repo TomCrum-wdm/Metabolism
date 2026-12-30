@@ -31,6 +31,8 @@ import {
 import {
   canFluidPullRadialFromTarget,
   clampRadialHubCenter,
+  computeFisheyeConstellationGeometry,
+  computeMultiRingRadialGeometry,
   isRadialLongPressExemptTarget,
   isSpecialContextTriggerTarget,
   RadialMenuGroup,
@@ -89,6 +91,7 @@ export interface BrowserPrecisionAdaptState {
   ) => void;
   registerRadialGestureCallbacks: (cbs: RadialGestureCallbacks | null) => void;
   releaseRadialGesturePin: () => void;
+  setRadialMenuLocked: (locked: boolean) => void;
   closeRadialMenu: () => void;
   openNativeBrowserMenuPanel: (rawX?: number, rawY?: number) => void;
   closeNativeMenuPanel: () => void;
@@ -102,8 +105,33 @@ export interface BrowserPrecisionAdaptState {
 
 const CONTEXT_MENU_EST_WIDTH = 276;
 const CONTEXT_MENU_EST_HEIGHT = 360;
-const RADIAL_OUTER_CLAMP_RADIUS = 148;
 const FLUID_PULL_THRESHOLD_PX = 14;
+
+function getDynamicRadialClampRadius(
+  cfg: Pick<
+    BrowserAdaptConfig,
+    'radialMenuMode' | 'radialLayerCount' | 'radialLayerSlotCounts'
+  >,
+  vw: number,
+  vh: number,
+): number {
+  if (cfg.radialMenuMode === 'fisheye_cluster') {
+    const geom = computeFisheyeConstellationGeometry({
+      layerCount: cfg.radialLayerCount,
+      layerSlotCounts: cfg.radialLayerSlotCounts,
+      viewportWidth: vw,
+      viewportHeight: vh,
+    });
+    return Math.round(geom.outerR + 18);
+  }
+  const geom = computeMultiRingRadialGeometry({
+    layerCount: cfg.radialLayerCount,
+    layerSlotCounts: cfg.radialLayerSlotCounts,
+    viewportWidth: vw,
+    viewportHeight: vh,
+  });
+  return Math.round(geom.outerR + 14);
+}
 
 export function useBrowserPrecisionAdapt(
   partialConfig: Partial<BrowserAdaptConfig> | undefined,
@@ -251,6 +279,7 @@ export function useBrowserPrecisionAdapt(
 
   const radialMenuRef = useRef<RadialMenuState | null>(null);
   radialMenuRef.current = radialMenu;
+  const radialMenuLockedRef = useRef(false);
   const radialGestureCallbacksRef = useRef<RadialGestureCallbacks | null>(null);
 
   const nativeContextArmedRef = useRef(false);
@@ -399,10 +428,11 @@ export function useBrowserPrecisionAdapt(
       const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
       const targetX = rawX ?? vw * 0.5;
       const targetY = rawY ?? vh * 0.5;
+      const clampR = getDynamicRadialClampRadius(adaptRef.current, vw, vh);
       const center = clampRadialHubCenter(
         targetX,
         targetY,
-        RADIAL_OUTER_CLAMP_RADIUS,
+        clampR,
         vw,
         vh,
       );
@@ -449,8 +479,9 @@ export function useBrowserPrecisionAdapt(
       if (!cur) return;
       const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
       const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+      const clampR = getDynamicRadialClampRadius(adaptRef.current, vw, vh);
       const nextCenter = opts?.recenterAtPointer
-        ? clampRadialHubCenter(cur.pointerX, cur.pointerY, RADIAL_OUTER_CLAMP_RADIUS, vw, vh)
+        ? clampRadialHubCenter(cur.pointerX, cur.pointerY, clampR, vw, vh)
         : { x: cur.centerX, y: cur.centerY };
       const keep = Boolean(opts?.keepGestureActive && cur.gestureActive);
       const next: RadialMenuState = {
@@ -491,7 +522,12 @@ export function useBrowserPrecisionAdapt(
     setRadialMenu(next);
   }, []);
 
+  const setRadialMenuLocked = useCallback((locked: boolean) => {
+    radialMenuLockedRef.current = locked;
+  }, []);
+
   const closeRadialMenu = useCallback(() => {
+    radialMenuLockedRef.current = false;
     radialMenuRef.current = null;
     if (typeof document !== 'undefined') {
       delete document.documentElement.dataset.tsRadialActive;
@@ -622,10 +658,11 @@ export function useBrowserPrecisionAdapt(
         if (radialGroup) {
           const vw = window.innerWidth || 1280;
           const vh = window.innerHeight || 800;
+          const clampR = getDynamicRadialClampRadius(adaptRef.current, vw, vh);
           const center = clampRadialHubCenter(
             clientX,
             clientY,
-            RADIAL_OUTER_CLAMP_RADIUS,
+            clampR,
             vw,
             vh,
           );
@@ -702,6 +739,7 @@ export function useBrowserPrecisionAdapt(
         }
       }
       if (e.key === 'Escape') {
+        radialMenuLockedRef.current = false;
         setContextMenu(null);
         setRadialMenu(null);
         setNativeMenuPanel(null);
@@ -794,6 +832,7 @@ export function useBrowserPrecisionAdapt(
 
     const handlePointerDown = (e: PointerEvent) => {
       const now = performance.now();
+      suppressNextClickUntilRef.current = 0;
       const cfg = adaptRef.current;
       const onCanvas = isCanvasTarget(e.target);
 
@@ -808,9 +847,11 @@ export function useBrowserPrecisionAdapt(
       ) {
         activeCanvasPrimaryPointersRef.current.add(e.pointerId);
         clearPendingLongPress();
-        radialMenuRef.current = null;
         setContextMenu(null);
-        setRadialMenu(null);
+        if (!radialMenuLockedRef.current) {
+          radialMenuRef.current = null;
+          setRadialMenu(null);
+        }
         setNativeMenuPanel(null);
       }
 
@@ -954,10 +995,11 @@ export function useBrowserPrecisionAdapt(
           const group: RadialMenuGroup = resolveRadialGroupFromTarget(target) ?? 'ui_hub';
           const vw = window.innerWidth || 1280;
           const vh = window.innerHeight || 800;
+          const clampR = getDynamicRadialClampRadius(adaptRef.current, vw, vh);
           const center = clampRadialHubCenter(
             startX,
             startY,
-            RADIAL_OUTER_CLAMP_RADIUS,
+            clampR,
             vw,
             vh,
           );
@@ -1038,10 +1080,11 @@ export function useBrowserPrecisionAdapt(
             const group: RadialMenuGroup = resolveRadialGroupFromTarget(pullTarget) ?? 'ui_hub';
             const vw = window.innerWidth || 1280;
             const vh = window.innerHeight || 800;
+            const clampR = getDynamicRadialClampRadius(adaptRef.current, vw, vh);
             const center = clampRadialHubCenter(
               pullStartX,
               pullStartY,
-              RADIAL_OUTER_CLAMP_RADIUS,
+              clampR,
               vw,
               vh,
             );
@@ -1067,10 +1110,18 @@ export function useBrowserPrecisionAdapt(
             setRadialMenu(nextRadial);
             return;
           }
-        } else if (moved >= cfg.swipeGuardDistancePx) {
-          clearPendingLongPress();
-          if (cfg.blockContextMenuOnSwipe) {
-            lastSwipeOrScrollAtRef.current = now;
+        } else {
+          const inDragScroll =
+            lp.target instanceof Element &&
+            Boolean(lp.target.closest('[data-drag-scroll="true"]'));
+          const cancelDist = inDragScroll
+            ? Math.min(5, cfg.swipeGuardDistancePx)
+            : cfg.swipeGuardDistancePx;
+          if (moved >= cancelDist) {
+            clearPendingLongPress();
+            if (cfg.blockContextMenuOnSwipe) {
+              lastSwipeOrScrollAtRef.current = now;
+            }
           }
         }
       }
@@ -1112,7 +1163,7 @@ export function useBrowserPrecisionAdapt(
       ) {
         suppressNextClickUntilRef.current = Math.max(
           suppressNextClickUntilRef.current,
-          performance.now() + 350,
+          performance.now() + 140,
         );
         if (e.type === 'pointercancel') {
           radialGestureCallbacksRef.current?.onCancel(e.pointerId);
@@ -1427,6 +1478,7 @@ export function useBrowserPrecisionAdapt(
     switchRadialGroup,
     registerRadialGestureCallbacks,
     releaseRadialGesturePin,
+    setRadialMenuLocked,
     closeRadialMenu,
     openNativeBrowserMenuPanel,
     closeNativeMenuPanel,

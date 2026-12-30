@@ -3,6 +3,8 @@ import { PlanetSeedConfig } from './voxelPlanet';
 
 export type UiZoomMode = 'locked' | 'native' | 'smooth';
 
+export type RadialMenuDisplayMode = 'concentric_rings' | 'fisheye_cluster';
+
 export interface BrowserAdaptConfig {
   disableBrowserZoom: boolean;
   /** Smoothly animate UI zoom transitions and sync with browser UI zoom (pinch / Ctrl+± / viewport scale) */
@@ -13,6 +15,12 @@ export interface BrowserAdaptConfig {
   forceFullscreenFallback: boolean;
   visualViewportLock: boolean;
   fluidRadialDrag: boolean;
+  /** Visual & interaction layout mode for radial menus: concentric wedges vs dense proximity-scaled fisheye micro-buttons */
+  radialMenuMode: RadialMenuDisplayMode;
+  /** Number of concentric layers / hex level depth in radial marking menus (1..8, default 4) */
+  radialLayerCount: number;
+  /** Number of small buttons/sectors placed on each concentric layer (4..24 per layer) */
+  radialLayerSlotCounts: [number, number, number, number];
   /** Directly block context/radial triggers when pointer swiping, dragging, or scrolling is detected */
   blockContextMenuOnSwipe: boolean;
   /** Movement threshold in px that classifies a pointer gesture as a swipe/drag and cancels context triggers */
@@ -34,6 +42,9 @@ export const DEFAULT_BROWSER_ADAPT_CONFIG: BrowserAdaptConfig = {
   forceFullscreenFallback: true,
   visualViewportLock: true,
   fluidRadialDrag: true,
+  radialMenuMode: 'fisheye_cluster',
+  radialLayerCount: 4,
+  radialLayerSlotCounts: [8, 12, 16, 18],
   blockContextMenuOnSwipe: true,
   swipeGuardDistancePx: 10,
   specialButtonTriggerMs: 320,
@@ -82,6 +93,18 @@ function clampFiniteInt(raw: number | undefined, fallback: number, min: number, 
   return Math.round(Math.min(max, Math.max(min, raw)));
 }
 
+function resolveRadialSlotTuple(
+  raw: readonly number[] | undefined,
+): [number, number, number, number] {
+  const def = DEFAULT_BROWSER_ADAPT_CONFIG.radialLayerSlotCounts;
+  return [
+    clampFiniteInt(raw?.[0], def[0], 4, 24),
+    clampFiniteInt(raw?.[1], def[1], 4, 24),
+    clampFiniteInt(raw?.[2], def[2], 4, 24),
+    clampFiniteInt(raw?.[3], def[3], 4, 24),
+  ];
+}
+
 export function resolveBrowserAdaptConfig(
   partial?: Partial<BrowserAdaptConfig> | null,
 ): BrowserAdaptConfig {
@@ -115,6 +138,15 @@ export function resolveBrowserAdaptConfig(
       partial?.visualViewportLock ?? DEFAULT_BROWSER_ADAPT_CONFIG.visualViewportLock,
     fluidRadialDrag:
       partial?.fluidRadialDrag ?? DEFAULT_BROWSER_ADAPT_CONFIG.fluidRadialDrag,
+    radialMenuMode:
+      partial?.radialMenuMode === 'concentric_rings' ? 'concentric_rings' : 'fisheye_cluster',
+    radialLayerCount: clampFiniteInt(
+      partial?.radialLayerCount,
+      DEFAULT_BROWSER_ADAPT_CONFIG.radialLayerCount,
+      1,
+      8,
+    ),
+    radialLayerSlotCounts: resolveRadialSlotTuple(partial?.radialLayerSlotCounts),
     blockContextMenuOnSwipe:
       partial?.blockContextMenuOnSwipe ??
       DEFAULT_BROWSER_ADAPT_CONFIG.blockContextMenuOnSwipe,

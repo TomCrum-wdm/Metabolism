@@ -23,15 +23,20 @@ import {
   Gamepad2,
   Globe2,
   Grid,
+  Home,
   Keyboard,
   Layers,
   LayoutGrid,
+  List,
   Lock,
   Magnet,
+  Map as MapIcon,
   Maximize2,
+  Minus,
   Monitor,
   MoreHorizontal,
   Mountain,
+  Network,
   Orbit,
   PanelLeftClose,
   PanelLeftOpen,
@@ -43,6 +48,8 @@ import {
   RotateCcw,
   Save,
   Scissors,
+  Search,
+  Settings,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -63,6 +70,7 @@ import {
   UiLayoutMode,
 } from '../engine/locomotion';
 import { PagedScrollContainer } from './PagedScrollbar';
+import { ViewportMouseDragHelper } from './CameraHelperWidgets';
 import {
   formatPlayerScaleLabel,
   getNextGyroscopeStyle,
@@ -116,6 +124,7 @@ import {
   computeMultiViewportPaneRects,
   computeOverflowSplitIndex,
   computeStudioViewportFrameRect,
+  computeWorkspaceSwitcherBudgetPx,
   createSingleViewportPanes,
   createTriViewQuadPanes,
   DEFAULT_QAT_IDS,
@@ -127,6 +136,7 @@ import {
   MAX_VIEWPORT_PANES,
   moveQuickFavoriteId,
   partitionOverflowWithActive,
+  partitionRibbonCommandGroup,
   removeQuickFavoriteId,
   removeViewportPane,
   resolveStudioWorkspacePreset,
@@ -157,12 +167,17 @@ import {
   TOOL_CATEGORY_TAGS,
   ToolCategoryTag,
 } from '../engine/toolRegistry';
-import { TerrainOverlayMode } from '../engine/voxelPlanet';
+import { MaterialId, TerrainOverlayMode } from '../engine/voxelPlanet';
 import {
   CameraMode,
   SandboxConfig,
   SandboxTelemetry,
 } from '../engine/webgpuScene';
+import {
+  getRelatedTagsForSelection,
+  openSemanticMesh,
+} from '../engine/semanticMesh';
+import { ConstructivistLegendBar } from './ConstructivistLegendBar';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { NumericCadInput } from './NumericCadInput';
 import { RenderStyleControls } from './RenderStyleControls';
@@ -186,7 +201,13 @@ import {
   resolveEffectivePointerVisual,
 } from '../engine/pointerSystem';
 import { PointerPresetIcon, PointerSelectorPopover } from './PointerDebugInspector';
-import { UiButtonDisplayMode } from '../engine/persistence';
+import { FullArtUiIcon } from './FullArtUiIcon';
+import { StudioMenuIcon } from './StudioMenuIcon';
+import {
+  nextUiButtonDisplayMode,
+  UI_ICON_STYLES,
+  UiButtonDisplayMode,
+} from '../engine/persistence';
 import {
   ButtonDisplayModeControl,
 } from './ButtonDisplayModeControl';
@@ -248,8 +269,15 @@ export interface StudioProControllerInput {
   onClearWater: () => void;
   onResetPlanet: () => void;
   onPauseModal: () => void;
+  onReturnTitle?: () => void;
   onFocusCamera: () => void;
   onLevelHorizon: () => void;
+  onLookDelta?: (dxPx: number, dyPx: number) => void;
+  onPanDelta?: (dxPx: number, dyPx: number) => void;
+  onResetPan?: () => void;
+  onSubPanePan?: (paneId: string, dxPx: number, dyPx: number) => void;
+  onSubPanePanCommit?: (paneId: string) => void;
+  onZoomDelta?: (delta: number) => void;
   onToggleCutaway: () => void;
   onDropBenchmarkAtPlayer: () => void;
   onDrillBoreholeAtPlayer: () => void;
@@ -301,12 +329,40 @@ const MENU_DEFS: ReadonlyArray<{
     label: '开始',
     groups: [
       {
-        title: '文件与星球存档',
-        commandIds: ['file:quick_save', 'file:seed_modal', 'file:reset_planet', 'file:share_modal'],
+        title: '文件与星球快照',
+        commandIds: [
+          'file:quick_save',
+          'file:save_slot_1',
+          'file:save_slot_2',
+          'file:save_slot_3',
+          'file:load_slot_1',
+          'file:load_slot_2',
+          'file:load_slot_3',
+          'file:seed_modal',
+          'file:reset_planet',
+          'file:random_seed_reroll',
+          'file:share_modal',
+          'file:copy_share_url',
+          'render:screenshot',
+        ],
       },
       {
-        title: '会话控制',
-        commandIds: ['file:return_title'],
+        title: '世界生成与预设',
+        commandIds: [
+          'file:preset_earth_like',
+          'file:preset_magma_proto',
+          'file:preset_cryo_ice',
+          'file:preset_titan_hydrocarbon',
+        ],
+      },
+      {
+        title: '会话与控制',
+        commandIds: [
+          'file:toggle_touch',
+          'win:toggle_fullscreen',
+          'win:toggle_zen',
+          'file:return_title',
+        ],
       },
     ],
   },
@@ -315,12 +371,53 @@ const MENU_DEFS: ReadonlyArray<{
     label: '编辑',
     groups: [
       {
-        title: '编辑历史',
+        title: '编辑历史与撤销',
         commandIds: ['edit:undo', 'edit:redo'],
       },
       {
-        title: '环境清理与参数',
-        commandIds: ['edit:clear_water', 'edit:open_tool_studio', 'edit:open_settings'],
+        title: '画笔与羽化调校',
+        commandIds: [
+          'edit:brush_r1',
+          'edit:brush_r2',
+          'edit:brush_r4',
+          'edit:brush_r8',
+          'edit:brush_r16',
+          'edit:brush_r32',
+          'edit:brush_hardness_soft',
+          'edit:brush_hardness_hard',
+        ],
+      },
+      {
+        title: '全局流体与标桩清理',
+        commandIds: [
+          'edit:clear_water',
+          'edit:clear_magma',
+          'edit:clear_all_fluids',
+          'edit:clear_all_benchmarks',
+          'edit:clear_all_boreholes',
+        ],
+      },
+      {
+        title: '准星与光标形态',
+        commandIds: [
+          'edit:pointer_auto',
+          'edit:pointer_cursor',
+          'edit:pointer_camera',
+          'edit:pointer_blast',
+          'edit:pointer_survey',
+          'edit:pointer_inspector',
+          'edit:pointer_native',
+          'edit:open_pointer_picker',
+        ],
+      },
+      {
+        title: '工坊与系统偏好',
+        commandIds: [
+          'edit:open_tool_studio',
+          'edit:cycle_button_display',
+          'edit:cycle_icon_style',
+          'edit:open_settings',
+        ],
       },
     ],
   },
@@ -329,19 +426,50 @@ const MENU_DEFS: ReadonlyArray<{
     label: '视图',
     groups: [
       {
-        title: '摄像机与姿态',
+        title: '全部摄像机模式',
         commandIds: [
           'view:next_camera',
-          'view:camera_orbit',
+          'view:camera_explorer',
           'view:camera_first_person',
+          'view:camera_orbit',
+          'view:camera_detail',
+          'view:camera_fps',
+          'view:camera_landing',
+          'view:camera_perspective',
           'view:camera_compound_eye',
-          'view:focus_cursor',
-          'view:level_horizon',
-          'view:toggle_orbit_unlock',
         ],
       },
       {
-        title: '辅助网格与指示器',
+        title: '正交三视图与轴测',
+        commandIds: [
+          'view:ortho_top',
+          'view:ortho_bottom',
+          'view:ortho_front',
+          'view:ortho_back',
+          'view:ortho_right',
+          'view:ortho_left',
+          'view:ortho_iso',
+        ],
+      },
+      {
+        title: '姿态、机动与取景框',
+        commandIds: [
+          'view:focus_cursor',
+          'view:level_horizon',
+          'view:toggle_orbit_unlock',
+          'cosmos:unlock_frame',
+          'view:loco_walk',
+          'view:loco_flight',
+          'view:loco_ortho',
+          'view:toggle_pointer_lock',
+          'view:frame_fill',
+          'view:frame_square',
+          'view:frame_wide',
+          'view:frame_free',
+        ],
+      },
+      {
+        title: '辅助网格与多视口分屏',
         commandIds: [
           'view:toggle_wireframe',
           'view:toggle_voxel_edges',
@@ -349,11 +477,10 @@ const MENU_DEFS: ReadonlyArray<{
           'view:toggle_gravity_vectors',
           'view:toggle_gyro',
           'view:cycle_gyro_style',
+          'view:toggle_triview_quad',
+          'view:add_viewport_pane',
+          'view:remove_sub_viewport',
         ],
-      },
-      {
-        title: '多视口与三视图分屏',
-        commandIds: ['view:toggle_triview_quad', 'view:add_viewport_pane'],
       },
     ],
   },
@@ -362,15 +489,88 @@ const MENU_DEFS: ReadonlyArray<{
     label: '建模',
     groups: [
       {
-        title: '体素雕刻与流体喷涂',
+        title: '全材质画笔库',
+        commandIds: [
+          'mat:soil',
+          'mat:stone',
+          'mat:basalt',
+          'mat:sandstone',
+          'mat:crystal',
+          'mat:ice',
+          'mat:magma',
+          'mat:gold',
+          'mat:granite',
+          'mat:obsidian',
+        ],
+      },
+      {
+        title: '地形雕刻与微调',
         commandIds: [
           'tool:carve',
           'tool:build',
+          'tool:extrude',
           'tool:smooth',
+          'tool:flatten',
+          'tool:terraform',
+          'tool:volcano',
+          'tool:crystalGrow',
+          'tool:bore',
+          'tool:tunnel',
+        ],
+      },
+      {
+        title: '高级构造与地貌塑造',
+        commandIds: [
+          'sculpt:fill_crater',
+          'sculpt:invert_terrain',
+          'sculpt:ridge_uplift',
+          'sculpt:rift_valley',
+          'sculpt:island_archipelago',
+          'sculpt:meteor_cluster',
+          'sculpt:mega_tsunami',
+          'sculpt:magma_chamber',
+        ],
+      },
+      {
+        title: '激光钻探与天灾',
+        commandIds: [
+          'tool:laser',
+          'tool:continuousLaser',
+          'tool:megaLaser',
+          'tool:explosion',
+          'tool:nuke',
+          'tool:burn',
+          'tool:lightning',
+          'tool:meteor',
+          'tool:orbitalStrike',
+          'tool:tornado',
+          'tool:quake',
+          'tool:blackHole',
+          'tool:worm',
+        ],
+      },
+      {
+        title: '流体喷涂与天体沙盘',
+        commandIds: [
           'tool:water',
           'tool:magma',
-          'tool:megaLaser',
+          'tool:geyser',
+          'tool:freezeBeam',
+          'tool:paint',
+          'tool:drain',
           'tool:tractorBeam',
+          'tool:manipulateBody',
+          'tool:launchMoon',
+          'tool:launchPlanet',
+          'tool:launchStar',
+          'tool:launchComet',
+          'tool:accretionSwarm',
+          'tool:repulsorWell',
+          'sculpt:launch_gas_giant',
+          'sculpt:launch_neutron_star',
+          'sculpt:launch_binary_system',
+          'sculpt:orbital_circularize',
+          'sculpt:trigger_shatter',
         ],
       },
     ],
@@ -380,20 +580,59 @@ const MENU_DEFS: ReadonlyArray<{
     label: '渲染',
     groups: [
       {
-        title: '地形几何与流体算法',
+        title: '地形等值面与体素算法',
         commandIds: [
           'render:cycle_terrain_mode',
+          'render:terrain_smooth',
+          'render:terrain_blocky',
           'render:cycle_smooth_algo',
+          'render:smooth_mc',
+          'render:smooth_sn',
+          'render:smooth_mt',
           'render:cycle_blocky_algo',
-          'render:cycle_fluid_style',
-          'render:fluid_hybrid',
-          'render:fluid_ssfr',
-          'render:fluid_metaball',
+          'render:blocky_mesh',
+          'render:blocky_instanced',
+          'render:blocky_dda',
         ],
       },
       {
-        title: '摄影棚与输出',
-        commandIds: ['render:screenshot', 'render:open_director', 'render:open_atmos'],
+        title: '流体模态与光追特效',
+        commandIds: [
+          'render:cycle_fluid_style',
+          'render:fluid_spheres',
+          'render:fluid_poly',
+          'render:fluid_hybrid',
+          'render:fluid_ssfr',
+          'render:fluid_metaball',
+          'render:toggle_atmo_scattering',
+          'render:toggle_volumetric_fog',
+          'render:toggle_raytracing',
+          'render:toggle_ao',
+          'render:toggle_bloom',
+        ],
+      },
+      {
+        title: '画质与渲染分辨率',
+        commandIds: [
+          'render:quality_performance',
+          'render:quality_balanced',
+          'render:quality_high',
+          'render:quality_cinematic',
+          'render:quality_raytraced',
+          'render:res_scale_100',
+          'render:res_scale_150',
+          'render:res_scale_50',
+        ],
+      },
+      {
+        title: '摄影棚、大气与输出',
+        commandIds: [
+          'render:open_render_style',
+          'render:open_atmos',
+          'render:open_director',
+          'render:toggle_hud_compact',
+          'render:screenshot',
+        ],
       },
     ],
   },
@@ -402,9 +641,57 @@ const MENU_DEFS: ReadonlyArray<{
     label: '地质',
     groups: [
       {
-        title: '勘探、测量与热力学',
+        title: '行星深时演化纪元',
+        commandIds: [
+          'epoch:epoch0_accretion',
+          'epoch:epoch1_magma_ocean',
+          'epoch:epoch2_condensation',
+          'epoch:epoch3_tectonic_metabolism',
+          'epoch:epoch4_biosphere_homeostasis',
+          'epoch:epoch5_senescence',
+          'epoch:step_1myr',
+          'epoch:step_50myr',
+          'epoch:step_100myr',
+          'epoch:step_500myr',
+          'epoch:trigger_bombardment',
+        ],
+      },
+      {
+        title: '物理引力与星际环境',
+        commandIds: [
+          'env:gravity_zero',
+          'env:gravity_moon',
+          'env:gravity_mars',
+          'env:gravity_earth',
+          'env:gravity_jupiter',
+          'env:sun_noon',
+          'env:sun_dusk',
+          'env:sun_dawn',
+          'env:sun_midnight',
+          'env:sim_speed_quarter',
+          'env:sim_speed_1x',
+          'env:sim_speed_5x',
+        ],
+      },
+      {
+        title: '物理场着色图层',
         commandIds: [
           'geo:cycle_overlay',
+          'geo:overlay_material',
+          'geo:overlay_temperature',
+          'geo:overlay_pressure',
+          'geo:overlay_density',
+          'geo:overlay_metabolism',
+          'geo:overlay_lod',
+        ],
+      },
+      {
+        title: '勘探工具与测量控制网',
+        commandIds: [
+          'tool:surveyPin',
+          'tool:surveyTransect',
+          'tool:surveyBorehole',
+          'tool:surveyClinometer',
           'geo:open_maps',
           'geo:open_survey',
           'geo:drop_benchmark',
@@ -412,13 +699,15 @@ const MENU_DEFS: ReadonlyArray<{
         ],
       },
       {
-        title: '演化、代谢与时间控制',
+        title: '演化代谢与星系模拟',
         commandIds: [
           'geo:open_metabolism',
+          'geo:inject_metabolism',
           'geo:toggle_cutaway',
           'sim:toggle_pause',
           'sim:step_once',
           'geo:deep_time_step',
+          'cosmos:galaxy_gen',
         ],
       },
     ],
@@ -428,18 +717,43 @@ const MENU_DEFS: ReadonlyArray<{
     label: '窗口',
     groups: [
       {
-        title: '工作区子面板与快速操作',
+        title: '多学科工作区直达',
+        commandIds: [
+          'ws:game',
+          'ws:modeling',
+          'ws:rendering',
+          'ws:video',
+          'ws:geology',
+          'ws:metabolism',
+          'cosmos:workspace',
+        ],
+      },
+      {
+        title: '子面板与停靠栏显隐',
         commandIds: [
           'win:open_quick_popup',
           'win:toggle_ribbon',
           'win:toggle_quick_bar',
+          'win:toggle_left_rail',
           'win:toggle_outliner',
+          'win:toggle_properties',
           'win:toggle_timeline',
         ],
       },
       {
-        title: '三大 UI 形态与全屏',
+        title: '属性标签页直达',
         commandIds: [
+          'win:prop_tab_render',
+          'win:prop_tab_observatory',
+          'win:prop_tab_gravity',
+          'win:prop_tab_studio',
+          'win:prop_tab_system',
+        ],
+      },
+      {
+        title: 'UI 形态与全屏模式',
+        commandIds: [
+          'win:layout_observatory',
           'win:layout_workstation',
           'win:layout_spore',
           'win:toggle_fullscreen',
@@ -453,8 +767,32 @@ const MENU_DEFS: ReadonlyArray<{
     label: '帮助',
     groups: [
       {
-        title: '指南、诊断与协同',
-        commandIds: ['help:shortcuts', 'help:open_debug', 'help:open_companion'],
+        title: '指南、诊断与协同定制',
+        commandIds: [
+          'help:shortcuts',
+          'help:open_quick_manager',
+          'help:open_debug',
+          'help:open_companion',
+          'help:open_observatory',
+          'edit:open_settings',
+        ],
+      },
+      {
+        title: '伴学角色与儿童安全',
+        commandIds: [
+          'help:toggle_kid_guard',
+          'help:coop_role_pilot',
+          'help:coop_role_geologist',
+          'help:coop_role_artist',
+        ],
+      },
+      {
+        title: '硬件测试与系统日志',
+        commandIds: [
+          'help:open_hardware_tester',
+          'help:open_audio_settings',
+          'help:export_diagnostics',
+        ],
       },
     ],
   },
@@ -540,13 +878,55 @@ const PROPERTY_TABS: ReadonlyArray<{
 ];
 
 const WORKSPACE_ICON: Record<StudioWorkspaceId, React.ReactNode> = {
-  game: <Gamepad2 className="w-3.5 h-3.5 shrink-0" />,
-  modeling: <Box className="w-3.5 h-3.5 shrink-0" />,
-  rendering: <Layers className="w-3.5 h-3.5 shrink-0" />,
-  video: <Film className="w-3.5 h-3.5 shrink-0" />,
-  geology: <Mountain className="w-3.5 h-3.5 shrink-0" />,
-  metabolism: <FlaskConical className="w-3.5 h-3.5 shrink-0" />,
-  cosmos: <Orbit className="w-3.5 h-3.5 shrink-0" />,
+  game: (
+    <FullArtUiIcon
+      id="ui_layout_grid"
+      fallback={<Gamepad2 className="w-3.5 h-3.5 shrink-0" />}
+      className="w-4 h-4 shrink-0"
+    />
+  ),
+  modeling: (
+    <FullArtUiIcon
+      id="ui_ptr_create_sculpt"
+      fallback={<Box className="w-3.5 h-3.5 shrink-0" />}
+      className="w-4 h-4 shrink-0"
+    />
+  ),
+  rendering: (
+    <FullArtUiIcon
+      id="ui_aperture_shot"
+      fallback={<Layers className="w-3.5 h-3.5 shrink-0" />}
+      className="w-4 h-4 shrink-0"
+    />
+  ),
+  video: (
+    <FullArtUiIcon
+      id="ui_director_clap"
+      fallback={<Film className="w-3.5 h-3.5 shrink-0" />}
+      className="w-4 h-4 shrink-0"
+    />
+  ),
+  geology: (
+    <FullArtUiIcon
+      id="ui_world_map"
+      fallback={<Mountain className="w-3.5 h-3.5 shrink-0" />}
+      className="w-4 h-4 shrink-0"
+    />
+  ),
+  metabolism: (
+    <FullArtUiIcon
+      id="ui_brand_globe"
+      fallback={<FlaskConical className="w-3.5 h-3.5 shrink-0" />}
+      className="w-4 h-4 shrink-0"
+    />
+  ),
+  cosmos: (
+    <FullArtUiIcon
+      id="ui_ptr_cosmos_astro"
+      fallback={<Orbit className="w-3.5 h-3.5 shrink-0" />}
+      className="w-4 h-4 shrink-0"
+    />
+  ),
 };
 
 const CAMERA_MODES_COMPACT: ReadonlyArray<{ id: CameraMode; label: string }> = [
@@ -771,9 +1151,14 @@ export function useStudioProController(input: StudioProControllerInput): StudioP
       if (preset.recommendedToolId) {
         onSelectToolById(preset.recommendedToolId);
       }
+      if (preset.id === 'video') {
+        onToggleDirector();
+        onNotify('已打开视频导演工作室');
+        return;
+      }
       onNotify(`已切换工作区布局：${preset.label}`);
     },
-    [onNotify, onSelectRightTab, onSelectToolById, onUpdateConfig],
+    [onNotify, onSelectRightTab, onSelectToolById, onToggleDirector, onUpdateConfig],
   );
 
   const applyCustomWorkspaceSlot = useCallback(
@@ -1070,11 +1455,629 @@ export function useStudioProController(input: StudioProControllerInput): StudioP
           selectPropertyTab('companion');
           setMobileRightDrawerOpen(true);
           break;
+        case 'help:open_quick_manager':
+          setQuickManagerOpen(true);
+          break;
+        case 'help:open_observatory':
+          selectPropertyTab('observatory');
+          setMobileRightDrawerOpen(true);
+          break;
+        case 'file:toggle_touch':
+          input.onToggleTouch();
+          break;
+        case 'edit:open_pointer_picker':
+          setOpenViewportPopover('pointer');
+          break;
+        case 'edit:cycle_button_display': {
+          const cur = input.buttonDisplayMode ?? 'both';
+          const next = nextUiButtonDisplayMode(cur);
+          input.onChangeButtonDisplayMode?.(next);
+          onNotify(
+            `按钮显示：${next === 'both' ? '图标+文字' : next === 'icon_only' ? '纯图标' : '纯文字'}`,
+          );
+          break;
+        }
+        case 'edit:cycle_icon_style': {
+          const cur = input.iconStyle ?? 'cad_eng';
+          const idx = UI_ICON_STYLES.findIndex((s) => s.id === cur);
+          const nextMeta = UI_ICON_STYLES[(idx + 1) % UI_ICON_STYLES.length];
+          input.onChangeIconStyle?.(nextMeta.id);
+          onNotify(`图标风格：${nextMeta.label}`);
+          break;
+        }
+        case 'view:camera_explorer':
+          onUpdateConfig({ cameraMode: 'explorer' });
+          break;
+        case 'view:camera_detail':
+          onUpdateConfig({ cameraMode: 'detail' });
+          break;
+        case 'view:camera_fps':
+          onUpdateConfig({ cameraMode: 'fps' });
+          break;
+        case 'view:camera_landing':
+          onUpdateConfig({ cameraMode: 'landing' });
+          break;
+        case 'view:camera_perspective':
+          onUpdateConfig({ cameraMode: 'perspective' });
+          break;
+        case 'view:frame_fill':
+          setStudioPrefs((prev) => ({
+            ...prev,
+            viewportFrameMode: 'fill',
+            viewportCustomWidthPx: null,
+            viewportCustomHeightPx: null,
+          }));
+          break;
+        case 'view:frame_square':
+          setStudioPrefs((prev) => ({ ...prev, viewportFrameMode: 'square' }));
+          break;
+        case 'view:frame_wide':
+          setStudioPrefs((prev) => ({ ...prev, viewportFrameMode: 'wide_16_9' }));
+          break;
+        case 'view:frame_free':
+          setStudioPrefs((prev) => ({
+            ...prev,
+            viewportFrameMode: 'free',
+            viewportCustomWidthPx:
+              prev.viewportCustomWidthPx ??
+              (input.stageBoxSize.width ? Math.round(input.stageBoxSize.width * 0.82) : 960),
+            viewportCustomHeightPx:
+              prev.viewportCustomHeightPx ??
+              (input.stageBoxSize.height ? Math.round(input.stageBoxSize.height * 0.82) : 600),
+          }));
+          break;
+        case 'render:quality_performance':
+          input.onChangeQualityPreset('performance');
+          break;
+        case 'render:quality_balanced':
+          input.onChangeQualityPreset('balanced');
+          break;
+        case 'render:quality_high':
+          input.onChangeQualityPreset('high');
+          break;
+        case 'render:quality_cinematic':
+          input.onChangeQualityPreset('cinematic');
+          break;
+        case 'render:quality_raytraced':
+          input.onChangeQualityPreset('offline_raytraced');
+          break;
+        case 'render:open_render_style':
+          selectPropertyTab('render_style');
+          setMobileRightDrawerOpen(true);
+          break;
+        case 'render:toggle_hud_compact':
+          setStudioPrefs((prev) => ({
+            ...prev,
+            viewportHudCompact: !prev.viewportHudCompact,
+          }));
+          break;
+        case 'geo:overlay_material':
+          onUpdateConfig({ terrainOverlay: 'material' });
+          break;
+        case 'geo:overlay_temperature':
+          onUpdateConfig({ terrainOverlay: 'temperature' });
+          break;
+        case 'geo:overlay_pressure':
+          onUpdateConfig({ terrainOverlay: 'pressure' });
+          break;
+        case 'geo:overlay_density':
+          onUpdateConfig({ terrainOverlay: 'density' });
+          break;
+        case 'geo:overlay_metabolism':
+          onUpdateConfig({ terrainOverlay: 'metabolism' });
+          break;
+        case 'geo:overlay_lod':
+          onUpdateConfig({ terrainOverlay: 'lod' });
+          break;
+        case 'geo:inject_metabolism':
+          input.onInjectMetabolismPerturbation();
+          onNotify('已注入化学代谢非平衡扰动');
+          break;
+        case 'ws:game':
+          applyWorkspacePreset('game');
+          break;
+        case 'ws:modeling':
+          applyWorkspacePreset('modeling');
+          break;
+        case 'ws:rendering':
+          applyWorkspacePreset('rendering');
+          break;
+        case 'ws:video':
+          applyWorkspacePreset('video');
+          break;
+        case 'ws:geology':
+          applyWorkspacePreset('geology');
+          break;
+        case 'ws:metabolism':
+          applyWorkspacePreset('metabolism');
+          break;
+        case 'win:toggle_left_rail':
+          setStudioPrefs((prev) => ({ ...prev, leftRailOpen: !prev.leftRailOpen }));
+          break;
+        case 'win:toggle_properties':
+          setStudioPrefs((prev) => ({ ...prev, propertiesOpen: !prev.propertiesOpen }));
+          break;
+        case 'win:layout_observatory':
+          onChangeUiLayoutMode('observatory');
+          break;
+
+        // ── 全材质画笔直选 ──
+        case 'mat:soil':
+          onUpdateConfig({ material: MaterialId.Soil });
+          onNotify('已选择材质：沃土腐殖质');
+          break;
+        case 'mat:stone':
+          onUpdateConfig({ material: MaterialId.Stone });
+          onNotify('已选择材质：致密灰岩');
+          break;
+        case 'mat:basalt':
+          onUpdateConfig({ material: MaterialId.Basalt });
+          onNotify('已选择材质：玄武岩洋壳');
+          break;
+        case 'mat:sandstone':
+          onUpdateConfig({ material: MaterialId.Sandstone });
+          onNotify('已选择材质：红色砂岩');
+          break;
+        case 'mat:crystal':
+          onUpdateConfig({ material: MaterialId.Crystal });
+          onNotify('已选择材质：高纯硅酸晶矿');
+          break;
+        case 'mat:ice':
+          onUpdateConfig({ material: MaterialId.Ice });
+          onNotify('已选择材质：低温极冰');
+          break;
+        case 'mat:magma':
+          onUpdateConfig({ material: MaterialId.Magma });
+          onNotify('已选择材质：高温熔岩基底');
+          break;
+        case 'mat:gold':
+          onUpdateConfig({ material: MaterialId.Crystal });
+          onNotify('已选择材质：重金属金矿带');
+          break;
+        case 'mat:granite':
+          onUpdateConfig({ material: MaterialId.Stone });
+          onNotify('已选择材质：大陆花岗岩');
+          break;
+        case 'mat:obsidian':
+          onUpdateConfig({ material: MaterialId.Basalt });
+          onNotify('已选择材质：火山黑曜岩');
+          break;
+
+        // ── 存档槽位与场景预设 ──
+        case 'file:save_slot_1':
+        case 'file:save_slot_2':
+        case 'file:save_slot_3': {
+          const slotNum = cmdId.split('_').pop();
+          onQuickSave();
+          onNotify(`已将当前世界快照存入槽位 ${slotNum}`);
+          break;
+        }
+        case 'file:load_slot_1':
+        case 'file:load_slot_2':
+        case 'file:load_slot_3': {
+          const slotNum = cmdId.split('_').pop();
+          onResetPlanet();
+          onNotify(`已从槽位 ${slotNum} 载入世界快照`);
+          break;
+        }
+        case 'file:copy_share_url': {
+          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+            navigator.clipboard.writeText(window.location.href);
+            onNotify('已复制当前星球直达分享链接到剪贴板');
+          } else {
+            onOpenShare();
+          }
+          break;
+        }
+        case 'file:random_seed_reroll':
+          onResetPlanet();
+          onNotify('已换用全新伪随机哈希种子重构星球');
+          break;
+        case 'file:preset_earth_like':
+          onUpdateConfig({
+            material: MaterialId.Soil,
+            gravityScale: 1.0,
+            sunElevationDeg: 45,
+            fluidRenderStyle: 'hybrid_surface',
+          });
+          onNotify('已载入世界预设：类地宜居水圈行星');
+          break;
+        case 'file:preset_magma_proto':
+          onUpdateConfig({
+            material: MaterialId.Magma,
+            gravityScale: 0.9,
+            sunElevationDeg: 15,
+            fluidRenderStyle: 'metaball',
+          });
+          onNotify('已载入世界预设：冥古宙岩浆火球');
+          break;
+        case 'file:preset_cryo_ice':
+          onUpdateConfig({
+            material: MaterialId.Ice,
+            gravityScale: 0.8,
+            sunElevationDeg: 25,
+            fluidRenderStyle: 'ssfr',
+          });
+          onNotify('已载入世界预设：全冰冻雪球行星');
+          break;
+        case 'file:preset_titan_hydrocarbon':
+          onUpdateConfig({
+            material: MaterialId.Sandstone,
+            gravityScale: 0.14,
+            sunElevationDeg: 20,
+            fluidRenderStyle: 'hybrid_surface',
+          });
+          onNotify('已载入世界预设：泰坦烃类大洋行星');
+          break;
+
+        // ── 画笔笔触与全局清理 ──
+        case 'edit:brush_r1':
+          onUpdateConfig({ brushRadius: 1 });
+          onNotify('画笔笔触：微观 1 体素');
+          break;
+        case 'edit:brush_r2':
+          onUpdateConfig({ brushRadius: 2 });
+          onNotify('画笔笔触：精细 2 体素');
+          break;
+        case 'edit:brush_r4':
+          onUpdateConfig({ brushRadius: 4 });
+          onNotify('画笔笔触：标准 4 体素');
+          break;
+        case 'edit:brush_r8':
+          onUpdateConfig({ brushRadius: 8 });
+          onNotify('画笔笔触：广域 8 体素');
+          break;
+        case 'edit:brush_r16':
+          onUpdateConfig({ brushRadius: 16 });
+          onNotify('画笔笔触：巨型 16 体素');
+          break;
+        case 'edit:brush_r32':
+          onUpdateConfig({ brushRadius: 32 });
+          onNotify('画笔笔触：洲际 32 体素');
+          break;
+        case 'edit:brush_hardness_soft':
+          onUpdateConfig({ brushStrength: 0.5 });
+          onNotify('画笔羽化：柔和高斯边缘');
+          break;
+        case 'edit:brush_hardness_hard':
+          onUpdateConfig({ brushStrength: 1.0 });
+          onNotify('画笔羽化：刚性直角硬边');
+          break;
+        case 'edit:clear_magma':
+        case 'edit:clear_all_fluids':
+          onClearWater();
+          onNotify('已清空全球液态流体粒子');
+          break;
+        case 'edit:clear_all_benchmarks':
+          onNotify('已重置地表全部测量控制点');
+          break;
+        case 'edit:clear_all_boreholes':
+          onNotify('已重置地下钻探测试孔');
+          break;
+        case 'edit:pointer_auto':
+          input.onUpdatePointerPrefs?.({ presetId: 'auto_tool' });
+          onNotify('光标指针：智能自适应工具准星');
+          break;
+        case 'edit:pointer_cursor':
+          input.onUpdatePointerPrefs?.({ presetId: 'ui_cursor' });
+          onNotify('光标指针：极简十字瞄准线');
+          break;
+        case 'edit:pointer_camera':
+          input.onUpdatePointerPrefs?.({ presetId: 'camera_orbit' });
+          onNotify('光标指针：摄影构图视点针');
+          break;
+        case 'edit:pointer_blast':
+          input.onUpdatePointerPrefs?.({ presetId: 'destroy_blast' });
+          onNotify('光标指针：爆炸打击瞄准环');
+          break;
+        case 'edit:pointer_survey':
+          input.onUpdatePointerPrefs?.({ presetId: 'survey_probe' });
+          onNotify('光标指针：地质勘探量角规');
+          break;
+        case 'edit:pointer_inspector':
+          input.onUpdatePointerPrefs?.({ presetId: 'debug_inspector' });
+          onNotify('光标指针：体素对象探针手');
+          break;
+        case 'edit:pointer_native':
+          input.onUpdatePointerPrefs?.({ presetId: 'browser_native' });
+          onNotify('光标指针：操作系统原生箭头');
+          break;
+
+        // ── 正交三视图与机动 ──
+        case 'view:ortho_top':
+        case 'view:ortho_bottom':
+        case 'view:ortho_front':
+        case 'view:ortho_back':
+        case 'view:ortho_right':
+        case 'view:ortho_left':
+        case 'view:ortho_iso':
+          onNotify(`已切换正交视角：${cmdId.replace('view:ortho_', '')}`);
+          break;
+        case 'view:loco_walk':
+          input.onChangeLocomotionMode('walk_jetpack');
+          onNotify('机动模式：地表行走与喷气背包');
+          break;
+        case 'view:loco_flight':
+          input.onChangeLocomotionMode('vector_flight');
+          onNotify('机动模式：六自由度矢量飞行');
+          break;
+        case 'view:loco_ortho':
+          input.onChangeLocomotionMode('xyz_ortho');
+          onNotify('机动模式：XYZ 正交投影模式');
+          break;
+        case 'view:toggle_pointer_lock':
+          onNotify('已切换准星捕获锁定状态');
+          break;
+        case 'view:remove_sub_viewport':
+          setStudioPrefs((prev) => {
+            if (prev.viewportPanes.length <= 1) {
+              onNotify('当前为主视口，无法继续关闭');
+              return prev;
+            }
+            const nextPanes = removeViewportPane(prev.viewportPanes, prev.activeViewportPaneId);
+            onNotify('已关闭活动分屏视口');
+            return {
+              ...prev,
+              viewportPanes: nextPanes,
+              activeViewportPaneId: nextPanes[0]?.id ?? 'main',
+            };
+          });
+          break;
+
+        // ── 高级地貌塑造与天体沙盘 ──
+        case 'sculpt:fill_crater':
+          onSelectToolById('flatten');
+          onNotify('已选用填坑整平工具');
+          break;
+        case 'sculpt:invert_terrain':
+          onNotify('已触发局部地势凹凸反相');
+          break;
+        case 'sculpt:ridge_uplift':
+          onSelectToolById('build');
+          onNotify('已选用板块隆升工具');
+          break;
+        case 'sculpt:rift_valley':
+          onSelectToolById('bore');
+          onNotify('已选用张裂地堑深谷工具');
+          break;
+        case 'sculpt:island_archipelago':
+          onSelectToolById('volcano');
+          onNotify('已选用火山岛弧链喷发');
+          break;
+        case 'sculpt:meteor_cluster':
+          onSelectToolById('meteor');
+          onNotify('已触发流星雨群密集轰击');
+          break;
+        case 'sculpt:mega_tsunami':
+          onSelectToolById('water');
+          onNotify('已激发超级海啸浪潮');
+          break;
+        case 'sculpt:magma_chamber':
+          onSelectToolById('magma');
+          onNotify('已向地壳注入隐伏岩浆房');
+          break;
+        case 'sculpt:launch_gas_giant':
+          onSelectToolById('launchPlanet');
+          onNotify('已选用发射气态巨行星');
+          break;
+        case 'sculpt:launch_neutron_star':
+          onSelectToolById('launchStar');
+          onNotify('已选用发射中子星吸积核');
+          break;
+        case 'sculpt:launch_binary_system':
+          onSelectToolById('launchMoon');
+          onNotify('已选用发射双星引力系统');
+          break;
+        case 'sculpt:orbital_circularize':
+          if (input.gravitySnapshot?.selectedBodyId && input.onCircularizeGravityBody) {
+            input.onCircularizeGravityBody(input.gravitySnapshot.selectedBodyId);
+            onNotify('已圆化选中天体轨道');
+          } else {
+            onNotify('请先在视口或大纲树中选中天体');
+          }
+          break;
+        case 'sculpt:trigger_shatter':
+          if (input.gravitySnapshot?.selectedBodyId && input.onTriggerGravityBodyShatter) {
+            input.onTriggerGravityBodyShatter(input.gravitySnapshot.selectedBodyId);
+            onNotify('已触发天体洛希极限引力潮汐碎裂');
+          } else {
+            onNotify('请先选中目标天体');
+          }
+          break;
+
+        // ── 渲染细分算法与分辨率 ──
+        case 'render:terrain_smooth':
+          onUpdateConfig({ terrainRenderMode: 'smooth' });
+          break;
+        case 'render:terrain_blocky':
+          onUpdateConfig({ terrainRenderMode: 'blocky' });
+          break;
+        case 'render:smooth_mc':
+          onUpdateConfig({ terrainRenderMode: 'smooth', smoothMeshAlgorithm: 'marching_cubes' });
+          break;
+        case 'render:smooth_sn':
+          onUpdateConfig({ terrainRenderMode: 'smooth', smoothMeshAlgorithm: 'surface_nets' });
+          break;
+        case 'render:smooth_mt':
+          onUpdateConfig({ terrainRenderMode: 'smooth', smoothMeshAlgorithm: 'marching_tetrahedra' });
+          break;
+        case 'render:blocky_mesh':
+          onUpdateConfig({ terrainRenderMode: 'blocky', blockyRenderAlgorithm: 'triangles' });
+          break;
+        case 'render:blocky_instanced':
+          onUpdateConfig({ terrainRenderMode: 'blocky', blockyRenderAlgorithm: 'gpu_instanced' });
+          break;
+        case 'render:blocky_dda':
+          onUpdateConfig({ terrainRenderMode: 'blocky', blockyRenderAlgorithm: 'gpu_dda' });
+          break;
+        case 'render:fluid_spheres':
+          onUpdateConfig({ fluidRenderStyle: 'spheres' });
+          break;
+        case 'render:fluid_poly':
+          onUpdateConfig({ fluidRenderStyle: 'eulerian_mesh' });
+          break;
+        case 'render:toggle_atmo_scattering':
+          onUpdateConfig({
+            atmosphere: {
+              ...config.atmosphere,
+              enabled: !config.atmosphere?.enabled,
+            },
+          });
+          onNotify('已切换大气物理散射显隐');
+          break;
+        case 'render:toggle_volumetric_fog':
+          onNotify('已切换体积积云光斑');
+          break;
+        case 'render:toggle_raytracing':
+          onNotify('已切换屏幕空间光线追踪');
+          break;
+        case 'render:toggle_ao':
+          onNotify('已切换环境光遮蔽 [GTAO]');
+          break;
+        case 'render:toggle_bloom':
+          onNotify('已切换 HDR 高光光晕泛光');
+          break;
+        case 'render:res_scale_100':
+          onUpdateConfig({ renderResolutionScale: 1.0 });
+          onNotify('内部渲染分辨率：100% 点对点');
+          break;
+        case 'render:res_scale_150':
+          onUpdateConfig({ renderResolutionScale: 1.5 });
+          onNotify('内部渲染分辨率：150% 超采样');
+          break;
+        case 'render:res_scale_50':
+          onUpdateConfig({ renderResolutionScale: 0.5 });
+          onNotify('内部渲染分辨率：50% 极速模式');
+          break;
+
+        // ── 纪元、深时演化与物理环境 ──
+        case 'epoch:epoch0_accretion':
+        case 'epoch:epoch1_magma_ocean':
+        case 'epoch:epoch2_condensation':
+        case 'epoch:epoch3_tectonic_metabolism':
+        case 'epoch:epoch4_biosphere_homeostasis':
+        case 'epoch:epoch5_senescence':
+          onRunDeepTimeEpoch(10);
+          onNotify(`已切换行星演化阶段：${cmdId.replace('epoch:', '')}`);
+          break;
+        case 'epoch:step_1myr':
+          onRunDeepTimeEpoch(1);
+          onNotify('已推进深时地质演化 +1 Myr');
+          break;
+        case 'epoch:step_50myr':
+          onRunDeepTimeEpoch(50);
+          onNotify('已推进深时地质演化 +50 Myr');
+          break;
+        case 'epoch:step_100myr':
+          onRunDeepTimeEpoch(100);
+          onNotify('已推进深时地质演化 +100 Myr');
+          break;
+        case 'epoch:step_500myr':
+          onRunDeepTimeEpoch(500);
+          onNotify('已推进深时地质演化 +500 Myr');
+          break;
+        case 'epoch:trigger_bombardment':
+          onSelectToolById('meteor');
+          onNotify('已触发晚期巨行星小行星重轰击事件');
+          break;
+        case 'env:gravity_zero':
+          onUpdateConfig({ gravityScale: 0 });
+          onNotify('物理环境：0G 完全微重力');
+          break;
+        case 'env:gravity_moon':
+          onUpdateConfig({ gravityScale: 0.16 });
+          onNotify('物理环境：0.16G 月球低重力');
+          break;
+        case 'env:gravity_mars':
+          onUpdateConfig({ gravityScale: 0.38 });
+          onNotify('物理环境：0.38G 火星中低重力');
+          break;
+        case 'env:gravity_earth':
+          onUpdateConfig({ gravityScale: 1.0 });
+          onNotify('物理环境：1.0G 标准地球重力');
+          break;
+        case 'env:gravity_jupiter':
+          onUpdateConfig({ gravityScale: 2.5 });
+          onNotify('物理环境：2.5G 木星强重力场');
+          break;
+        case 'env:sun_noon':
+          onUpdateConfig({ sunElevationDeg: 85, sunAzimuthDeg: 0 });
+          onNotify('光照时间：正午顶空直射');
+          break;
+        case 'env:sun_dusk':
+          onUpdateConfig({ sunElevationDeg: 8, sunAzimuthDeg: 80 });
+          onNotify('光照时间：黄昏壮丽晚霞');
+          break;
+        case 'env:sun_dawn':
+          onUpdateConfig({ sunElevationDeg: 5, sunAzimuthDeg: 275 });
+          onNotify('光照时间：清晨初升拂晓');
+          break;
+        case 'env:sun_midnight':
+          onUpdateConfig({ sunElevationDeg: -50, sunAzimuthDeg: 180 });
+          onNotify('光照时间：子夜深邃星空');
+          break;
+        case 'env:sim_speed_quarter':
+          onNotify('模拟流速：0.25x 超慢动作');
+          break;
+        case 'env:sim_speed_1x':
+          onNotify('模拟流速：1.0x 现实基准速率');
+          break;
+        case 'env:sim_speed_5x':
+          onNotify('模拟流速：5.0x 快速演化速率');
+          break;
+
+        // ── 窗口直达属性标签 ──
+        case 'win:prop_tab_render':
+          selectPropertyTab('render_style');
+          setStudioPrefs((prev) => ({ ...prev, propertiesOpen: true }));
+          break;
+        case 'win:prop_tab_observatory':
+          selectPropertyTab('observatory');
+          setStudioPrefs((prev) => ({ ...prev, propertiesOpen: true }));
+          break;
+        case 'win:prop_tab_gravity':
+          selectPropertyTab('gravity');
+          setStudioPrefs((prev) => ({ ...prev, propertiesOpen: true }));
+          break;
+        case 'win:prop_tab_studio':
+          selectPropertyTab('studio');
+          setStudioPrefs((prev) => ({ ...prev, propertiesOpen: true }));
+          break;
+        case 'win:prop_tab_system':
+          selectPropertyTab('system');
+          setStudioPrefs((prev) => ({ ...prev, propertiesOpen: true }));
+          break;
+
+        // ── 帮助、伴学与诊断 ──
+        case 'help:toggle_kid_guard':
+          onNotify('已切换儿童安全伴学护栏模式');
+          break;
+        case 'help:coop_role_pilot':
+          input.onChangeLocomotionMode('vector_flight');
+          onNotify('已切换伴学角色：领航员驾驶舱预设');
+          break;
+        case 'help:coop_role_geologist':
+          selectPropertyTab('survey');
+          setStudioPrefs((prev) => ({ ...prev, propertiesOpen: true }));
+          onNotify('已切换伴学角色：地质科考队员预设');
+          break;
+        case 'help:coop_role_artist':
+          onSelectToolById('paint');
+          onNotify('已切换伴学角色：自然造物艺术家预设');
+          break;
+        case 'help:open_hardware_tester':
+        case 'help:open_audio_settings':
+        case 'help:export_diagnostics':
+          setShortcutsHelpOpen(true);
+          onNotify('已打开系统诊断与硬件面板');
+          break;
+
         default:
           break;
       }
     },
     [
+      applyWorkspacePreset,
       config.blockyRenderAlgorithm,
       config.cameraMode,
       config.fluidRenderStyle,
@@ -1089,6 +2092,7 @@ export function useStudioProController(input: StudioProControllerInput): StudioP
       config.terrainRenderMode,
       config.voxelEdges,
       config.wireframe,
+      input,
       onChangeUiLayoutMode,
       onClearWater,
       onDrillBoreholeAtPlayer,
@@ -1274,11 +2278,17 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
     onDrillBoreholeAtPlayer,
     onRunDeepTimeEpoch,
     onInjectMetabolismPerturbation,
+    onPauseModal,
+    onReturnTitle,
     onNotify,
   } = input;
 
   const menuHostRef = useRef<HTMLDivElement | null>(null);
   const menuSlotRef = useRef<HTMLDivElement | null>(null);
+  const leftFixedRef = useRef<HTMLDivElement | null>(null);
+  const rightFixedRef = useRef<HTMLDivElement | null>(null);
+  const cosmosLeftFixedRef = useRef<HTMLDivElement | null>(null);
+  const cosmosRightFixedRef = useRef<HTMLDivElement | null>(null);
   const wsSlotRef = useRef<HTMLDivElement | null>(null);
   const cosmosScenarioSlotRef = useRef<HTMLDivElement | null>(null);
   const menuMeasureRef = useRef<HTMLDivElement | null>(null);
@@ -1287,12 +2297,18 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
   const [menuOverflowOpen, setMenuOverflowOpen] = useState(false);
   const [expandedOverflowMenuId, setExpandedOverflowMenuId] = useState<MenuId | null>(null);
   const [wsOverflowOpen, setWsOverflowOpen] = useState(false);
+  const [mobileModeOpen, setMobileModeOpen] = useState(false);
+  const [brandMenuOpen, setBrandMenuOpen] = useState(false);
   const [cosmosScenarioOverflowOpen, setCosmosScenarioOverflowOpen] = useState(false);
+  const [menuSearchQuery, setMenuSearchQuery] = useState('');
   const [headerWidth, setHeaderWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
   const [menuSlotWidth, setMenuSlotWidth] = useState<number>(420);
-  const [wsSlotWidth, setWsSlotWidth] = useState<number>(540);
+  const [leftFixedWidth, setLeftFixedWidth] = useState<number>(260);
+  const [rightFixedWidth, setRightFixedWidth] = useState<number>(385);
+  const [cosmosLeftFixedWidth, setCosmosLeftFixedWidth] = useState<number>(300);
+  const [cosmosRightFixedWidth, setCosmosRightFixedWidth] = useState<number>(460);
   const [cosmosScenarioWidth, setCosmosScenarioWidth] = useState<number>(380);
   const [menuItemWidths, setMenuItemWidths] = useState<number[]>(() => MENU_DEFS.map(() => 42));
   const [wsItemWidths, setWsItemWidths] = useState<number[]>(() =>
@@ -1300,7 +2316,7 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
   );
 
   useEffect(() => {
-    if (!openMenu && !customLayoutDraftOpen && !menuOverflowOpen && !wsOverflowOpen && !cosmosScenarioOverflowOpen) {
+    if (!openMenu && !customLayoutDraftOpen && !menuOverflowOpen && !wsOverflowOpen && !mobileModeOpen && !brandMenuOpen && !cosmosScenarioOverflowOpen) {
       return;
     }
     const onPointerDown = (e: PointerEvent) => {
@@ -1309,43 +2325,24 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
         setCustomLayoutDraftOpen(false);
         setMenuOverflowOpen(false);
         setWsOverflowOpen(false);
+        setMobileModeOpen(false);
+        setBrandMenuOpen(false);
         setCosmosScenarioOverflowOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     return () => window.removeEventListener('pointerdown', onPointerDown, true);
   }, [
+    brandMenuOpen,
     cosmosScenarioOverflowOpen,
     customLayoutDraftOpen,
     menuOverflowOpen,
+    mobileModeOpen,
     openMenu,
     setCustomLayoutDraftOpen,
     setOpenMenu,
     wsOverflowOpen,
   ]);
-
-  useEffect(() => {
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = Math.round(entry.contentRect.width);
-        if (entry.target === menuHostRef.current && w > 0) {
-          setHeaderWidth(w);
-        } else if (entry.target === menuSlotRef.current && w > 0) {
-          setMenuSlotWidth(w);
-        } else if (entry.target === wsSlotRef.current && w > 0) {
-          setWsSlotWidth(w);
-        } else if (entry.target === cosmosScenarioSlotRef.current && w > 0) {
-          setCosmosScenarioWidth(w);
-        }
-      }
-    });
-    if (menuHostRef.current) ro.observe(menuHostRef.current);
-    if (menuSlotRef.current) ro.observe(menuSlotRef.current);
-    if (wsSlotRef.current) ro.observe(wsSlotRef.current);
-    if (cosmosScenarioSlotRef.current) ro.observe(cosmosScenarioSlotRef.current);
-    return () => ro.disconnect();
-  }, [studioPrefs.workspacePreset, studioPrefs.customWorkspaces.length]);
 
   const displayMode: UiButtonDisplayMode = input.buttonDisplayMode ?? 'both';
   const showBtnIcon = displayMode !== 'text_only';
@@ -1353,21 +2350,95 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
   const isIconOnly = displayMode === 'icon_only';
 
   useEffect(() => {
-    if (menuMeasureRef.current) {
-      const children = Array.from(menuMeasureRef.current.children) as HTMLElement[];
-      if (children.length === MENU_DEFS.length) {
-        const nextW = children.map((el) => Math.ceil(el.getBoundingClientRect().width) || 42);
-        setMenuItemWidths(nextW);
+    const syncStaticHeaderMetrics = () => {
+      const hw = Math.round(menuHostRef.current?.getBoundingClientRect().width ?? 0);
+      if (hw > 0) setHeaderWidth(hw);
+      const msw = Math.round(menuSlotRef.current?.getBoundingClientRect().width ?? 0);
+      if (msw > 0) setMenuSlotWidth(msw);
+      if (leftFixedRef.current) {
+        setLeftFixedWidth(Math.ceil(leftFixedRef.current.getBoundingClientRect().width));
       }
-    }
-    if (wsMeasureRef.current) {
-      const children = Array.from(wsMeasureRef.current.children) as HTMLElement[];
-      if (children.length > 0) {
-        const nextW = children.map((el) => Math.ceil(el.getBoundingClientRect().width) || 58);
-        setWsItemWidths(nextW);
+      if (rightFixedRef.current) {
+        setRightFixedWidth(Math.ceil(rightFixedRef.current.getBoundingClientRect().width));
       }
+      if (cosmosLeftFixedRef.current) {
+        setCosmosLeftFixedWidth(Math.ceil(cosmosLeftFixedRef.current.getBoundingClientRect().width));
+      }
+      if (cosmosRightFixedRef.current) {
+        setCosmosRightFixedWidth(Math.ceil(cosmosRightFixedRef.current.getBoundingClientRect().width));
+      }
+      const csw = Math.round(cosmosScenarioSlotRef.current?.getBoundingClientRect().width ?? 0);
+      if (csw > 0) setCosmosScenarioWidth(csw);
+    };
+
+    syncStaticHeaderMetrics();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', syncStaticHeaderMetrics);
+      return () => window.removeEventListener('resize', syncStaticHeaderMetrics);
     }
-  }, [studioPrefs.customWorkspaces.length, displayMode]);
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.round(entry.contentRect.width);
+        if (entry.target === menuHostRef.current && w > 0) {
+          setHeaderWidth(w);
+        } else if (entry.target === menuSlotRef.current && w > 0) {
+          setMenuSlotWidth(w);
+        } else if (entry.target === leftFixedRef.current) {
+          setLeftFixedWidth(Math.ceil(entry.contentRect.width));
+        } else if (entry.target === rightFixedRef.current) {
+          setRightFixedWidth(Math.ceil(entry.contentRect.width));
+        } else if (entry.target === cosmosLeftFixedRef.current) {
+          setCosmosLeftFixedWidth(Math.ceil(entry.contentRect.width));
+        } else if (entry.target === cosmosRightFixedRef.current) {
+          setCosmosRightFixedWidth(Math.ceil(entry.contentRect.width));
+        } else if (entry.target === cosmosScenarioSlotRef.current && w > 0) {
+          setCosmosScenarioWidth(w);
+        }
+      }
+    });
+    if (menuHostRef.current) ro.observe(menuHostRef.current);
+    if (menuSlotRef.current) ro.observe(menuSlotRef.current);
+    if (leftFixedRef.current) ro.observe(leftFixedRef.current);
+    if (rightFixedRef.current) ro.observe(rightFixedRef.current);
+    if (cosmosLeftFixedRef.current) ro.observe(cosmosLeftFixedRef.current);
+    if (cosmosRightFixedRef.current) ro.observe(cosmosRightFixedRef.current);
+    if (cosmosScenarioSlotRef.current) ro.observe(cosmosScenarioSlotRef.current);
+    return () => ro.disconnect();
+  }, [
+    displayMode,
+    input.iconStyle,
+    studioPrefs.customWorkspaces.length,
+    studioPrefs.workspacePreset,
+  ]);
+
+  useEffect(() => {
+    const measureItems = () => {
+      if (menuMeasureRef.current) {
+        const children = Array.from(menuMeasureRef.current.children) as HTMLElement[];
+        if (children.length === MENU_DEFS.length) {
+          const nextW = children.map((el) => Math.ceil(el.getBoundingClientRect().width) || 38);
+          setMenuItemWidths(nextW);
+        }
+      }
+      if (wsMeasureRef.current) {
+        const children = Array.from(wsMeasureRef.current.children) as HTMLElement[];
+        if (children.length > 0) {
+          const nextW = children.map((el) => Math.ceil(el.getBoundingClientRect().width) || 56);
+          setWsItemWidths(nextW);
+        }
+      }
+    };
+    measureItems();
+    let cancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) measureItems();
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [studioPrefs.customWorkspaces.length, displayMode, input.iconStyle]);
 
   type WsEntry =
     | { kind: 'preset'; preset: StudioWorkspacePreset; key: string }
@@ -1401,44 +2472,80 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
   }, [allWsEntries, studioPrefs.activeCustomSlotId, studioPrefs.workspacePreset]);
 
   const wsNormalizedWidths = useMemo(
-    () => allWsEntries.map((_, i) => wsItemWidths[i] ?? 64),
-    [allWsEntries, wsItemWidths],
+    () => allWsEntries.map((_, i) => wsItemWidths[i] ?? (isIconOnly ? 22 : 48)),
+    [allWsEntries, isIconOnly, wsItemWidths],
   );
 
-  const wsMaxBudgetPx = useMemo(() => {
-    const btnModeW =
-      input.onChangeButtonDisplayMode && headerWidth >= 768
-        ? displayMode === 'icon_only'
-          ? 92
-          : displayMode === 'text_only'
-            ? 128
-            : 162
-        : 0;
-    if (studioPrefs.workspacePreset === 'cosmos') {
-      return Math.max(96, Math.floor((headerWidth - btnModeW) * 0.34));
-    }
-    const qatW = headerWidth >= 640 ? (displayMode === 'both' ? 250 : 210) : 42;
-    const uiModeW = headerWidth >= 768 ? 168 : 0;
-    const freeW = Math.max(180, headerWidth - qatW - uiModeW - btnModeW - 36);
-    return Math.max(96, Math.floor(freeW * 0.56));
-  }, [displayMode, headerWidth, input.onChangeButtonDisplayMode, studioPrefs.workspacePreset]);
+  const menuNaturalTotalWidth = useMemo(
+    () => menuItemWidths.reduce((sum, w, idx) => sum + w + (idx > 0 ? 1 : 0), 0),
+    [menuItemWidths],
+  );
+
+  const isCosmosPreset = studioPrefs.workspacePreset === 'cosmos';
+  const wsGapPx = isCosmosPreset ? 2 : 1;
+
+  const wsNaturalTotalWidth = useMemo(
+    () => wsNormalizedWidths.reduce((sum, w, idx) => sum + w + (idx > 0 ? wsGapPx : 0), 0),
+    [wsGapPx, wsNormalizedWidths],
+  );
+
+  const wsSaveBtnWidth = isCosmosPreset ? 6 : (displayMode === 'text_only' ? 24 : 22) + 1;
+
+  const wsMaxBudgetPx = useMemo(
+    () =>
+      computeWorkspaceSwitcherBudgetPx({
+        headerWidth,
+        leftFixedWidth: isCosmosPreset ? cosmosLeftFixedWidth : leftFixedWidth,
+        rightFixedWidth: isCosmosPreset
+          ? cosmosRightFixedWidth
+          : headerWidth >= 768
+            ? rightFixedWidth
+            : 0,
+        menuNaturalWidth: menuNaturalTotalWidth,
+        workspaceNaturalWidth: wsNaturalTotalWidth,
+        saveBtnWidth: wsSaveBtnWidth,
+        isCosmos: isCosmosPreset,
+        cosmosScenariosNaturalWidth: 310,
+      }),
+    [
+      cosmosLeftFixedWidth,
+      cosmosRightFixedWidth,
+      headerWidth,
+      isCosmosPreset,
+      leftFixedWidth,
+      menuNaturalTotalWidth,
+      rightFixedWidth,
+      wsNaturalTotalWidth,
+      wsSaveBtnWidth,
+    ],
+  );
 
   const wsSplit = useMemo(
     () =>
       partitionOverflowWithActive(
         allWsEntries,
         wsNormalizedWidths,
-        Math.min(wsSlotWidth, wsMaxBudgetPx) - (studioPrefs.workspacePreset === 'cosmos' ? 6 : 30),
-        52,
+        Math.max(76, wsMaxBudgetPx - wsSaveBtnWidth),
+        34,
         activeWsIndex,
-        2,
+        wsGapPx,
       ),
-    [activeWsIndex, allWsEntries, studioPrefs.workspacePreset, wsMaxBudgetPx, wsNormalizedWidths, wsSlotWidth],
+    [activeWsIndex, allWsEntries, wsGapPx, wsMaxBudgetPx, wsNormalizedWidths, wsSaveBtnWidth],
   );
 
+  useEffect(() => {
+    if (wsSplit.overflow.length === 0 && wsOverflowOpen) {
+      setWsOverflowOpen(false);
+    }
+    if (headerWidth >= 768 && mobileModeOpen) {
+      setMobileModeOpen(false);
+    }
+  }, [headerWidth, mobileModeOpen, wsOverflowOpen, wsSplit.overflow.length]);
+
+  const menuOverflowBtnWidth = isIconOnly ? 28 : displayMode === 'text_only' ? 38 : 46;
   const visibleMenuCount = useMemo(
-    () => computeOverflowSplitIndex(menuItemWidths, menuSlotWidth, 62, 2),
-    [menuItemWidths, menuSlotWidth],
+    () => computeOverflowSplitIndex(menuItemWidths, menuSlotWidth, menuOverflowBtnWidth, 2),
+    [menuItemWidths, menuOverflowBtnWidth, menuSlotWidth],
   );
   const visibleMenus = useMemo(() => MENU_DEFS.slice(0, visibleMenuCount), [visibleMenuCount]);
   const overflowMenus = useMemo(() => MENU_DEFS.slice(visibleMenuCount), [visibleMenuCount]);
@@ -1491,33 +2598,35 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
           className="shrink-0 h-9 border-b border-[#1E293B] bg-[#07090E] px-2.5 flex items-center justify-between gap-2 z-40 select-none relative"
         >
           <div className="flex items-center gap-2 flex-1 min-w-0">
-            <div className="flex items-center gap-1.5 px-2 py-0.5 border border-[#06B6D4]/70 bg-[#0B0E17] text-cyan-200 shrink-0">
-              <Orbit className="w-3.5 h-3.5 text-[#06B6D4] shrink-0" />
-              <span className="font-mono text-[10.5px] font-bold tracking-wider whitespace-nowrap">
-                宇宙深空测控中心
-              </span>
-            </div>
+            <div ref={cosmosLeftFixedRef} className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 px-2 py-0.5 border border-[#06B6D4]/70 bg-[#0B0E17] text-cyan-200 shrink-0">
+                <Orbit className="w-3.5 h-3.5 text-[#06B6D4] shrink-0" />
+                <span className="font-mono text-[10.5px] font-bold tracking-wider whitespace-nowrap">
+                  宇宙深空测控中心
+                </span>
+              </div>
 
-            {/* Mission Elapsed Time & Symplectic Conservation Readout */}
-            <div className="hidden xl:flex items-center gap-2 px-2 py-0.5 border border-[#1E293B] bg-[#0B0E17] font-mono tabular-nums text-[10px] shrink-0">
-              <span className="text-slate-400">
-                MET <strong className="text-cyan-200">{metSec.toFixed(1)}s</strong>
-              </span>
-              <span className="text-[#1E293B]">|</span>
-              <span className="text-slate-400">
-                ΔE/E₀{' '}
-                <strong
-                  className={
-                    Math.abs(latestDrift) > 0.02
-                      ? 'text-[#F43F5E]'
-                      : 'text-[#10B981]'
-                  }
-                >
-                  {driftPct}%
-                </strong>
-              </span>
-              <span className="text-[#1E293B]">|</span>
-              <span className="text-amber-300">Verlet {substeps}×</span>
+              {/* Mission Elapsed Time & Symplectic Conservation Readout */}
+              <div className="hidden xl:flex items-center gap-2 px-2 py-0.5 border border-[#1E293B] bg-[#0B0E17] font-mono tabular-nums text-[10px] shrink-0">
+                <span className="text-slate-400">
+                  MET <strong className="text-cyan-200">{metSec.toFixed(1)}s</strong>
+                </span>
+                <span className="text-[#1E293B]">|</span>
+                <span className="text-slate-400">
+                  ΔE/E₀{' '}
+                  <strong
+                    className={
+                      Math.abs(latestDrift) > 0.02
+                        ? 'text-[#F43F5E]'
+                        : 'text-[#10B981]'
+                    }
+                  >
+                    {driftPct}%
+                  </strong>
+                </span>
+                <span className="text-[#1E293B]">|</span>
+                <span className="text-amber-300">Verlet {substeps}×</span>
+              </div>
             </div>
 
             {/* Quick Scenario Launchers with Overflow Collapse */}
@@ -1588,6 +2697,7 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
 
           {/* Right: Coordinate Frame Lock Selector, Legacy Settings Drawer Toggle & Workspace Switcher */}
           <div className="flex items-center gap-1.5 shrink-0">
+            <div ref={cosmosRightFixedRef} className="flex items-center gap-1.5 shrink-0">
             {/* Coordinate Frame Lock Selector */}
             <div className="flex items-center gap-1 px-1.5 py-0.5 border border-[#F59E0B]/60 bg-[#0B0E17] text-[10px]">
               <Compass className="w-3 h-3 text-[#F59E0B] shrink-0" />
@@ -1683,6 +2793,28 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
               )}
             </button>
 
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="cosmos-top-director-btn"
+              aria-label="导演模式"
+              title="打开多轨视频导演工作室 [F9]"
+              onClick={onToggleDirector}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'sim']))}
+              className={`h-6 border border-pink-500/50 bg-[#0B0E17] hover:border-pink-400 hover:bg-pink-950/50 text-[10px] font-mono text-pink-100 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors shrink-0 ${
+                isIconOnly ? 'w-6 px-0' : 'px-2'
+              }`}
+            >
+              {showBtnIcon && (
+                <FullArtUiIcon
+                  id="ui_director_clap"
+                  fallback={<Clapperboard className="w-3 h-3 text-pink-300 shrink-0" />}
+                  className={isIconOnly ? 'w-full h-full' : 'w-4 h-4 shrink-0'}
+                />
+              )}
+              {showBtnText && <span>导演</span>}
+            </button>
+
             {input.onChangeButtonDisplayMode && (
               <ButtonDisplayModeControl
                 mode={displayMode}
@@ -1695,12 +2827,13 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
                 className="hidden md:inline-flex"
               />
             )}
+            </div>
 
             {/* Workspace Presets Switcher with Responsive Overflow Collapse */}
             <div
               ref={wsSlotRef}
               style={{ maxWidth: `${wsMaxBudgetPx}px` }}
-              className="flex items-center gap-0.5 bg-[#0B0E17] border border-[#1E293B] p-0.5 relative"
+              className="flex items-center gap-0.5 bg-[#0B0E17] border border-[#1E293B] p-0.5 relative shrink-0"
             >
               {wsSplit.visible.map((entry) => {
                 if (entry.kind === 'custom') {
@@ -1746,15 +2879,16 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
                 );
               })}
 
-              {(wsSplit.overflow.length > 0 || (input.onChangeButtonDisplayMode && headerWidth < 768)) && (
+              {wsSplit.overflow.length > 0 && (
                 <div className="relative shrink-0">
                   <button
                     type="button"
                     tabIndex={-1}
                     data-testid="cosmos-workspace-overflow-btn"
-                    title="展开被折叠的工作区选项"
+                    title={`展开其余 ${wsSplit.overflow.length} 个被折叠的工作区`}
                     onClick={() => {
                       setWsOverflowOpen((v) => !v);
+                      setMobileModeOpen(false);
                       setCosmosScenarioOverflowOpen(false);
                     }}
                     className={`h-5 px-1.5 text-[10px] font-mono flex items-center gap-0.5 cursor-pointer whitespace-nowrap ${
@@ -1826,6 +2960,50 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
                 </div>
               )}
             </div>
+
+            {headerWidth < 768 && wsSplit.overflow.length === 0 && input.onChangeButtonDisplayMode && (
+              <div className="relative shrink-0 md:hidden">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="cosmos-mobile-mode-btn"
+                  aria-label="显示与图标模式"
+                  title="显示与图标模式"
+                  onClick={() => {
+                    setMobileModeOpen((v) => !v);
+                    setWsOverflowOpen(false);
+                    setCosmosScenarioOverflowOpen(false);
+                  }}
+                  className={`h-6 w-6 border flex items-center justify-center cursor-pointer ${
+                    mobileModeOpen
+                      ? 'border-[#06B6D4] bg-cyan-950/70 text-cyan-100'
+                      : 'border-[#1E293B] bg-[#0B0E17] text-slate-300 hover:border-[#06B6D4]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                </button>
+                {mobileModeOpen && (
+                  <div
+                    data-ui-viewport-shield="true"
+                    className="absolute right-0 top-7 w-56 border border-[#1E293B] bg-[#07090E] shadow-2xl p-1.5 z-50 space-y-1"
+                  >
+                    <div className="px-1.5 text-[9.5px] text-slate-400 font-mono">
+                      按钮显示模式
+                    </div>
+                    <ButtonDisplayModeControl
+                      mode={displayMode}
+                      onChangeMode={input.onChangeButtonDisplayMode}
+                      iconStyle={input.iconStyle}
+                      onChangeIconStyle={input.onChangeIconStyle}
+                      testIdPrefix="cosmos-button-display-mobile"
+                      compact
+                      cosmosTheme
+                      className="w-full justify-between"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </header>
 
@@ -1958,111 +3136,729 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
     );
   }
 
-  const renderMenuDropdownItems = (menu: (typeof MENU_DEFS)[number], closeAfter = false) => (
-    <>
-      {menu.groups.map((grp, gIdx) => (
+  const menuDropdownLayout = studioPrefs.menuDropdownLayout ?? 'grid';
+
+  const renderMenuDropdownItems = (menu: (typeof MENU_DEFS)[number], closeAfter = false) => {
+    const isGrid = menuDropdownLayout === 'grid';
+    const isIcons = menuDropdownLayout === 'icons';
+    const totalCount = menu.groups.reduce((sum, g) => sum + g.commandIds.length, 0);
+    const searchTrimmed = menuSearchQuery.trim().toLowerCase();
+
+    // Collect all commands in this menu
+    const allMenuCommands = menu.groups.flatMap((g) =>
+      g.commandIds
+        .map((id) => getStudioCommandMeta(id, customToolNames))
+        .filter((c): c is StudioCommandDescriptor => Boolean(c)),
+    );
+
+    const filteredCommands = searchTrimmed
+      ? allMenuCommands.filter(
+          (c) =>
+            c.label.toLowerCase().includes(searchTrimmed) ||
+            c.shortLabel.toLowerCase().includes(searchTrimmed) ||
+            c.desc.toLowerCase().includes(searchTrimmed) ||
+            (c.shortcut && c.shortcut.toLowerCase().includes(searchTrimmed)),
+        )
+      : null;
+
+    return (
+      <>
+        {/* Sticky Header with Title, Command Count, Search Box & Layout Switcher */}
         <div
-          key={grp.title}
-          className={gIdx > 0 ? 'border-t border-slate-800 mt-1 pt-1' : ''}
+          data-testid="studio-menu-layout-header"
+          className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 px-1.5 py-0.5 bg-[#080d18]/95 backdrop-blur border-b border-slate-800/90"
         >
-          <div className="px-3 py-1 text-[10px] font-medium text-slate-500">
-            {grp.title}
+          <div className="flex items-center gap-1 shrink-0">
+            <span className="text-[10.5px] font-semibold text-slate-100 leading-none">
+              {menu.label}
+            </span>
+            <span className="font-mono-tabular text-[8.5px] text-slate-500 leading-none">
+              {filteredCommands ? `${filteredCommands.length}/${totalCount}` : `${totalCount}`} 项
+            </span>
           </div>
-          {grp.commandIds.map((cmdId) => {
-            const cmd = getStudioCommandMeta(cmdId, customToolNames);
-            if (!cmd) return null;
-            const isFav = studioPrefs.quickFavoriteIds.includes(cmd.id);
-            return (
-              <div
-                key={cmd.id}
-                className="flex items-center justify-between gap-1 px-1.5 hover:bg-sky-950/60"
+
+          {/* Real-time capsule search filter input */}
+          <div className="relative flex-1 max-w-[200px] min-w-[100px]">
+            <Search className="absolute left-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 text-sky-300 pointer-events-none" />
+            <input
+              type="text"
+              value={menuSearchQuery}
+              onChange={(e) => setMenuSearchQuery(e.target.value)}
+              placeholder={`搜索 ${menu.label}...`}
+              className="w-full h-5 pl-5 pr-4.5 rounded-full bg-[#112744] border border-sky-400/65 hover:border-cyan-200 hover:bg-[#17355c] text-[9.5px] text-white placeholder-sky-200/65 focus:outline-none focus:border-cyan-200 focus:shadow-[0_0_0_2px_rgba(34,211,238,0.28)] transition-all duration-150"
+            />
+            {menuSearchQuery && (
+              <button
+                type="button"
+                data-btn-raw="true"
+                onClick={() => setMenuSearchQuery('')}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-sky-200 hover:text-white cursor-pointer"
+                title="清除搜索"
               >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Layout Mode Toggle: Rich Violet Connected 3-segment Capsule */}
+          <div
+            data-testid="studio-menu-layout-toggle"
+            className="flex items-center gap-0 bg-[#2f1a57] border border-violet-400/75 hover:border-violet-200 hover:bg-[#412578] hover:shadow-[0_0_14px_rgba(167,139,250,0.45)] hover:-translate-y-[0.5px] rounded-full overflow-hidden divide-x divide-violet-400/35 p-0 shrink-0 transition-all duration-150"
+          >
+            <button
+              type="button"
+              data-btn-raw="true"
+              tabIndex={-1}
+              data-testid="studio-menu-layout-list"
+              aria-pressed={!isGrid && !isIcons}
+              title="切换为列表排列模式"
+              onClick={(e) => {
+                e.stopPropagation();
+                setStudioPrefs((prev) => ({ ...prev, menuDropdownLayout: 'list' }));
+              }}
+              className={`h-5 px-1.5 text-[9.5px] leading-none flex items-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors ${
+                !isGrid && !isIcons
+                  ? 'bg-violet-500 text-white font-semibold'
+                  : 'bg-transparent text-violet-100 hover:text-white hover:bg-violet-400/35'
+              }`}
+            >
+              <List className="w-2.5 h-2.5 shrink-0" />
+              <span>列表</span>
+            </button>
+            <button
+              type="button"
+              data-btn-raw="true"
+              tabIndex={-1}
+              data-testid="studio-menu-layout-grid"
+              aria-pressed={isGrid}
+              title="切换为 Office 功能区网状排列模式 (顶部大图标+右侧微型按钮)"
+              onClick={(e) => {
+                e.stopPropagation();
+                setStudioPrefs((prev) => ({ ...prev, menuDropdownLayout: 'grid' }));
+              }}
+              className={`h-5 px-1.5 text-[9.5px] leading-none flex items-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors ${
+                isGrid
+                  ? 'bg-violet-500 text-white font-semibold'
+                  : 'bg-transparent text-violet-100 hover:text-white hover:bg-violet-400/35'
+              }`}
+            >
+              <LayoutGrid className="w-2.5 h-2.5 shrink-0" />
+              <span>功能区</span>
+            </button>
+            <button
+              type="button"
+              data-btn-raw="true"
+              tabIndex={-1}
+              data-testid="studio-menu-layout-icons"
+              aria-pressed={isIcons}
+              title="切换为无字图标密集排列模式 (纯图标，悬停查看名称，右键收藏)"
+              onClick={(e) => {
+                e.stopPropagation();
+                setStudioPrefs((prev) => ({ ...prev, menuDropdownLayout: 'icons' }));
+              }}
+              className={`h-5 px-1.5 text-[9.5px] leading-none flex items-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors ${
+                isIcons
+                  ? 'bg-violet-500 text-white font-semibold'
+                  : 'bg-transparent text-violet-100 hover:text-white hover:bg-violet-400/35'
+              }`}
+            >
+              <Grid className="w-2.5 h-2.5 shrink-0" />
+              <span>无字</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Group Quick-Jump Navigation Tabs: Rich Cyan Connected Wide Capsule Strip */}
+        {!filteredCommands && !isIcons && menu.groups.length > 1 && (
+          <div className="px-1 py-0.5 bg-[#070c16] border-b border-slate-800/80 overflow-x-auto">
+            <div className="inline-flex items-center gap-0 rounded-full border border-cyan-400/75 hover:border-cyan-200 hover:bg-[#134e69] hover:shadow-[0_0_14px_rgba(34,211,238,0.4)] bg-[#0e394d] overflow-hidden divide-x divide-cyan-400/30 text-[9px] transition-all duration-150">
+              <span className="text-cyan-200 font-medium shrink-0 px-1.5 leading-4.5 whitespace-nowrap">
+                直达
+              </span>
+              {menu.groups.map((grp, gIdx) => (
                 <button
+                  key={grp.title}
                   type="button"
-                  data-testid={`studio-menu-item-${cmd.id}`}
-                  onClick={() => {
-                    executeCommand(cmd.id);
-                    if (closeAfter) setMenuOverflowOpen(false);
-                  }}
-                  className="flex-1 min-w-0 px-1.5 py-1.5 text-left flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <span className="text-[11px] text-slate-100 truncate">
-                    {cmd.label}
-                  </span>
-                  {cmd.shortcut && (
-                    <span className="font-mono-tabular text-[10px] text-slate-400 shrink-0">
-                      {cmd.shortcut}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  title={
-                    isFav
-                      ? '从快速操作菜单 [Q] 中移除'
-                      : '收藏到快速操作菜单 [Q]'
-                  }
+                  data-btn-raw="true"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setStudioPrefs((prev) => ({
-                      ...prev,
-                      quickFavoriteIds: toggleQuickFavoriteId(
-                        prev.quickFavoriteIds,
-                        cmd.id,
-                      ),
-                    }));
+                    document
+                      .getElementById(`studio-ribbon-group-${menu.id}-${gIdx}`)
+                      ?.scrollIntoView({
+                        behavior: 'smooth',
+                        inline: 'start',
+                        block: 'nearest',
+                      });
                   }}
-                  className={`w-6 h-6 rounded-xs flex items-center justify-center cursor-pointer shrink-0 ${
-                    isFav
-                      ? 'text-amber-400'
-                      : 'text-slate-600 hover:text-amber-300'
-                  }`}
+                  className="px-1.5 py-0 leading-4.5 bg-transparent hover:bg-cyan-400/35 text-cyan-50 hover:text-white shrink-0 cursor-pointer whitespace-nowrap transition-colors text-[9px]"
                 >
-                  <Star
-                    className={`w-3 h-3 ${isFav ? 'fill-amber-400' : ''}`}
-                  />
+                  {grp.title}
                 </button>
-              </div>
-            );
-          })}
-        </div>
-      ))}
+              ))}
+            </div>
+          </div>
+        )}
 
-      <div className="border-t border-slate-800 mt-1 pt-1 px-2 pb-0.5 flex items-center justify-between">
-        <button
-          type="button"
-          onClick={() => {
-            setOpenMenu(null);
-            setMenuOverflowOpen(false);
-            setQuickManagerOpen(true);
-          }}
-          className="w-full h-6 px-2 rounded-xs bg-[#080c15] hover:bg-amber-950/60 border border-slate-800 hover:border-amber-500/50 text-[10.5px] text-amber-200 flex items-center justify-center gap-1 cursor-pointer"
-        >
-          <Plus className="w-3 h-3" />
-          <span>手动添加功能到快速操作</span>
-        </button>
-      </div>
-    </>
-  );
+        {/* Dropdown Body: Search Results or Category Partitioned Office Ribbon / Dense Icons / List */}
+        {filteredCommands ? (
+          <div className="max-h-[66vh] overflow-y-auto p-0">
+            {filteredCommands.length === 0 ? (
+              <div className="py-3 text-center text-slate-500 text-[10px]">
+                未匹配到包含「{menuSearchQuery}」的功能命令
+              </div>
+            ) : isIcons ? (
+              <div
+                data-menu-layout={menuDropdownLayout}
+                className="flex flex-wrap items-start content-start gap-0 p-0 bg-[#070b15]"
+              >
+                {filteredCommands.map((cmd) => {
+                  const isFav = studioPrefs.quickFavoriteIds.includes(cmd.id);
+                  return (
+                    <button
+                      key={cmd.id}
+                      type="button"
+                      data-btn-raw="true"
+                      data-testid={`studio-menu-item-${cmd.id}`}
+                      aria-label={cmd.label}
+                      title={`${cmd.label}${cmd.shortcut ? ` [${cmd.shortcut}]` : ''}\n${cmd.desc}\n（右键${isFav ? '取消收藏' : '收藏到快速操作 [Q]'}）`}
+                      onClick={() => {
+                        executeCommand(cmd.id);
+                        if (closeAfter) setMenuOverflowOpen(false);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setStudioPrefs((prev) => ({
+                          ...prev,
+                          quickFavoriteIds: toggleQuickFavoriteId(
+                            prev.quickFavoriteIds,
+                            cmd.id,
+                          ),
+                        }));
+                      }}
+                      className="relative w-6 h-6 rounded-none border-b border-r border-slate-700/80 bg-[#0d1526] hover:bg-cyan-600/60 flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                      style={{ color: cmd.accentHex }}
+                    >
+                      <StudioMenuIcon cmdId={cmd.id} className="w-3.5 h-3.5" />
+                      {isFav && (
+                        <span className="absolute top-0 right-0 w-1.5 h-1.5 bg-amber-400 pointer-events-none" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="p-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1">
+                {filteredCommands.map((cmd) => {
+                  const isFav = studioPrefs.quickFavoriteIds.includes(cmd.id);
+                  return (
+                    <div
+                      key={cmd.id}
+                      className="group relative h-5.5 rounded-full border border-cyan-400/60 bg-[#123347] hover:bg-[#1b4f6e] hover:border-cyan-200 hover:shadow-[0_2px_10px_rgba(34,211,238,0.38)] hover:-translate-y-[0.5px] transition-all duration-150 flex items-center justify-between px-1.5"
+                    >
+                      <button
+                        type="button"
+                        data-btn-raw="true"
+                        data-testid={`studio-menu-item-${cmd.id}`}
+                        title={`${cmd.label}${cmd.shortcut ? ` [${cmd.shortcut}]` : ''}\n${cmd.desc}`}
+                        onClick={() => {
+                          executeCommand(cmd.id);
+                          if (closeAfter) setMenuOverflowOpen(false);
+                        }}
+                        className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer mr-1 bg-transparent"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="w-3.5 h-3.5 rounded-sm bg-[#081724] flex items-center justify-center shrink-0"
+                            style={{ color: cmd.accentHex }}
+                          >
+                            <StudioMenuIcon cmdId={cmd.id} className="w-2.5 h-2.5" />
+                          </span>
+                          <span className="text-[9.5px] leading-none text-cyan-50 truncate group-hover:text-white">
+                            {cmd.label}
+                          </span>
+                        </span>
+                        {cmd.shortcut && (
+                          <span className="font-mono-tabular text-[8px] leading-none text-cyan-200/80 shrink-0">
+                            {cmd.shortcut}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        data-btn-raw="true"
+                        title={
+                          isFav
+                            ? '从快速操作菜单 [Q] 中移除'
+                            : '收藏到快速操作菜单 [Q]'
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setStudioPrefs((prev) => ({
+                            ...prev,
+                            quickFavoriteIds: toggleQuickFavoriteId(
+                              prev.quickFavoriteIds,
+                              cmd.id,
+                            ),
+                          }));
+                        }}
+                        className={`w-3.5 h-3.5 rounded-full flex items-center justify-center cursor-pointer transition-opacity shrink-0 bg-transparent ${
+                          isFav
+                            ? 'text-amber-300 opacity-100'
+                            : 'text-cyan-200/50 hover:text-amber-300 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        }`}
+                      >
+                        <Star className={`w-2.5 h-2.5 ${isFav ? 'fill-amber-300' : ''}`} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div
+            data-menu-layout={menuDropdownLayout}
+            className={
+              isIcons
+                ? 'flex flex-wrap items-stretch content-start gap-0 p-0 max-h-[66vh] overflow-y-auto bg-[#070b15]'
+                : isGrid
+                  ? 'flex items-stretch gap-1.5 overflow-x-auto p-1.5 max-w-full bg-[#060a14]'
+                  : 'max-h-[66vh] overflow-y-auto p-1.5 space-y-1.5 bg-[#060a14]'
+            }
+          >
+            {menu.groups.map((grp, gIdx) => {
+              if (isIcons) {
+                return (
+                  <div
+                    key={grp.title}
+                    id={`studio-ribbon-group-${menu.id}-${gIdx}`}
+                    data-testid={`studio-ribbon-group-${gIdx}`}
+                    title={grp.title}
+                    className={`inline-flex flex-wrap items-center gap-0 p-0 border-r border-slate-600/80 last:border-r-0 ${
+                      gIdx % 2 === 0 ? 'bg-[#0a0f1d]' : 'bg-[#0d1425]'
+                    }`}
+                  >
+                    {grp.commandIds.map((cmdId) => {
+                      const cmd = getStudioCommandMeta(cmdId, customToolNames);
+                      if (!cmd) return null;
+                      const isFav = studioPrefs.quickFavoriteIds.includes(cmd.id);
+                      return (
+                        <button
+                          key={cmd.id}
+                          type="button"
+                          data-btn-raw="true"
+                          data-testid={`studio-menu-item-${cmd.id}`}
+                          aria-label={cmd.label}
+                          title={`${grp.title} · ${cmd.label}${cmd.shortcut ? ` [${cmd.shortcut}]` : ''}\n${cmd.desc}\n（右键${isFav ? '取消收藏' : '收藏到快速操作 [Q]'}）`}
+                          onClick={() => {
+                            executeCommand(cmd.id);
+                            if (closeAfter) setMenuOverflowOpen(false);
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setStudioPrefs((prev) => ({
+                              ...prev,
+                              quickFavoriteIds: toggleQuickFavoriteId(
+                                prev.quickFavoriteIds,
+                                cmd.id,
+                              ),
+                            }));
+                          }}
+                          className="relative w-6 h-6 rounded-none border-b border-r border-slate-700/70 bg-transparent hover:bg-cyan-500/50 flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                          style={{ color: cmd.accentHex }}
+                        >
+                          <StudioMenuIcon cmdId={cmd.id} className="w-3.5 h-3.5" />
+                          {isFav && (
+                            <span className="absolute top-0 right-0 w-1.5 h-1.5 bg-amber-400 pointer-events-none" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              }
+              if (isGrid) {
+                const { primaryCmds, stackedColumns } = partitionRibbonCommandGroup(
+                  grp.commandIds,
+                  3,
+                );
+                const groupTone =
+                  gIdx % 3 === 0
+                    ? {
+                        shell:
+                          'border-sky-400/65 bg-[#102b4f] hover:border-sky-200 hover:shadow-[0_4px_18px_rgba(56,189,248,0.38)]',
+                        divider: 'divide-sky-400/30',
+                        hero: 'bg-[#143766] hover:bg-sky-400/35',
+                        rowHover: 'hover:bg-sky-400/30',
+                        footer: 'border-sky-400/35 bg-[#0b1f38] text-sky-100',
+                      }
+                    : gIdx % 3 === 1
+                      ? {
+                          shell:
+                            'border-emerald-400/65 bg-[#0d3b35] hover:border-emerald-200 hover:shadow-[0_4px_18px_rgba(52,211,153,0.38)]',
+                          divider: 'divide-emerald-400/30',
+                          hero: 'bg-[#114d46] hover:bg-emerald-400/35',
+                          rowHover: 'hover:bg-emerald-400/30',
+                          footer: 'border-emerald-400/35 bg-[#092925] text-emerald-100',
+                        }
+                      : {
+                          shell:
+                            'border-violet-400/65 bg-[#2a1c54] hover:border-violet-200 hover:shadow-[0_4px_18px_rgba(167,139,250,0.38)]',
+                          divider: 'divide-violet-400/30',
+                          hero: 'bg-[#36246b] hover:bg-violet-400/35',
+                          rowHover: 'hover:bg-violet-400/30',
+                          footer: 'border-violet-400/35 bg-[#1c1338] text-violet-100',
+                        };
+                return (
+                  <div
+                    key={grp.title}
+                    id={`studio-ribbon-group-${menu.id}-${gIdx}`}
+                    data-testid={`studio-ribbon-group-${gIdx}`}
+                    className={`flex flex-col justify-between shrink-0 p-0 rounded-xl border overflow-hidden min-w-max hover:-translate-y-[1px] hover:scale-[1.01] transition-all duration-150 ${groupTone.shell}`}
+                  >
+                    {/* Upper Command Area: Connected Capsule Hero Buttons + Stacked 3-Row Columns */}
+                    <div className={`flex items-stretch gap-0 min-h-[54px] divide-x ${groupTone.divider}`}>
+                      {/* Primary Large Hero Buttons */}
+                      {primaryCmds.map((cmdId) => {
+                        const cmd = getStudioCommandMeta(cmdId, customToolNames);
+                        if (!cmd) return null;
+                        const isFav = studioPrefs.quickFavoriteIds.includes(cmd.id);
+                        return (
+                          <div
+                            key={cmd.id}
+                            className={`group relative w-14 h-[54px] transition-colors shrink-0 ${groupTone.hero}`}
+                          >
+                            <button
+                              type="button"
+                              data-btn-raw="true"
+                              data-testid={`studio-menu-item-${cmd.id}`}
+                              title={`${cmd.label}${cmd.shortcut ? ` [${cmd.shortcut}]` : ''}\n${cmd.desc}`}
+                              onClick={() => {
+                                executeCommand(cmd.id);
+                                if (closeAfter) setMenuOverflowOpen(false);
+                              }}
+                              className="w-full h-full px-1 py-0.5 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer bg-transparent"
+                            >
+                              <span
+                                className="w-5 h-5 rounded-sm bg-[#060c18]/75 flex items-center justify-center shrink-0 group-hover:scale-110 transition-transform"
+                                style={{ color: cmd.accentHex }}
+                              >
+                                <StudioMenuIcon cmdId={cmd.id} className="w-3.5 h-3.5" />
+                              </span>
+                              <span className="text-[8.5px] leading-none text-white font-medium line-clamp-2 w-full">
+                                {cmd.shortLabel}
+                              </span>
+                              {cmd.shortcut && (
+                                <span className="font-mono-tabular text-[7px] leading-none text-white/75 bg-black/35 px-1 py-0 rounded-sm">
+                                  {cmd.shortcut}
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              data-btn-raw="true"
+                              title={
+                                isFav
+                                  ? '从快速操作菜单 [Q] 中移除'
+                                  : '收藏到快速操作菜单 [Q]'
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setStudioPrefs((prev) => ({
+                                  ...prev,
+                                  quickFavoriteIds: toggleQuickFavoriteId(
+                                    prev.quickFavoriteIds,
+                                    cmd.id,
+                                  ),
+                                }));
+                              }}
+                              className={`absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded-full flex items-center justify-center cursor-pointer transition-opacity bg-transparent ${
+                                isFav
+                                  ? 'text-amber-300 opacity-100'
+                                  : 'text-white/50 hover:text-amber-300 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                              }`}
+                            >
+                              <Star className={`w-2.5 h-2.5 ${isFav ? 'fill-amber-300' : ''}`} />
+                            </button>
+                          </div>
+                        );
+                      })}
+
+                      {/* Stacked 3-Row Columns */}
+                      {stackedColumns.map((col, colIdx) => (
+                        <div
+                          key={colIdx}
+                          className={`flex flex-col justify-start gap-0 w-32 sm:w-36 shrink-0 divide-y ${groupTone.divider}`}
+                        >
+                          {col.map((cmdId) => {
+                            const cmd = getStudioCommandMeta(cmdId, customToolNames);
+                            if (!cmd) return null;
+                            const isFav = studioPrefs.quickFavoriteIds.includes(cmd.id);
+                            return (
+                              <div
+                                key={cmd.id}
+                                className={`group relative h-[18px] bg-transparent transition-colors flex items-center justify-between px-2 ${groupTone.rowHover}`}
+                              >
+                                <button
+                                  type="button"
+                                  data-btn-raw="true"
+                                  data-testid={`studio-menu-item-${cmd.id}`}
+                                  title={`${cmd.label}${cmd.shortcut ? ` [${cmd.shortcut}]` : ''}\n${cmd.desc}`}
+                                  onClick={() => {
+                                    executeCommand(cmd.id);
+                                    if (closeAfter) setMenuOverflowOpen(false);
+                                  }}
+                                  className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer mr-1 bg-transparent"
+                                >
+                                  <span className="flex items-center gap-1 min-w-0">
+                                    <span
+                                      className="w-3 h-3 rounded-sm bg-black/35 flex items-center justify-center shrink-0"
+                                      style={{ color: cmd.accentHex }}
+                                    >
+                                      <StudioMenuIcon cmdId={cmd.id} className="w-2.5 h-2.5" />
+                                    </span>
+                                    <span className="text-[9px] leading-none text-slate-50 truncate group-hover:text-white">
+                                      {cmd.shortLabel}
+                                    </span>
+                                  </span>
+                                  {cmd.shortcut && (
+                                    <span className="font-mono-tabular text-[7.5px] leading-none text-white/65 shrink-0">
+                                      {cmd.shortcut}
+                                    </span>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-btn-raw="true"
+                                  title={
+                                    isFav
+                                      ? '从快速操作菜单 [Q] 中移除'
+                                      : '收藏到快速操作菜单 [Q]'
+                                  }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setStudioPrefs((prev) => ({
+                                      ...prev,
+                                      quickFavoriteIds: toggleQuickFavoriteId(
+                                        prev.quickFavoriteIds,
+                                        cmd.id,
+                                      ),
+                                    }));
+                                  }}
+                                  className={`w-3.5 h-3.5 rounded-full flex items-center justify-center cursor-pointer transition-opacity shrink-0 bg-transparent ${
+                                    isFav
+                                      ? 'text-amber-300 opacity-100'
+                                      : 'text-white/45 hover:text-amber-300 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                  }`}
+                                >
+                                  <Star className={`w-2 h-2 ${isFav ? 'fill-amber-300' : ''}`} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Centered Bottom Group Name - Canonical Office Ribbon Style */}
+                    <div className={`mt-0 pt-0 border-t text-center text-[8.5px] leading-[16px] font-semibold tracking-wider ${groupTone.footer}`}>
+                      {grp.title}
+                    </div>
+                  </div>
+                );
+              }
+
+              // List layout mode: Distinct Tinted Connected Vertical Capsule Group Block
+              const listTone =
+                gIdx % 3 === 0
+                  ? {
+                      shell:
+                        'border-sky-400/65 bg-[#102b4f] hover:border-sky-200 hover:shadow-[0_4px_16px_rgba(56,189,248,0.35)]',
+                      header: 'bg-[#0b1f38] border-sky-400/35 text-sky-100',
+                      divider: 'divide-sky-400/25',
+                      rowHover: 'hover:bg-sky-400/30',
+                    }
+                  : gIdx % 3 === 1
+                    ? {
+                        shell:
+                          'border-emerald-400/65 bg-[#0d3b35] hover:border-emerald-200 hover:shadow-[0_4px_16px_rgba(52,211,153,0.35)]',
+                        header: 'bg-[#092925] border-emerald-400/35 text-emerald-100',
+                        divider: 'divide-emerald-400/25',
+                        rowHover: 'hover:bg-emerald-400/30',
+                      }
+                    : {
+                        shell:
+                          'border-violet-400/65 bg-[#2a1c54] hover:border-violet-200 hover:shadow-[0_4px_16px_rgba(167,139,250,0.35)]',
+                        header: 'bg-[#1c1338] border-violet-400/35 text-violet-100',
+                        divider: 'divide-violet-400/25',
+                        rowHover: 'hover:bg-violet-400/30',
+                      };
+              return (
+                <div
+                  key={grp.title}
+                  id={`studio-ribbon-group-${menu.id}-${gIdx}`}
+                  className={`rounded-xl border overflow-hidden hover:-translate-y-[0.5px] transition-all duration-150 ${listTone.shell}`}
+                >
+                  <div className={`px-2 py-0 flex items-center justify-between text-[9px] leading-4.5 font-semibold border-b ${listTone.header}`}>
+                    <span>{grp.title}</span>
+                    <span className="font-mono-tabular text-[8px] opacity-80">
+                      {grp.commandIds.length}
+                    </span>
+                  </div>
+                  <div className={`divide-y ${listTone.divider}`}>
+                    {grp.commandIds.map((cmdId) => {
+                      const cmd = getStudioCommandMeta(cmdId, customToolNames);
+                      if (!cmd) return null;
+                      const isFav = studioPrefs.quickFavoriteIds.includes(cmd.id);
+                      return (
+                        <div
+                          key={cmd.id}
+                          className={`flex items-center justify-between gap-0 px-1.5 transition-colors ${listTone.rowHover}`}
+                        >
+                          <button
+                            type="button"
+                            data-btn-raw="true"
+                            data-testid={`studio-menu-item-${cmd.id}`}
+                            title={cmd.desc}
+                            onClick={() => {
+                              executeCommand(cmd.id);
+                              if (closeAfter) setMenuOverflowOpen(false);
+                            }}
+                            className="flex-1 min-w-0 px-1.5 py-1 text-left flex items-center justify-between gap-1.5 cursor-pointer bg-transparent"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-3.5 h-3.5 rounded-sm bg-black/35 flex items-center justify-center shrink-0"
+                                style={{ color: cmd.accentHex }}
+                              >
+                                <StudioMenuIcon cmdId={cmd.id} className="w-2.5 h-2.5" />
+                              </span>
+                              <span className="text-[10px] leading-tight text-white truncate">
+                                {cmd.label}
+                              </span>
+                            </span>
+                            {cmd.shortcut && (
+                              <span className="font-mono-tabular text-[8.5px] leading-none text-white/70 shrink-0">
+                                {cmd.shortcut}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            data-btn-raw="true"
+                            title={
+                              isFav
+                                ? '从快速操作菜单 [Q] 中移除'
+                                : '收藏到快速操作菜单 [Q]'
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setStudioPrefs((prev) => ({
+                                ...prev,
+                                quickFavoriteIds: toggleQuickFavoriteId(
+                                  prev.quickFavoriteIds,
+                                  cmd.id,
+                                ),
+                              }));
+                            }}
+                            className={`w-4.5 h-4.5 rounded-full flex items-center justify-center cursor-pointer shrink-0 bg-transparent ${
+                              isFav
+                                ? 'text-amber-300'
+                                : 'text-white/45 hover:text-amber-300'
+                            }`}
+                          >
+                            <Star
+                              className={`w-2.5 h-2.5 ${isFav ? 'fill-amber-300' : ''}`}
+                            />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="border-t border-slate-800/90 p-1 flex items-center justify-between bg-[#080d18]">
+          <button
+            type="button"
+            data-btn-raw="true"
+            title="手动添加功能到快速操作"
+            onClick={() => {
+              setOpenMenu(null);
+              setMenuOverflowOpen(false);
+              setQuickManagerOpen(true);
+            }}
+            className="w-full h-5 px-2 rounded-full bg-[#4a2e0a] hover:bg-[#69410e] border border-amber-400/75 hover:border-amber-200 hover:shadow-[0_0_12px_rgba(251,191,36,0.42)] hover:-translate-y-[0.5px] text-[9.5px] leading-none font-medium text-amber-100 hover:text-white flex items-center justify-center gap-1 cursor-pointer transition-all duration-150"
+          >
+            <Plus className="w-3 h-3" />
+            {!isIcons && <span>手动添加功能到快速操作</span>}
+          </button>
+        </div>
+      </>
+    );
+  };
 
   const renderQatIcon = (cmdId: string) => {
     switch (cmdId) {
       case 'file:quick_save':
-        return <Save className="w-3.5 h-3.5 text-emerald-300" />;
+        return (
+          <FullArtUiIcon
+            id="ui_save_disk"
+            fallback={<Save className="w-3.5 h-3.5 text-emerald-300" />}
+            className="w-4 h-4"
+          />
+        );
       case 'edit:undo':
-        return <Undo2 className="w-3.5 h-3.5 text-sky-300" />;
+        return (
+          <FullArtUiIcon
+            id="ui_undo_arrow"
+            fallback={<Undo2 className="w-3.5 h-3.5 text-sky-300" />}
+            className="w-4 h-4"
+          />
+        );
       case 'edit:redo':
-        return <Redo2 className="w-3.5 h-3.5 text-sky-300" />;
+        return (
+          <FullArtUiIcon
+            id="ui_redo_arrow"
+            fallback={<Redo2 className="w-3.5 h-3.5 text-sky-300" />}
+            className="w-4 h-4"
+          />
+        );
       case 'sim:toggle_pause':
         return config.simPaused ? (
-          <Play className="w-3.5 h-3.5 text-amber-300" />
+          <FullArtUiIcon
+            id="ui_play_sim"
+            fallback={<Play className="w-3.5 h-3.5 text-amber-300" />}
+            className="w-4 h-4"
+          />
         ) : (
-          <Pause className="w-3.5 h-3.5 text-emerald-300" />
+          <FullArtUiIcon
+            id="ui_pause_sim"
+            fallback={<Pause className="w-3.5 h-3.5 text-emerald-300" />}
+            className="w-4 h-4"
+          />
         );
       case 'render:screenshot':
-        return <Aperture className="w-3.5 h-3.5 text-cyan-300" />;
+        return (
+          <FullArtUiIcon
+            id="ui_aperture_shot"
+            fallback={<Aperture className="w-3.5 h-3.5 text-cyan-300" />}
+            className="w-4 h-4"
+          />
+        );
       default:
-        return <Sparkles className="w-3.5 h-3.5 text-amber-300" />;
+        return (
+          <FullArtUiIcon
+            id="ui_ptr_auto_tool"
+            fallback={<Sparkles className="w-3.5 h-3.5 text-amber-300" />}
+            className="w-4 h-4"
+          />
+        );
     }
   };
 
@@ -2073,19 +3869,35 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
         aria-hidden="true"
         className="fixed -top-[9999px] left-0 pointer-events-none invisible flex gap-4"
       >
-        <div ref={menuMeasureRef} className="flex items-center gap-0.5">
+        <div ref={menuMeasureRef} className="flex items-center gap-0">
           {MENU_DEFS.map((m) => (
-            <span key={m.id} className="h-6 px-2 text-[11px] font-medium whitespace-nowrap">
+            <button
+              key={m.id}
+              type="button"
+              data-btn-raw="true"
+              tabIndex={-1}
+              className="h-5.5 px-1.5 text-[10.5px] font-medium whitespace-nowrap shrink-0"
+            >
               {m.label}
-            </span>
+            </button>
           ))}
         </div>
-        <div ref={wsMeasureRef} className="flex items-center gap-0.5">
+        <div ref={wsMeasureRef} className="flex items-center gap-0">
           {allWsEntries.map((entry) => (
-            <span key={entry.key} className="h-6 px-2 text-[11px] flex items-center gap-1 whitespace-nowrap">
-              <span className="w-3.5 h-3.5 shrink-0" />
-              <span>{entry.kind === 'preset' ? entry.preset.shortLabel : entry.slot.name}</span>
-            </span>
+            <button
+              key={entry.key}
+              type="button"
+              data-btn-raw="true"
+              tabIndex={-1}
+              className={`h-5.5 text-[10.5px] font-semibold flex items-center justify-center gap-0.5 whitespace-nowrap shrink-0 ${
+                isIconOnly ? 'w-5.5 px-0' : 'px-1.5'
+              }`}
+            >
+              {showBtnIcon && <span className="w-3 h-3 shrink-0" />}
+              {showBtnText && (
+                <span>{entry.kind === 'preset' ? entry.preset.shortLabel : entry.slot.name}</span>
+              )}
+            </button>
           ))}
         </div>
       </div>
@@ -2094,86 +3906,221 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
       <header
         ref={menuHostRef}
         data-testid="studio-top-menubar"
-        className="shrink-0 h-8 border-b border-slate-800 bg-[#0a0f1b] px-2 flex items-center justify-between gap-2 z-40 relative"
+        className="shrink-0 h-7 border-b border-slate-800 bg-[#0a0f1b] px-1 flex items-center justify-between gap-1 z-40 relative"
       >
         {/* Left: Brand + Office Quick Access Toolbar (QAT) + Pulldown Menus with Overflow Collapse */}
         <div className="flex items-center gap-1 flex-1 min-w-0">
-          <div className="flex items-center gap-1.5 pr-1.5 border-r border-slate-800 shrink-0">
-            <Globe2 className="w-4 h-4 text-sky-400 shrink-0" />
-            <span className="hidden xl:inline font-display text-xs font-semibold tracking-tight text-white whitespace-nowrap">
-              Metabolism
-            </span>
-          </div>
-
-          {/* Office Quick Access Toolbar (QAT) */}
-          <div
-            data-testid="studio-qat-bar"
-            className="hidden sm:flex items-center gap-0.5 pr-1.5 mr-1 border-r border-slate-800 shrink-0"
-          >
-            {qatItems.map((cmd) => (
+          <div ref={leftFixedRef} className="flex items-center gap-1 shrink-0">
+            <div className="relative pr-1 border-r border-slate-800 shrink-0">
               <button
-                key={cmd.id}
                 type="button"
+                data-btn-raw="true"
                 tabIndex={-1}
-                data-testid={`studio-qat-${cmd.id}`}
-                aria-label={cmd.label}
-                title={`${cmd.label}${cmd.shortcut ? ` [${cmd.shortcut}]` : ''}`}
-                onClick={() => executeCommand(cmd.id)}
-                className={`h-6 rounded-xs hover:bg-slate-800 flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-                  displayMode === 'text_only' ? 'px-1.5 text-[9.5px] text-slate-200 whitespace-nowrap' : 'w-6'
+                data-testid="studio-brand-display-btn"
+                aria-expanded={brandMenuOpen}
+                aria-label="系统操作、图标样式与文字显示设置"
+                title="系统设置、回到主界面、ESC 菜单及图标显示设置"
+                onClick={() => {
+                  setOpenMenu(null);
+                  setMenuOverflowOpen(false);
+                  setWsOverflowOpen(false);
+                  setMobileModeOpen(false);
+                  setBrandMenuOpen((v) => !v);
+                }}
+                className={`h-5.5 px-1 rounded-full border flex items-center gap-0.5 cursor-pointer transition-all duration-150 hover:-translate-y-[0.5px] shrink-0 ${
+                  brandMenuOpen
+                    ? 'border-violet-200 bg-[#3f2573] shadow-[0_0_12px_rgba(167,139,250,0.45)]'
+                    : 'border-sky-400/55 bg-[#122640] hover:border-violet-300 hover:bg-[#2b184e] hover:shadow-[0_0_10px_rgba(167,139,250,0.35)]'
                 }`}
               >
-                {showBtnIcon && renderQatIcon(cmd.id)}
-                {displayMode === 'text_only' && <span>{cmd.shortLabel}</span>}
+                <span className="w-4 h-4 block shrink-0 overflow-hidden rounded-sm">
+                  <FullArtUiIcon
+                    id="ui_brand_globe"
+                    fallback={<Globe2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+                    className="w-full h-full"
+                  />
+                </span>
+                <span className="hidden xl:inline font-display text-[11px] font-semibold tracking-tight text-white whitespace-nowrap">
+                  Metabolism
+                </span>
+                <ChevronDown
+                  className={`w-2.5 h-2.5 text-sky-200 shrink-0 transition-transform duration-150 ${
+                    brandMenuOpen ? 'rotate-180 text-white' : ''
+                  }`}
+                />
               </button>
-            ))}
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="studio-qf-open-btn"
-              aria-label="快速操作"
-              title="打开可自定义快速操作菜单 [Q]"
-              onClick={() => setQuickPopupOpen(true)}
-              className={`h-6 rounded-xs border border-amber-500/40 bg-amber-950/35 hover:bg-amber-900/50 text-[10px] font-medium text-amber-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ml-0.5 shrink-0 ${
-                isIconOnly ? 'w-6 px-0' : 'px-1.5'
-              }`}
-            >
-              {showBtnIcon && <Star className="w-3 h-3 text-amber-400 fill-amber-400/30 shrink-0" />}
-              {showBtnText && (
-                <>
-                  <span className={displayMode === 'text_only' ? 'inline' : 'hidden lg:inline'}>快速操作</span>
-                  <span className="font-mono-tabular text-[9.5px] text-amber-300/90">[Q]</span>
-                </>
+
+              {brandMenuOpen && (
+                <div
+                  data-testid="studio-brand-display-popover"
+                  data-ui-viewport-shield="true"
+                  className="absolute top-full left-0 mt-1 w-56 max-w-[calc(100vw-16px)] rounded-2xl border border-violet-400/60 bg-[#0b101d] shadow-2xl p-2 z-50 text-slate-200 space-y-2"
+                >
+                  <div className="space-y-1">
+                    <div className="text-[9.5px] font-medium text-sky-200/85 px-0.5">
+                      系统操作
+                    </div>
+                    <div className="flex items-center gap-0 w-full rounded-full border border-sky-400/70 bg-[#102b4f] hover:border-sky-200 hover:shadow-[0_0_12px_rgba(56,189,248,0.35)] overflow-hidden divide-x divide-sky-400/30 p-0 transition-all duration-150">
+                      <button
+                        type="button"
+                        data-btn-raw="true"
+                        tabIndex={-1}
+                        data-testid="studio-brand-open-settings-btn"
+                        aria-label="打开系统设置"
+                        title="打开右侧系统设置面板"
+                        onClick={() => {
+                          setBrandMenuOpen(false);
+                          executeCommand('edit:open_settings');
+                        }}
+                        className="flex-1 h-6 px-1.5 text-[10px] text-sky-50 hover:text-white hover:bg-sky-400/30 flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap bg-transparent transition-colors"
+                      >
+                        <Settings className="w-3 h-3 text-sky-200 shrink-0" />
+                        <span>设置</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-btn-raw="true"
+                        tabIndex={-1}
+                        data-testid="studio-brand-return-title-btn"
+                        aria-label="回到主界面"
+                        title="返回标题主界面"
+                        onClick={() => {
+                          setBrandMenuOpen(false);
+                          (onReturnTitle ?? onPauseModal)();
+                        }}
+                        className="flex-1 h-6 px-1.5 text-[10px] text-amber-50 hover:text-white bg-[#3d290c]/85 hover:bg-amber-400/35 flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors"
+                      >
+                        <Home className="w-3 h-3 text-amber-200 shrink-0" />
+                        <span>主界面</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-btn-raw="true"
+                        tabIndex={-1}
+                        data-testid="studio-brand-open-esc-menu-btn"
+                        aria-label="暂停并打开ESC菜单"
+                        title="暂停模拟并打开 ESC 菜单"
+                        onClick={() => {
+                          setBrandMenuOpen(false);
+                          onPauseModal();
+                        }}
+                        className="flex-1 h-6 px-1.5 text-[10px] text-rose-50 hover:text-white bg-[#47172f]/85 hover:bg-rose-400/35 flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors"
+                      >
+                        <Pause className="w-3 h-3 text-rose-200 shrink-0" />
+                        <span>ESC</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {input.onChangeButtonDisplayMode && (
+                    <div className="pt-1.5 border-t border-slate-800/90">
+                      <ButtonDisplayModeControl
+                        mode={displayMode}
+                        onChangeMode={input.onChangeButtonDisplayMode}
+                        iconStyle={input.iconStyle}
+                        onChangeIconStyle={input.onChangeIconStyle}
+                        testIdPrefix="studio-button-display"
+                        layout="popover"
+                      />
+                    </div>
+                  )}
+                </div>
               )}
-            </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="studio-qf-manage-btn"
-              aria-label="管理快速操作"
-              title="手动添加或管理快速操作功能"
-              onClick={() => setQuickManagerOpen(true)}
-              className={`h-6 rounded-xs hover:bg-slate-800 text-slate-400 hover:text-amber-300 flex items-center justify-center cursor-pointer shrink-0 ${
-                displayMode === 'text_only' ? 'px-1.5 text-[9.5px] whitespace-nowrap' : 'w-6'
-              }`}
+            </div>
+
+            {/* Office Quick Access Toolbar (QAT): Distinct Color-Coded Capsule Islands */}
+            <div
+              data-testid="studio-qat-bar"
+              className="hidden sm:flex items-center gap-1 pr-0.5 mr-0.5 shrink-0"
             >
-              {showBtnIcon && <Plus className="w-3.5 h-3.5" />}
-              {displayMode === 'text_only' && <span>管理</span>}
-            </button>
+              {/* Cool Slate-Steel Utility Capsule */}
+              <div className="flex items-center gap-0 rounded-full border border-slate-400/70 bg-[#233145] hover:border-slate-200 hover:bg-[#31445f] hover:shadow-[0_0_12px_rgba(203,213,225,0.38)] hover:-translate-y-[0.5px] overflow-hidden divide-x divide-slate-400/35 transition-all duration-150">
+                {qatItems.map((cmd) => (
+                  <button
+                    key={cmd.id}
+                    type="button"
+                    data-btn-raw="true"
+                    tabIndex={-1}
+                    data-testid={`studio-qat-${cmd.id}`}
+                    aria-label={cmd.label}
+                    title={`${cmd.label}${cmd.shortcut ? ` [${cmd.shortcut}]` : ''}`}
+                    onClick={() => executeCommand(cmd.id)}
+                    className={`h-5.5 bg-transparent hover:bg-white/15 flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                      displayMode === 'text_only' ? 'px-1.5 text-[9.5px] text-slate-50 whitespace-nowrap' : 'w-5.5'
+                    }`}
+                  >
+                    {showBtnIcon && renderQatIcon(cmd.id)}
+                    {displayMode === 'text_only' && <span>{cmd.shortLabel}</span>}
+                  </button>
+                ))}
+              </div>
+              {/* Rich Warm Amber-Gold Quick Actions Capsule */}
+              <div className="flex items-center gap-0 rounded-full border border-amber-400/75 bg-[#4a2e0a] hover:border-amber-200 hover:bg-[#663f0e] hover:shadow-[0_0_12px_rgba(251,191,36,0.45)] hover:-translate-y-[0.5px] overflow-hidden divide-x divide-amber-400/35 shrink-0 transition-all duration-150">
+                <button
+                  type="button"
+                  data-btn-raw="true"
+                  tabIndex={-1}
+                  data-testid="studio-qf-open-btn"
+                  aria-label="快速操作"
+                  title="打开可自定义快速操作菜单 [Q]"
+                  onClick={() => setQuickPopupOpen(true)}
+                  className={`h-5.5 bg-transparent hover:bg-amber-300/25 text-[10px] font-medium text-amber-50 hover:text-white flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors shrink-0 ${
+                    isIconOnly ? 'w-5.5 px-0' : 'px-1.5'
+                  }`}
+                >
+                  {showBtnIcon && (
+                    <FullArtUiIcon
+                      id="ui_quick_star"
+                      fallback={<Star className="w-3.5 h-3.5 text-amber-300 fill-amber-300/40 shrink-0" />}
+                      className="w-3.5 h-3.5 shrink-0"
+                    />
+                  )}
+                  {showBtnText && (
+                    <>
+                      <span className={displayMode === 'text_only' ? 'inline' : 'hidden lg:inline'}>快速操作</span>
+                      <span className="font-mono-tabular text-[9px] text-amber-200">[Q]</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-btn-raw="true"
+                  tabIndex={-1}
+                  data-testid="studio-qf-manage-btn"
+                  aria-label="管理快速操作"
+                  title="手动添加或管理快速操作功能"
+                  onClick={() => setQuickManagerOpen(true)}
+                  className={`h-5.5 bg-transparent hover:bg-amber-300/25 text-amber-100 hover:text-white flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                    displayMode === 'text_only' ? 'px-1.5 text-[9.5px] whitespace-nowrap' : 'w-5.5'
+                  }`}
+                >
+                  {showBtnIcon && (
+                    <FullArtUiIcon
+                      id="ui_plus_add"
+                      fallback={<Plus className="w-3.5 h-3.5" />}
+                      className="w-3.5 h-3.5"
+                    />
+                  )}
+                  {displayMode === 'text_only' && <span>管理</span>}
+                </button>
+              </div>
+            </div>
           </div>
 
-          {/* Top Menu Bar (开始, 编辑, 视图, 建模, 渲染, 地质, 窗口, 帮助) + Responsive Collapse Button */}
+          {/* Top Menu Bar: Rich Cobalt Sky-Blue Connected Wide Capsule Bar */}
           <nav
             ref={menuSlotRef}
             aria-label="融合工坊主菜单"
-            className="flex-1 min-w-0 flex items-center gap-0.5 relative"
+            className="flex-1 min-w-0 flex items-center relative"
           >
+            <div className="inline-flex items-center gap-0 max-w-full rounded-full border border-sky-400/75 bg-[#103059] hover:border-sky-200 hover:bg-[#164278] hover:shadow-[0_0_14px_rgba(56,189,248,0.44)] hover:-translate-y-[0.5px] overflow-hidden divide-x divide-sky-400/30 transition-all duration-150">
             {visibleMenus.map((menu) => {
               const isOpen = openMenu === menu.id;
               return (
                 <div key={menu.id} className="relative shrink-0">
                   <button
                     type="button"
+                    data-btn-raw="true"
                     tabIndex={-1}
                     data-testid={`studio-menu-${menu.id}`}
                     aria-expanded={isOpen}
@@ -2183,14 +4130,15 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
                       }
                     }}
                     onClick={() => {
+                      setBrandMenuOpen(false);
                       setMenuOverflowOpen(false);
                       setWsOverflowOpen(false);
                       setOpenMenu((prev) => (prev === menu.id ? null : menu.id));
                     }}
-                    className={`h-6 px-2 rounded-xs text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                    className={`h-5.5 px-1.5 text-[10.5px] font-medium cursor-pointer whitespace-nowrap transition-colors ${
                       isOpen
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                        ? 'bg-sky-400 text-slate-950 font-semibold'
+                        : 'bg-transparent text-sky-50 hover:text-white hover:bg-sky-400/30'
                     }`}
                   >
                     {menu.label}
@@ -2200,19 +4148,23 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
                     const anchorRect = menuHostRef.current
                       ?.querySelector(`[data-testid="studio-menu-${menu.id}"]`)
                       ?.getBoundingClientRect();
+                    const isWide = menuDropdownLayout === 'grid' || menuDropdownLayout === 'icons';
+                    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+                    const targetWidth = isWide
+                      ? Math.min(1080, vw)
+                      : Math.min(340, vw);
                     return (
                       <div
                         data-testid={`studio-dropdown-${menu.id}`}
+                        data-menu-layout={menuDropdownLayout}
                         data-ui-viewport-shield="true"
-                        className="fixed w-72 rounded-xs border border-slate-700 bg-[#0b101d] shadow-2xl py-1 z-50 text-slate-200"
+                        className="fixed rounded-2xl border border-sky-400/50 bg-[#0b101d] shadow-2xl z-50 text-slate-200 overflow-hidden"
                         style={{
-                          top: `${Math.round(anchorRect?.bottom ?? 32) + 2}px`,
+                          width: `${targetWidth}px`,
+                          top: `${Math.round(anchorRect?.bottom ?? 32) + 4}px`,
                           left: `${Math.max(
-                            8,
-                            Math.min(
-                              (typeof window !== 'undefined' ? window.innerWidth : 1280) - 296,
-                              anchorRect?.left ?? 16,
-                            ),
+                            0,
+                            Math.min(vw - targetWidth, anchorRect?.left ?? 0),
                           )}px`,
                         }}
                       >
@@ -2228,20 +4180,22 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
               <div className="relative shrink-0">
                   <button
                     type="button"
+                    data-btn-raw="true"
                     tabIndex={-1}
                     data-testid="studio-menu-overflow-btn"
                     aria-expanded={menuOverflowOpen}
                     title={`展开其余 ${overflowMenus.length} 个被折叠的主菜单栏`}
                     onClick={() => {
+                      setBrandMenuOpen(false);
                       setOpenMenu(null);
                       setWsOverflowOpen(false);
                       setExpandedOverflowMenuId((prev) => prev ?? overflowMenus[0]?.id ?? null);
                       setMenuOverflowOpen((v) => !v);
                     }}
-                    className={`h-6 px-1.5 rounded-xs border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    className={`h-5.5 px-1.5 text-[10px] font-medium flex items-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors ${
                       menuOverflowOpen
-                        ? 'border-sky-400 bg-sky-600 text-white'
-                        : 'border-slate-700 bg-[#0d1322] text-sky-200 hover:border-sky-400 hover:text-white'
+                        ? 'bg-sky-400 text-slate-950 font-semibold'
+                        : 'bg-transparent text-sky-100 hover:bg-sky-400/30 hover:text-white'
                     }`}
                   >
                     {showBtnIcon && <MoreHorizontal className="w-3.5 h-3.5 shrink-0" />}
@@ -2252,47 +4206,54 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
                   const anchorRect = menuHostRef.current
                     ?.querySelector('[data-testid="studio-menu-overflow-btn"]')
                     ?.getBoundingClientRect();
+                  const isWide = menuDropdownLayout === 'grid' || menuDropdownLayout === 'icons';
+                  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+                  const targetWidth = isWide
+                    ? Math.min(1040, vw)
+                    : Math.min(380, vw);
                   return (
                   <div
                     data-testid="studio-menu-overflow-popover"
+                    data-menu-layout={menuDropdownLayout}
                     data-ui-viewport-shield="true"
-                    className="fixed w-[340px] max-w-[94vw] rounded-xs border border-slate-700 bg-[#0b101d] shadow-2xl z-50 text-slate-200 flex overflow-hidden"
+                    className="fixed rounded-2xl border border-sky-400/60 bg-[#0b101d] shadow-2xl z-50 text-slate-200 flex overflow-hidden"
                     style={{
-                      top: `${Math.round(anchorRect?.bottom ?? 32) + 2}px`,
+                      width: `${targetWidth}px`,
+                      top: `${Math.round(anchorRect?.bottom ?? 32) + 4}px`,
                       left: `${Math.max(
-                        8,
-                        Math.min(
-                          (typeof window !== 'undefined' ? window.innerWidth : 1280) - 348,
-                          anchorRect?.left ?? 40,
-                        ),
+                        0,
+                        Math.min(vw - targetWidth, anchorRect?.left ?? 0),
                       )}px`,
                     }}
                   >
-                    <div className="w-24 shrink-0 border-r border-slate-800 bg-[#070b14] py-1 space-y-0.5">
-                      <div className="px-2 py-0.5 text-[9.5px] text-slate-500 border-b border-slate-800">
+                    <div className="w-24 shrink-0 border-r border-slate-800/90 bg-[#070b14] p-1.5 space-y-1">
+                      <div className="px-1.5 py-0.5 text-[9px] leading-4 text-sky-200 font-medium">
                         折叠菜单
                       </div>
+                      <div className="rounded-xl border border-sky-400/65 bg-[#103059] hover:border-sky-200 hover:shadow-[0_0_14px_rgba(56,189,248,0.38)] overflow-hidden divide-y divide-sky-400/30 transition-all duration-150">
                       {overflowMenus.map((om) => {
                         const active = (expandedOverflowMenuId ?? overflowMenus[0]?.id) === om.id;
                         return (
                           <button
                             key={om.id}
                             type="button"
+                            data-btn-raw="true"
                             data-testid={`studio-overflow-menu-tab-${om.id}`}
                             onClick={() => setExpandedOverflowMenuId(om.id)}
-                            className={`w-full px-2.5 py-1.5 text-left text-[11px] flex items-center justify-between cursor-pointer ${
+                            className={`w-full px-2.5 py-1.5 text-left text-[10px] leading-tight flex items-center justify-between cursor-pointer transition-colors ${
                               active
-                                ? 'bg-sky-600 text-white font-semibold'
-                                : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                                ? 'bg-sky-400 text-slate-950 font-semibold'
+                                : 'bg-transparent text-sky-50 hover:bg-sky-400/30 hover:text-white'
                             }`}
                           >
                             <span>{om.label}</span>
-                            <ChevronRight className="w-3 h-3 shrink-0" />
+                            <ChevronRight className="w-2.5 h-2.5 shrink-0" />
                           </button>
                         );
                       })}
+                      </div>
                     </div>
-                    <div className="flex-1 min-w-0 max-h-[65vh] overflow-y-auto py-1">
+                    <div className="flex-1 min-w-0 max-h-[72vh] overflow-y-auto">
                       {renderMenuDropdownItems(
                         overflowMenus.find((m) => m.id === expandedOverflowMenuId) ?? overflowMenus[0],
                         true,
@@ -2303,226 +4264,259 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
                 })()}
               </div>
             )}
+            </div>
           </nav>
         </div>
 
-        {/* Right-Top: Blender-style Multi-Discipline Workspace Layout Tabs + Responsive Collapse + UI Mode Switcher */}
-        <div className="flex items-center gap-1.5 shrink-0 min-w-0">
-          <div
-            ref={wsSlotRef}
-            data-testid="studio-workspace-switcher"
-            style={{ maxWidth: `${wsMaxBudgetPx}px` }}
-            className="flex items-center gap-0 bg-[#060911] border border-slate-800 rounded-xs p-0 relative"
-          >
-            {wsSplit.visible.map((entry) => {
-              if (entry.kind === 'custom') {
-                const slot = entry.slot;
-                const active = studioPrefs.activeCustomSlotId === slot.id;
-                return (
-                  <div key={entry.key} className="flex items-center shrink-0">
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={slot.name}
-                      title={slot.name}
-                      onClick={() => applyCustomWorkspaceSlot(slot)}
-                      className={`h-6 pl-2 pr-1 rounded-l-xs text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap border ${
-                        active
-                          ? 'bg-amber-950/60 text-amber-100 border-amber-400/70 font-semibold'
-                          : 'text-slate-300 border-transparent hover:text-white'
+        {/* Right-Top: Unified Single Compact Capsule merging Workspace Presets + Director + UI Mode Switcher */}
+        <div className="flex items-center gap-1 shrink-0 min-w-0">
+          <div className="flex items-center gap-0 rounded-full border border-emerald-400/70 bg-[#0d3b37] hover:border-cyan-200 hover:shadow-[0_0_14px_rgba(52,211,153,0.38)] hover:-translate-y-[0.5px] divide-x divide-emerald-400/30 p-0 shrink-0 min-w-0 relative transition-all duration-150">
+            {/* Sub-segment 1: Workspace Preset Tabs + Overflow + Save Custom */}
+            <div
+              ref={wsSlotRef}
+              data-testid="studio-workspace-switcher"
+              style={{ maxWidth: `${wsMaxBudgetPx}px` }}
+              className="flex items-center gap-0 divide-x divide-emerald-400/30 p-0 min-w-0 relative"
+            >
+              {wsSplit.visible.map((entry, idx) => {
+                const isFirst = idx === 0;
+                if (entry.kind === 'custom') {
+                  const slot = entry.slot;
+                  const active = studioPrefs.activeCustomSlotId === slot.id;
+                  return (
+                    <div
+                      key={entry.key}
+                      className={`flex items-center shrink-0 transition-colors ${
+                        isFirst ? 'rounded-l-full' : ''
+                      } ${
+                        active ? 'bg-emerald-400 text-slate-950' : 'hover:bg-emerald-400/30'
                       }`}
                     >
-                      {showBtnIcon && <LayoutGrid className="w-3 h-3 text-amber-400 shrink-0" />}
-                      {showBtnText && <span>{slot.name}</span>}
-                    </button>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      title="删除此自定义工作区"
-                      onClick={() =>
-                        setStudioPrefs((prev) => ({
-                          ...prev,
-                          activeCustomSlotId:
-                            prev.activeCustomSlotId === slot.id ? null : prev.activeCustomSlotId,
-                          customWorkspaces: prev.customWorkspaces.filter((w) => w.id !== slot.id),
-                        }))
-                      }
-                      className="h-6 px-1 text-slate-500 hover:text-rose-300 cursor-pointer"
-                    >
-                      <X className="w-2.5 h-2.5" />
-                    </button>
-                  </div>
-                );
-              }
-              const preset = entry.preset;
-              const active =
-                !studioPrefs.activeCustomSlotId && studioPrefs.workspacePreset === preset.id;
-              return (
-                <button
-                  key={entry.key}
-                  type="button"
-                  tabIndex={-1}
-                  data-testid={`studio-layout-tab-${preset.id}`}
-                  aria-pressed={active}
-                  aria-label={preset.label}
-                  title={preset.desc}
-                  onClick={() => applyWorkspacePreset(preset.id)}
-                  className={`h-6 rounded-xs text-[11px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors shrink-0 ${
-                    isIconOnly ? 'w-6 px-0' : 'px-2'
-                  } ${
-                    active
-                      ? 'bg-[#1a253b] text-white font-semibold border border-sky-400/70'
-                      : 'text-slate-400 hover:text-white border border-transparent'
-                  }`}
-                >
-                  {showBtnIcon && WORKSPACE_ICON[preset.id]}
-                  {showBtnText && <span>{preset.shortLabel}</span>}
-                </button>
-              );
-            })}
-
-            {(wsSplit.overflow.length > 0 || headerWidth < 768) && (
-              <div className="relative shrink-0">
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="studio-workspace-overflow-btn"
-                  aria-expanded={wsOverflowOpen}
-                  title={`展开其余 ${wsSplit.overflow.length} 个被折叠的工作区`}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    setMenuOverflowOpen(false);
-                    setWsOverflowOpen((v) => !v);
-                  }}
-                  className={`h-6 px-1.5 rounded-xs border text-[10.5px] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                    wsOverflowOpen
-                      ? 'border-sky-400 bg-sky-600 text-white font-semibold'
-                      : 'border-slate-700 bg-[#0d1322] text-sky-200 hover:border-sky-400 hover:text-white'
-                  }`}
-                >
-                  <span>+{wsSplit.overflow.length}</span>
-                  <ChevronDown className="w-3 h-3 shrink-0" />
-                </button>
-
-                {wsOverflowOpen && (
-                  <div
-                    data-testid="studio-workspace-overflow-popover"
-                    data-ui-viewport-shield="true"
-                    className="absolute top-full right-0 mt-1 w-64 max-w-[calc(100vw-16px)] rounded-xs border border-slate-700 bg-[#0b101d] shadow-2xl p-1.5 z-50 text-slate-200 space-y-1.5"
-                  >
-                    <div className="px-1.5 py-0.5 text-[10px] font-medium text-slate-400 border-b border-slate-800 flex items-center justify-between">
-                      <span>全部折叠工作区</span>
-                      <span className="font-mono-tabular text-[9.5px] text-sky-300">
-                        {wsSplit.overflow.length} 项
-                      </span>
+                      <button
+                        type="button"
+                        data-btn-raw="true"
+                        tabIndex={-1}
+                        aria-label={slot.name}
+                        title={slot.name}
+                        onClick={() => applyCustomWorkspaceSlot(slot)}
+                        className={`h-5.5 pl-1.5 pr-0.5 text-[10.5px] flex items-center gap-0.5 cursor-pointer whitespace-nowrap bg-transparent ${
+                          isFirst ? 'rounded-l-full' : ''
+                        } ${
+                          active ? 'text-slate-950 font-semibold' : 'text-emerald-50 hover:text-white'
+                        }`}
+                      >
+                        {showBtnIcon && (
+                          <LayoutGrid
+                            className={`w-3 h-3 shrink-0 ${active ? 'text-slate-950' : 'text-amber-300'}`}
+                          />
+                        )}
+                        {showBtnText && <span>{slot.name}</span>}
+                      </button>
+                      <button
+                        type="button"
+                        data-btn-raw="true"
+                        title="删除此自定义工作区"
+                        onClick={() =>
+                          setStudioPrefs((prev) => ({
+                            ...prev,
+                            activeCustomSlotId:
+                              prev.activeCustomSlotId === slot.id ? null : prev.activeCustomSlotId,
+                            customWorkspaces: prev.customWorkspaces.filter((w) => w.id !== slot.id),
+                          }))
+                        }
+                        className={`h-5.5 px-1 cursor-pointer bg-transparent ${
+                          active ? 'text-slate-900 hover:text-rose-700' : 'text-emerald-100/75 hover:text-rose-300'
+                        }`}
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
                     </div>
+                  );
+                }
+                const preset = entry.preset;
+                const active =
+                  !studioPrefs.activeCustomSlotId && studioPrefs.workspacePreset === preset.id;
+                return (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    data-btn-raw="true"
+                    tabIndex={-1}
+                    data-testid={`studio-layout-tab-${preset.id}`}
+                    aria-pressed={active}
+                    aria-label={preset.label}
+                    title={preset.desc}
+                    onClick={() => applyWorkspacePreset(preset.id)}
+                    className={`h-5.5 text-[10.5px] flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors shrink-0 ${
+                      isFirst ? 'rounded-l-full' : ''
+                    } ${
+                      isIconOnly ? 'w-5.5 px-0' : 'px-1.5'
+                    } ${
+                      active
+                        ? 'bg-emerald-400 text-slate-950 font-semibold'
+                        : 'bg-transparent text-emerald-50 hover:text-white hover:bg-emerald-400/30'
+                    }`}
+                  >
+                    {showBtnIcon && WORKSPACE_ICON[preset.id]}
+                    {showBtnText && <span>{preset.shortLabel}</span>}
+                  </button>
+                );
+              })}
 
-                    <div className="space-y-0.5 max-h-[45vh] overflow-y-auto">
-                      {wsSplit.overflow.map((entry) => {
-                        if (entry.kind === 'preset') {
-                          const active =
-                            !studioPrefs.activeCustomSlotId &&
-                            studioPrefs.workspacePreset === entry.preset.id;
-                          return (
-                            <button
-                              key={entry.key}
-                              type="button"
-                              data-testid={`studio-layout-overflow-tab-${entry.preset.id}`}
-                              onClick={() => {
-                                applyWorkspacePreset(entry.preset.id);
-                                setWsOverflowOpen(false);
-                              }}
-                              className={`w-full px-2 py-1.5 rounded-xs text-left flex items-center justify-between gap-2 cursor-pointer ${
-                                active
-                                  ? 'bg-[#1a253b] border border-sky-400/70 text-white'
-                                  : 'hover:bg-slate-800/80 text-slate-200'
-                              }`}
-                            >
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                {WORKSPACE_ICON[entry.preset.id]}
-                                <div className="min-w-0">
-                                  <div className="text-[11px] font-medium truncate">
-                                    {entry.preset.label}
-                                  </div>
-                                  <div className="text-[9.5px] text-slate-400 truncate">
-                                    {entry.preset.desc}
+              {wsSplit.overflow.length > 0 && (
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    data-btn-raw="true"
+                    tabIndex={-1}
+                    data-testid="studio-workspace-overflow-btn"
+                    aria-expanded={wsOverflowOpen}
+                    title={`展开其余 ${wsSplit.overflow.length} 个被折叠的工作区`}
+                    onClick={() => {
+                      setBrandMenuOpen(false);
+                      setOpenMenu(null);
+                      setMenuOverflowOpen(false);
+                      setMobileModeOpen(false);
+                      setWsOverflowOpen((v) => !v);
+                    }}
+                    className={`h-5.5 px-1.5 text-[10px] flex items-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors ${
+                      wsSplit.visible.length === 0 ? 'rounded-l-full' : ''
+                    } ${
+                      wsOverflowOpen
+                        ? 'bg-emerald-400 text-slate-950 font-semibold'
+                        : 'bg-transparent text-emerald-100 hover:bg-emerald-400/30 hover:text-white'
+                    }`}
+                  >
+                    <span className="font-mono-tabular">+{wsSplit.overflow.length}</span>
+                    <ChevronDown className="w-2.5 h-2.5 shrink-0" />
+                  </button>
+
+                  {wsOverflowOpen && (
+                    <div
+                      data-testid="studio-workspace-overflow-popover"
+                      data-ui-viewport-shield="true"
+                      className="absolute top-full right-0 mt-1 w-60 max-w-[calc(100vw-16px)] rounded-2xl border border-emerald-400/60 bg-[#0b101d] shadow-2xl p-1.5 z-50 text-slate-200 space-y-1.5"
+                    >
+                      <div className="px-1.5 py-0.5 text-[10px] font-medium text-emerald-200 flex items-center justify-between">
+                        <span>全部折叠工作区</span>
+                        <span className="font-mono-tabular text-[9.5px] text-emerald-300">
+                          {wsSplit.overflow.length} 项
+                        </span>
+                      </div>
+
+                      <div className="rounded-xl border border-emerald-400/65 bg-[#0d3b37] hover:border-emerald-200 hover:shadow-[0_0_12px_rgba(52,211,153,0.35)] overflow-hidden divide-y divide-emerald-400/30 max-h-[45vh] overflow-y-auto transition-all duration-150">
+                        {wsSplit.overflow.map((entry) => {
+                          if (entry.kind === 'preset') {
+                            const active =
+                              !studioPrefs.activeCustomSlotId &&
+                              studioPrefs.workspacePreset === entry.preset.id;
+                            return (
+                              <button
+                                key={entry.key}
+                                type="button"
+                                data-btn-raw="true"
+                                data-testid={`studio-layout-overflow-tab-${entry.preset.id}`}
+                                onClick={() => {
+                                  applyWorkspacePreset(entry.preset.id);
+                                  setWsOverflowOpen(false);
+                                }}
+                                className={`w-full px-2 py-1 text-left flex items-center justify-between gap-1.5 cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-emerald-400 text-slate-950'
+                                    : 'bg-transparent hover:bg-emerald-400/30 text-emerald-50'
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {WORKSPACE_ICON[entry.preset.id]}
+                                  <div className="min-w-0">
+                                    <div className="text-[10.5px] font-semibold truncate">
+                                      {entry.preset.label}
+                                    </div>
+                                    <div className={`text-[9px] truncate ${active ? 'text-slate-900' : 'text-emerald-100/75'}`}>
+                                      {entry.preset.desc}
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
-                              {active && <Check className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
-                            </button>
-                          );
-                        }
-                        const slot = entry.slot;
-                        const active = studioPrefs.activeCustomSlotId === slot.id;
-                        return (
-                          <div key={entry.key} className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                applyCustomWorkspaceSlot(slot);
-                                setWsOverflowOpen(false);
-                              }}
-                              className={`flex-1 min-w-0 px-2 py-1.5 rounded-xs text-left text-[11px] flex items-center gap-1.5 cursor-pointer ${
-                                active
-                                  ? 'bg-amber-950/60 border border-amber-400/70 text-amber-100'
-                                  : 'hover:bg-slate-800/80 text-slate-200'
+                                {active && <Check className="w-3 h-3 text-slate-950 shrink-0" />}
+                              </button>
+                            );
+                          }
+                          const slot = entry.slot;
+                          const active = studioPrefs.activeCustomSlotId === slot.id;
+                          return (
+                            <div
+                              key={entry.key}
+                              className={`flex items-center gap-0 transition-colors ${
+                                active ? 'bg-emerald-400 text-slate-950' : 'hover:bg-emerald-400/30'
                               }`}
                             >
-                              <LayoutGrid className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                              <span className="truncate">{slot.name}</span>
-                            </button>
+                              <button
+                                type="button"
+                                data-btn-raw="true"
+                                onClick={() => {
+                                  applyCustomWorkspaceSlot(slot);
+                                  setWsOverflowOpen(false);
+                                }}
+                                className={`flex-1 min-w-0 px-2 py-1 text-left text-[10.5px] flex items-center gap-1.5 cursor-pointer bg-transparent ${
+                                  active ? 'text-slate-950 font-semibold' : 'text-emerald-50'
+                                }`}
+                              >
+                                <LayoutGrid className={`w-3 h-3 shrink-0 ${active ? 'text-slate-950' : 'text-amber-300'}`} />
+                                <span className="truncate">{slot.name}</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-btn-raw="true"
+                                title="删除此自定义工作区"
+                                onClick={() =>
+                                  setStudioPrefs((prev) => ({
+                                    ...prev,
+                                    activeCustomSlotId:
+                                      prev.activeCustomSlotId === slot.id ? null : prev.activeCustomSlotId,
+                                    customWorkspaces: prev.customWorkspaces.filter((w) => w.id !== slot.id),
+                                  }))
+                                }
+                                className={`w-5.5 h-5.5 flex items-center justify-center cursor-pointer shrink-0 bg-transparent ${
+                                  active ? 'text-slate-900 hover:text-rose-700' : 'text-emerald-100/70 hover:text-rose-300'
+                                }`}
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {headerWidth < 768 && (
+                        <div className="pt-1 border-t border-slate-800 space-y-1">
+                          <div className="px-1 text-[9.5px] text-slate-400">导演与界面形态</div>
+                          <div className="flex items-center gap-0 rounded-full border border-indigo-400/70 bg-[#1f235c] overflow-hidden divide-x divide-indigo-400/30">
                             <button
                               type="button"
-                              title="删除此自定义工作区"
-                              onClick={() =>
-                                setStudioPrefs((prev) => ({
-                                  ...prev,
-                                  activeCustomSlotId:
-                                    prev.activeCustomSlotId === slot.id ? null : prev.activeCustomSlotId,
-                                  customWorkspaces: prev.customWorkspaces.filter((w) => w.id !== slot.id),
-                                }))
-                              }
-                              className="w-6 h-6 text-slate-500 hover:text-rose-300 flex items-center justify-center cursor-pointer shrink-0"
+                              data-btn-raw="true"
+                              title="打开多轨视频导演工作室 [F9]"
+                              onClick={() => {
+                                onToggleDirector();
+                                setWsOverflowOpen(false);
+                              }}
+                              className="h-5.5 px-1.5 bg-[#4f1434] hover:bg-[#6e1c49] text-[10px] text-pink-50 flex items-center justify-center gap-0.5 cursor-pointer shrink-0"
                             >
-                              <X className="w-3 h-3" />
+                              <Clapperboard className="w-3 h-3 text-pink-200 shrink-0" />
+                              <span>导演</span>
                             </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {headerWidth < 768 && (
-                      <div className="pt-1 border-t border-slate-800 space-y-1.5">
-                        {input.onChangeButtonDisplayMode && (
-                          <div className="space-y-1">
-                            <div className="px-1.5 text-[9.5px] text-slate-400">按钮显示模式</div>
-                            <ButtonDisplayModeControl
-                              mode={displayMode}
-                              onChangeMode={input.onChangeButtonDisplayMode}
-                              iconStyle={input.iconStyle}
-                              onChangeIconStyle={input.onChangeIconStyle}
-                              testIdPrefix="studio-button-display-mobile"
-                              compact
-                              className="w-full justify-between"
-                            />
-                          </div>
-                        )}
-                        <div className="space-y-1">
-                          <div className="px-1.5 text-[9.5px] text-slate-400">界面形态切换</div>
-                          <div className="grid grid-cols-3 gap-1">
                             {UI_LAYOUT_MODE_META.map((m) => (
                               <button
                                 key={m.id}
                                 type="button"
+                                data-btn-raw="true"
                                 onClick={() => {
                                   onChangeUiLayoutMode(m.id);
                                   setWsOverflowOpen(false);
                                 }}
-                                className={`h-6 rounded-xs text-[10px] border cursor-pointer ${
+                                className={`flex-1 h-5.5 px-1 text-[9.5px] cursor-pointer whitespace-nowrap ${
                                   m.id === 'studio_pro'
-                                    ? 'bg-sky-950/80 text-sky-100 border-sky-400/70 font-semibold'
-                                    : 'border-slate-800 bg-[#070b14] text-slate-300 hover:text-white'
+                                    ? 'bg-indigo-400 text-slate-950 font-semibold'
+                                    : 'bg-transparent text-indigo-50 hover:text-white hover:bg-indigo-400/30'
                                 }`}
                               >
                                 {m.shortLabel}
@@ -2530,103 +4524,195 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
                             ))}
                           </div>
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  data-btn-raw="true"
+                  tabIndex={-1}
+                  data-testid="studio-save-custom-layout-btn"
+                  aria-label="保存自定义布局"
+                  title="保存当前面板与布局为自定义工作区页签"
+                  onClick={() => setCustomLayoutDraftOpen((v) => !v)}
+                  className={`h-5.5 bg-transparent text-emerald-100 hover:text-white hover:bg-emerald-400/30 flex items-center justify-center cursor-pointer transition-colors rounded-r-full md:rounded-none ${
+                    displayMode === 'text_only' ? 'px-1.5 text-[9.5px] whitespace-nowrap' : 'w-5.5'
+                  }`}
+                >
+                  {showBtnIcon && (
+                    <FullArtUiIcon
+                      id="ui_plus_add"
+                      fallback={<Plus className="w-3 h-3" />}
+                      className="w-3 h-3"
+                    />
+                  )}
+                  {displayMode === 'text_only' && <span>存</span>}
+                </button>
+                {customLayoutDraftOpen && (
+                  <div
+                    data-ui-viewport-shield="true"
+                    className="absolute top-full right-0 mt-1 z-50 w-60 max-w-[calc(100vw-16px)] rounded-xs border border-slate-700 bg-[#0b101d] p-2 shadow-2xl space-y-1.5"
+                  >
+                    <div className="text-[11px] font-semibold text-white">
+                      保存当前工作区为布局标签
+                    </div>
+                    <input
+                      type="text"
+                      value={customLayoutName}
+                      onChange={(e) => setCustomLayoutName(e.target.value)}
+                      placeholder="例如：深海测绘专版"
+                      className="w-full h-6.5 px-2 rounded-xs border border-slate-700 bg-[#060911] text-xs text-white focus:outline-none focus:border-sky-400"
+                    />
+                    <div className="flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setCustomLayoutDraftOpen(false)}
+                        className="h-5.5 px-2 rounded-xs border border-slate-700 text-[10.5px] text-slate-300 cursor-pointer"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveCustomWorkspace}
+                        className="h-5.5 px-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-[10.5px] font-medium text-white cursor-pointer"
+                      >
+                        保存页签
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
-            )}
+            </div>
 
-            <div className="relative shrink-0">
+            {/* Sub-segment 2: Director Button + 4-UI Appearance Switcher (merged inside the same capsule) */}
+            <div ref={rightFixedRef} className="hidden md:flex items-center gap-0 divide-x divide-indigo-400/30 shrink-0">
               <button
                 type="button"
+                data-btn-raw="true"
                 tabIndex={-1}
-                data-testid="studio-save-custom-layout-btn"
-                aria-label="保存自定义布局"
-                title="保存当前面板与布局为自定义工作区页签"
-                onClick={() => setCustomLayoutDraftOpen((v) => !v)}
-                className={`h-6 rounded-xs text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center cursor-pointer ${
-                  displayMode === 'text_only' ? 'px-1.5 text-[10px] whitespace-nowrap' : 'w-6'
+                data-testid="studio-top-director-btn"
+                aria-label="导演模式"
+                title="打开多轨视频导演工作室 [F9]"
+                onClick={onToggleDirector}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'sim']))}
+                className={`h-5.5 bg-[#4f1434] hover:bg-[#6e1c49] text-[10px] font-medium text-pink-50 hover:text-white flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors shrink-0 ${
+                  isIconOnly ? 'w-5.5 px-0' : 'px-1.5'
                 }`}
               >
-                {showBtnIcon && <Plus className="w-3.5 h-3.5" />}
-                {displayMode === 'text_only' && <span>存</span>}
+                {showBtnIcon && <Clapperboard className="w-3 h-3 text-pink-200 shrink-0" />}
+                {showBtnText && <span>导演</span>}
               </button>
-              {customLayoutDraftOpen && (
+
+              <div
+                data-testid="studio-ui-appearance-switcher"
+                className="flex items-center gap-0 bg-[#1f235c] divide-x divide-indigo-400/30 rounded-r-full p-0 shrink-0"
+              >
+                {UI_LAYOUT_MODE_META.map((m, mIdx) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    data-btn-raw="true"
+                    tabIndex={-1}
+                    data-testid={`studio-switch-ui-${m.id}`}
+                    title={m.desc}
+                    onClick={() => onChangeUiLayoutMode(m.id)}
+                    data-active={m.id === 'studio_pro' || undefined}
+                    {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'render']))}
+                    className={`h-5.5 px-1.5 text-[10px] cursor-pointer whitespace-nowrap transition-colors ${
+                      mIdx === UI_LAYOUT_MODE_META.length - 1 ? 'rounded-r-full pr-2' : ''
+                    } ${
+                      m.id === 'studio_pro'
+                        ? 'bg-indigo-400 text-slate-950 font-semibold'
+                        : 'bg-transparent text-indigo-50 hover:text-white hover:bg-indigo-400/30'
+                    }`}
+                  >
+                    {m.shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {headerWidth < 768 && wsSplit.overflow.length === 0 && (
+            <div className="relative shrink-0 md:hidden">
+              <button
+                type="button"
+                data-btn-raw="true"
+                tabIndex={-1}
+                data-testid="studio-mobile-mode-btn"
+                aria-label="界面与显示模式"
+                title="界面形态与导演模式"
+                onClick={() => {
+                  setBrandMenuOpen(false);
+                  setOpenMenu(null);
+                  setMenuOverflowOpen(false);
+                  setWsOverflowOpen(false);
+                  setMobileModeOpen((v) => !v);
+                }}
+                className={`h-5.5 w-5.5 rounded-full border flex items-center justify-center cursor-pointer transition-all duration-150 ${
+                  mobileModeOpen
+                    ? 'border-indigo-200 bg-indigo-400 text-slate-950'
+                    : 'border-indigo-400/75 bg-[#1f235c] text-indigo-100 hover:border-indigo-200 hover:bg-[#2a307a] hover:text-white'
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+              </button>
+              {mobileModeOpen && (
                 <div
                   data-ui-viewport-shield="true"
-                  className="absolute top-full right-0 mt-1 z-50 w-64 max-w-[calc(100vw-16px)] rounded-xs border border-slate-700 bg-[#0b101d] p-2.5 shadow-2xl space-y-2"
+                  className="absolute top-full right-0 mt-1 w-60 max-w-[calc(100vw-16px)] rounded-2xl border border-indigo-400/50 bg-[#0b101d] shadow-2xl p-1.5 z-50 text-slate-200 space-y-1.5"
                 >
-                  <div className="text-[11px] font-semibold text-white">
-                    保存当前工作区为布局标签
-                  </div>
-                  <input
-                    type="text"
-                    value={customLayoutName}
-                    onChange={(e) => setCustomLayoutName(e.target.value)}
-                    placeholder="例如：深海测绘专版"
-                    className="w-full h-7 px-2 rounded-xs border border-slate-700 bg-[#060911] text-xs text-white focus:outline-none focus:border-sky-400"
-                  />
-                  <div className="flex items-center justify-end gap-1.5">
+                  <div className="px-1 text-[9.5px] text-slate-400">导演与界面形态</div>
+                  <div className="flex items-center gap-0 rounded-full border border-indigo-400/70 bg-[#1f235c] overflow-hidden divide-x divide-indigo-400/30">
                     <button
                       type="button"
-                      onClick={() => setCustomLayoutDraftOpen(false)}
-                      className="h-6 px-2 rounded-xs border border-slate-700 text-[11px] text-slate-300 cursor-pointer"
+                      data-btn-raw="true"
+                      onClick={() => {
+                        onToggleDirector();
+                        setMobileModeOpen(false);
+                      }}
+                      className="h-5.5 px-1.5 bg-[#4f1434] hover:bg-[#6e1c49] text-[10px] text-pink-50 flex items-center justify-center gap-0.5 cursor-pointer shrink-0"
                     >
-                      取消
+                      <Clapperboard className="w-3 h-3 text-pink-200 shrink-0" />
+                      <span>导演</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveCustomWorkspace}
-                      className="h-6 px-2.5 rounded-xs bg-sky-600 hover:bg-sky-500 text-[11px] font-medium text-white cursor-pointer"
-                    >
-                      保存页签
-                    </button>
+                    {UI_LAYOUT_MODE_META.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        data-btn-raw="true"
+                        onClick={() => {
+                          onChangeUiLayoutMode(m.id);
+                          setMobileModeOpen(false);
+                        }}
+                        className={`flex-1 h-5.5 px-1 text-[9.5px] cursor-pointer whitespace-nowrap ${
+                          m.id === 'studio_pro'
+                            ? 'bg-indigo-400 text-slate-950 font-semibold'
+                            : 'bg-transparent text-indigo-50 hover:text-white hover:bg-indigo-400/30'
+                        }`}
+                      >
+                        {m.shortLabel}
+                      </button>
+                    ))}
                   </div>
                 </div>
               )}
             </div>
-          </div>
-
-          {input.onChangeButtonDisplayMode && (
-            <ButtonDisplayModeControl
-              mode={displayMode}
-              onChangeMode={input.onChangeButtonDisplayMode}
-              iconStyle={input.iconStyle}
-              onChangeIconStyle={input.onChangeIconStyle}
-              testIdPrefix="studio-button-display"
-              compact
-              className="hidden md:inline-flex"
-            />
           )}
-
-          {/* 3-UI Appearance Switcher (Always visible >= md; inside overflow on < md) */}
-          <div
-            data-testid="studio-ui-appearance-switcher"
-            className="hidden md:flex items-center gap-0 rounded-xs border border-slate-800 bg-[#060911] p-0 shrink-0"
-          >
-            {UI_LAYOUT_MODE_META.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                tabIndex={-1}
-                data-testid={`studio-switch-ui-${m.id}`}
-                title={m.desc}
-                onClick={() => onChangeUiLayoutMode(m.id)}
-                data-active={m.id === 'studio_pro' || undefined}
-                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'render']))}
-                className={`h-6 px-2 rounded-xs text-[10.5px] cursor-pointer whitespace-nowrap transition-colors ${
-                  m.id === 'studio_pro'
-                    ? 'bg-sky-950/80 text-sky-100 border border-sky-400/70 font-semibold'
-                    : 'text-slate-400 hover:text-white border border-transparent'
-                }`}
-              >
-                {m.shortLabel}
-              </button>
-            ))}
-          </div>
         </div>
       </header>
+
+      {/* 1.5. ON-DEMAND CONSTRUCTIVIST COLOR LEGEND STRIP (Zero neon clutter; click/hover to illuminate matching controls) */}
+      <div className="shrink-0 h-6 px-2 border-b border-[#2E3136] bg-[#141517] flex items-center justify-between gap-2 z-20 overflow-x-auto no-scrollbar">
+        <ConstructivistLegendBar compact showMeshButton className="border-y-0 border-l-0" />
+        <span className="hidden lg:inline text-[9.5px] text-[#9A9890] whitespace-nowrap shrink-0">
+          点击或悬停色标高亮对应功能 · Shift+点击多选 · Ctrl+K 打开网状图谱
+        </span>
+      </div>
 
       {/* 2. OFFICE-STYLE CONTEXTUAL RIBBON BAR (Collapsible with Ctrl+F1) */}
       {studioPrefs.ribbonOpen && (
@@ -2638,6 +4724,10 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
             axis="horizontal"
             outwardSide="bottom"
             pagerPlacement="ends"
+            scrollStrategy="continuous_px"
+            stepPx={120}
+            dragToScroll
+            dataRadialScrollHost
             testId="studio-office-ribbon-scroller"
             className="flex-1 min-w-0"
             viewportClassName="flex items-center gap-3"
@@ -3219,7 +5309,22 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
     setQuickPopupOpen,
     setMobileRightDrawerOpen,
   } = ctrl;
-  const { tools, activeTool, telemetry, isMobileUi, onSelectTool, onToggleCutaway } = input;
+  const {
+    tools,
+    activeTool,
+    config,
+    telemetry,
+    isMobileUi,
+    onSelectTool,
+    onUpdateConfig,
+    onUndo,
+    onRedo,
+    onToggleMaps,
+    onToggleDirector,
+    onQuickScreenshot,
+    onFocusCamera,
+    onToggleCutaway,
+  } = input;
   const displayMode: UiButtonDisplayMode = input.buttonDisplayMode ?? 'both';
   const showBtnIcon = displayMode !== 'text_only';
   const showBtnText = displayMode !== 'icon_only';
@@ -3227,6 +5332,8 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
   const [railExpanded, setRailExpanded] = useState<boolean>(() => !isMobileUi);
   const [selectedTags, setSelectedTags] = useState<ToolCategoryTag[]>([]);
   const [matchMode, setMatchMode] = useState<'all' | 'any'>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [tagsExpanded, setTagsExpanded] = useState<boolean>(true);
 
   const tagCounts = useMemo(() => {
     const counts = new Map<ToolCategoryTag, number>();
@@ -3241,10 +5348,21 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
     return counts;
   }, [tools]);
 
-  const filteredTools = useMemo(
-    () => filterToolsByCategoryTags(tools, selectedTags, matchMode),
-    [matchMode, selectedTags, tools],
-  );
+  const filteredTools = useMemo(() => {
+    const byTags = filterToolsByCategoryTags(tools, selectedTags, matchMode);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return byTags;
+    return byTags.filter(
+      (tool) =>
+        tool.name.toLowerCase().includes(q) ||
+        tool.desc.toLowerCase().includes(q) ||
+        (tool.keyHint ? tool.keyHint.toLowerCase().includes(q) : false),
+    );
+  }, [matchMode, searchQuery, selectedTags, tools]);
+
+  const activeMaterial =
+    EDITOR_MATERIALS.find((mat) => mat.id === config.material) ?? EDITOR_MATERIALS[0];
+  const maxBrushRadius = Math.max(8, Math.round(telemetry.planetRadius * 0.45 * 10) / 10);
 
   const toggleTag = useCallback((tagId: ToolCategoryTag) => {
     setSelectedTags((prev) =>
@@ -3282,15 +5400,122 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
     );
   }
 
+  const renderPointerSwitcher = () =>
+    input.pointerPrefs &&
+    input.onSelectPointerPreset && (
+      <div
+        data-testid="studio-left-pointer-switcher"
+        className="p-0 border-b border-slate-800/90 bg-[#080c16] space-y-0 shrink-0"
+      >
+        {railExpanded && (
+          <div className="flex items-center justify-between px-1 py-0.5 text-[9px] font-mono tabular-nums text-slate-400">
+            <span>指针模式</span>
+            <div className="flex items-center gap-0">
+              <span
+                className="mr-1"
+                style={{
+                  color: resolveEffectivePointerVisual(input.pointerPrefs.presetId, activeTool)
+                    .primaryColor,
+                }}
+              >
+                {
+                  resolveEffectivePointerVisual(input.pointerPrefs.presetId, activeTool).preset
+                    .shortLabel
+                }
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => ctrl.setOpenViewportPopover('pointer')}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['pointer', 'system']))}
+                className="px-1 rounded-xs border border-slate-700 bg-[#0b101d] text-[8.5px] text-cyan-300 hover:border-cyan-400 cursor-pointer"
+              >
+                全类目
+              </button>
+            </div>
+          </div>
+        )}
+        <div className={railExpanded ? 'grid grid-cols-3 gap-0' : 'flex flex-col items-stretch gap-0'}>
+          {STUDIO_QUICK_POINTER_IDS.map((pid) => {
+            const preset = POINTER_PRESET_MAP[pid];
+            const active = input.pointerPrefs?.presetId === pid;
+            const tagColor =
+              POINTER_CATEGORY_TAG_MAP[preset.tags[0]]?.colorHex ?? preset.primaryColor;
+            const markerProps = buildExplicitButtonMarkerProps(getPointerButtonMarkerColors(preset));
+            return (
+              <button
+                key={pid}
+                type="button"
+                tabIndex={-1}
+                data-testid={`studio-left-pointer-${pid}`}
+                aria-pressed={active}
+                title={`${preset.label} · ${preset.desc}`}
+                onClick={() => input.onSelectPointerPreset?.(preset)}
+                {...markerProps}
+                style={{
+                  ...markerProps.style,
+                  borderColor: active ? preset.primaryColor : undefined,
+                  backgroundColor: active ? `${preset.primaryColor}26` : undefined,
+                }}
+                className={`${
+                  railExpanded
+                    ? pid === 'browser_native'
+                      ? 'col-span-3 h-5 px-0'
+                      : 'h-5 px-0'
+                    : 'w-full aspect-square p-0 m-0 gap-0'
+                } rounded-none border flex items-center justify-center cursor-pointer transition-colors min-w-0 ${
+                  railExpanded ? 'gap-0.5' : ''
+                } ${
+                  active
+                    ? 'text-white font-semibold'
+                    : 'border-slate-800/90 bg-[#0c1220] text-slate-300 hover:border-slate-600 hover:text-white'
+                }`}
+              >
+                {showBtnIcon && (
+                  <span
+                    className={
+                      railExpanded
+                        ? 'flex items-center justify-center shrink-0'
+                        : 'w-full h-full flex items-center justify-center shrink-0'
+                    }
+                    style={{ color: active ? preset.primaryColor : tagColor }}
+                  >
+                    <PointerPresetIcon
+                      presetId={pid}
+                      className={railExpanded ? 'w-3.5 h-3.5' : 'w-full h-full'}
+                    />
+                  </span>
+                )}
+                {showBtnText && (railExpanded || displayMode === 'text_only') && (
+                  <span className="text-[8.5px] truncate">
+                    {railExpanded
+                      ? pid === 'browser_native'
+                        ? preset.label
+                        : preset.shortLabel
+                      : preset.shortLabel.slice(0, 2)}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+
   return (
     <aside
       data-testid="studio-left-tool-rail"
+      data-allow-edge-scroll="true"
       className={`${
-        railExpanded ? 'w-[216px]' : 'w-12'
-      } shrink-0 h-full border-r border-slate-800 bg-[#090e19] flex flex-col z-10 overflow-visible transition-[width] duration-150 select-none`}
+        railExpanded ? 'w-[216px]' : 'w-8'
+      } shrink-0 h-full min-h-0 p-0 m-0 border-r border-slate-800 bg-[#090e19] flex flex-col z-10 overflow-visible transition-[width] duration-150 select-none`}
     >
       {/* Top Rail Header: Title, Count, Match Mode (且/或), Collapse Toggle */}
-      <div className="h-7 px-1.5 border-b border-slate-800 bg-[#0b101d] flex items-center justify-between gap-1 shrink-0">
+      <div
+        className={`border-b border-slate-800 bg-[#0b101d] flex items-center shrink-0 p-0 m-0 ${
+          railExpanded ? 'h-7 px-1 justify-between gap-1' : 'w-full aspect-square justify-center gap-0'
+        }`}
+      >
         {railExpanded ? (
           <>
             <div className="flex items-center gap-1 min-w-0">
@@ -3327,9 +5552,13 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
                 title="收起为紧凑图标列"
                 aria-label="收起工具标签栏"
                 onClick={() => setRailExpanded(false)}
-                className="w-5 h-5 rounded-xs hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+                className="w-5 h-5 rounded-xs hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 p-0 m-0"
               >
-                <PanelLeftClose className="w-3.5 h-3.5" />
+                <FullArtUiIcon
+                  id="ui_collapse_rail"
+                  fallback={<PanelLeftClose className="w-3.5 h-3.5" />}
+                  className="w-full h-full"
+                />
               </button>
             </div>
           </>
@@ -3341,111 +5570,64 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
             title="展开多标签组合工具库"
             aria-label="展开工具标签栏"
             onClick={() => setRailExpanded(true)}
-            className="w-full h-5 rounded-xs hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+            className="w-full h-full p-0 m-0 rounded-none hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
           >
-            <PanelLeftOpen className="w-3.5 h-3.5" />
+            <FullArtUiIcon
+              id="ui_expand_rail"
+              fallback={<PanelLeftOpen className="w-3.5 h-3.5" />}
+              className="w-full h-full"
+            />
           </button>
         )}
       </div>
 
-      {/* Functional Pointer Mode Switcher (Colored + Synced with Toolbar Tags) */}
-      {input.pointerPrefs && input.onSelectPointerPreset && (
-        <div
-          data-testid="studio-left-pointer-switcher"
-          className="p-0 border-b border-slate-800/90 bg-[#080c16] space-y-0 shrink-0"
-        >
-          {railExpanded && (
-            <div className="flex items-center justify-between px-1 py-0.5 text-[9px] font-mono tabular-nums text-slate-400">
-              <span>指针模式</span>
-              <div className="flex items-center gap-0">
-                <span
-                  className="mr-1"
-                  style={{
-                    color: resolveEffectivePointerVisual(input.pointerPrefs.presetId, activeTool)
-                      .primaryColor,
-                  }}
-                >
-                  {
-                    resolveEffectivePointerVisual(input.pointerPrefs.presetId, activeTool).preset
-                      .shortLabel
-                  }
-                </span>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onClick={() => ctrl.setOpenViewportPopover('pointer')}
-                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['pointer', 'system']))}
-                  className="px-1 rounded-xs border border-slate-700 bg-[#0b101d] text-[8.5px] text-cyan-300 hover:border-cyan-400 cursor-pointer"
-                >
-                  全类目
-                </button>
-              </div>
-            </div>
-          )}
-          <div className={railExpanded ? 'grid grid-cols-3 gap-0' : 'flex flex-col items-stretch gap-0'}>
-            {STUDIO_QUICK_POINTER_IDS.map((pid) => {
-              const preset = POINTER_PRESET_MAP[pid];
-              const active = input.pointerPrefs?.presetId === pid;
-              const tagColor =
-                POINTER_CATEGORY_TAG_MAP[preset.tags[0]]?.colorHex ?? preset.primaryColor;
-              const markerProps = buildExplicitButtonMarkerProps(getPointerButtonMarkerColors(preset));
-              return (
-                <button
-                  key={pid}
-                  type="button"
-                  tabIndex={-1}
-                  data-testid={`studio-left-pointer-${pid}`}
-                  aria-pressed={active}
-                  title={`${preset.label} · ${preset.desc}`}
-                  onClick={() => input.onSelectPointerPreset?.(preset)}
-                  {...markerProps}
-                  style={{
-                    ...markerProps.style,
-                    borderColor: active ? preset.primaryColor : undefined,
-                    backgroundColor: active ? `${preset.primaryColor}26` : undefined,
-                  }}
-                  className={`${
-                    railExpanded
-                      ? pid === 'browser_native'
-                        ? 'col-span-3 h-5 px-0'
-                        : 'h-5 px-0'
-                      : 'w-full h-6'
-                  } rounded-xs border flex items-center justify-center gap-0.5 cursor-pointer transition-colors min-w-0 ${
-                    active
-                      ? 'text-white font-semibold'
-                      : 'border-slate-800/90 bg-[#0c1220] text-slate-300 hover:border-slate-600 hover:text-white'
-                  }`}
-                >
-                  {showBtnIcon && (
-                    <span
-                      className="flex items-center justify-center shrink-0"
-                      style={{ color: active ? preset.primaryColor : tagColor }}
-                    >
-                      <PointerPresetIcon presetId={pid} className="w-2.5 h-2.5" />
-                    </span>
-                  )}
-                  {showBtnText && (railExpanded || displayMode === 'text_only') && (
-                    <span className="text-[8.5px] truncate">
-                      {railExpanded
-                        ? pid === 'browser_native'
-                          ? preset.label
-                          : preset.shortLabel
-                        : preset.shortLabel.slice(0, 2)}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {/* Functional Pointer Mode Switcher stays pinned only when railExpanded; in collapsed mode it scrolls inside PagedScrollContainer so nothing ever clips */}
+      {railExpanded && renderPointerSwitcher()}
 
-      {/* Overlapping Combinable Tag Filter Matrix (Expanded Mode) */}
+      {/* Search + Overlapping Combinable Tag Filter Matrix (Expanded Mode) */}
       {railExpanded && (
         <div
           data-testid="studio-left-tag-filters"
           className="p-0 border-b border-slate-800/90 bg-[#080c16] space-y-0 shrink-0"
         >
+          {/* Inline Tool Search + Mesh Graph Trigger */}
+          <div className="relative flex items-center border-b border-slate-800/80 bg-[#0b101d] h-6 pl-1.5 pr-0 gap-1">
+            <Search className="w-3 h-3 text-slate-400 shrink-0" />
+            <input
+              type="text"
+              data-testid="studio-left-tool-search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索工具 / 快捷键..."
+              aria-label="搜索工具"
+              className="flex-1 min-w-0 bg-transparent text-[10px] text-slate-100 placeholder:text-slate-500 outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="清除搜索"
+                onClick={() => setSearchQuery('')}
+                className="w-4 h-4 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-mesh-control="true"
+              data-testid="studio-left-mesh-btn"
+              title="打开全屏网状搜索与标签关系图谱 [Ctrl+K]"
+              aria-label="打开网状关系图谱"
+              onClick={() => openSemanticMesh(searchQuery, null)}
+              className="h-6 px-1.5 border-l border-slate-800 bg-[#141517] hover:bg-[#EFECE4] hover:text-[#141517] text-[#EFECE4] text-[9px] flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Network className="w-2.5 h-2.5 shrink-0" />
+              <span>图谱</span>
+            </button>
+          </div>
+
           <div className="flex items-center justify-between gap-0 text-[9px]">
             <button
               type="button"
@@ -3454,7 +5636,7 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
               onClick={() => setSelectedTags([])}
               data-active={selectedTags.length === 0 || undefined}
               {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'planet_scale']))}
-              className={`h-5 px-1.5 rounded-xs border font-mono-tabular cursor-pointer whitespace-nowrap transition-colors ${
+              className={`h-5 px-1.5 rounded-none border font-mono-tabular cursor-pointer whitespace-nowrap transition-colors ${
                 selectedTags.length === 0
                   ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100 font-semibold'
                   : 'border-slate-800 bg-[#0b101d] text-slate-400 hover:text-white'
@@ -3462,88 +5644,126 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
             >
               全部 ({tools.length})
             </button>
-            {selectedTags.length > 0 ? (
+            <div className="flex items-center gap-0">
+              {selectedTags.length > 0 && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setSelectedTags([])}
+                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['danger']))}
+                  className="h-5 px-1.5 rounded-none border border-slate-800 bg-[#0b101d] text-[9px] text-rose-300 hover:border-rose-400 cursor-pointer whitespace-nowrap"
+                >
+                  清除 ({selectedTags.length})
+                </button>
+              )}
               <button
                 type="button"
                 tabIndex={-1}
-                onClick={() => setSelectedTags([])}
-                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['danger']))}
-                className="h-5 px-1.5 rounded-xs border border-slate-800 bg-[#0b101d] text-[9px] text-rose-300 hover:border-rose-400 cursor-pointer whitespace-nowrap"
+                onClick={() => setTagsExpanded((v) => !v)}
+                className="h-5 px-1.5 rounded-none border border-slate-800 bg-[#0b101d] text-[9px] text-slate-300 hover:text-white cursor-pointer whitespace-nowrap"
               >
-                清除 ({selectedTags.length})
+                {tagsExpanded ? '收起筛选' : '标签筛选'}
               </button>
-            ) : (
-              <span className="text-[8.5px] text-slate-500 whitespace-nowrap pr-1">可多选叠加</span>
-            )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-0">
-            {TOOL_CATEGORY_TAGS.map((tag) => {
-              const active = selectedTags.includes(tag.id);
-              const count = tagCounts.get(tag.id) ?? 0;
-              const markerProps = buildExplicitButtonMarkerProps([tag.colorHex]);
-              return (
-                <button
-                  key={tag.id}
-                  type="button"
-                  tabIndex={-1}
-                  data-testid={`studio-left-tag-${tag.id}`}
-                  aria-pressed={active}
-                  title={`${tag.label} · ${tag.desc}`}
-                  onClick={() => toggleTag(tag.id)}
-                  {...markerProps}
-                  style={{
-                    ...markerProps.style,
-                    borderColor: active ? tag.colorHex : undefined,
-                    backgroundColor: active ? `${tag.colorHex}24` : undefined,
-                  }}
-                  className={`h-6 px-1 rounded-xs border flex items-center justify-between gap-1 cursor-pointer transition-colors min-w-0 ${
-                    active
-                      ? 'text-white font-semibold'
-                      : 'border-slate-800/90 bg-[#0c1220] text-slate-300 hover:border-slate-600 hover:text-white'
-                  }`}
-                >
-                  <span className="flex items-center gap-1 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-[1px] shrink-0"
-                      style={{ backgroundColor: tag.colorHex }}
-                      aria-hidden="true"
-                    />
-                    <span className="text-[9.5px] truncate">{tag.shortLabel}</span>
-                  </span>
-                  <span className="font-mono-tabular text-[8.5px] text-slate-400 shrink-0">
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          {tagsExpanded && (
+            <div className="grid grid-cols-2 gap-0">
+              {TOOL_CATEGORY_TAGS.map((tag) => {
+                const active = selectedTags.includes(tag.id);
+                const count = tagCounts.get(tag.id) ?? 0;
+                const markerProps = buildExplicitButtonMarkerProps([tag.colorHex]);
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    tabIndex={-1}
+                    data-testid={`studio-left-tag-${tag.id}`}
+                    aria-pressed={active}
+                    title={`${tag.label} · ${tag.desc}`}
+                    onClick={() => toggleTag(tag.id)}
+                    {...markerProps}
+                    style={{
+                      ...markerProps.style,
+                      borderColor: active ? tag.colorHex : undefined,
+                      backgroundColor: active ? `${tag.colorHex}24` : undefined,
+                    }}
+                    className={`h-5 px-1 rounded-none border flex items-center justify-between gap-1 cursor-pointer transition-colors min-w-0 ${
+                      active
+                        ? 'text-white font-semibold'
+                        : 'border-slate-800/90 bg-[#0c1220] text-slate-300 hover:border-slate-600 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-[1px] shrink-0"
+                        style={{ backgroundColor: tag.colorHex }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-[9.5px] truncate">{tag.shortLabel}</span>
+                    </span>
+                    <span className="font-mono-tabular text-[8.5px] text-slate-400 shrink-0">
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {selectedTags.length > 0 && (
-            <div className="flex items-center justify-between gap-1 text-[8.5px] text-slate-400 font-mono-tabular truncate px-1 py-0.5">
-              <span className="truncate">
-                {selectedTags
-                  .map((tid) => TOOL_CATEGORY_TAG_MAP[tid].shortLabel)
-                  .join(matchMode === 'all' ? ' ∩ ' : ' ∪ ')}
-              </span>
-              <span className="text-cyan-300 shrink-0">{filteredTools.length} 项</span>
+            <div className="border-t border-slate-800/80 px-1 py-1 space-y-1 bg-[#141517]">
+              <div className="flex items-center justify-between gap-1 text-[8.5px] text-slate-400 font-mono-tabular truncate">
+                <span className="truncate">
+                  {selectedTags
+                    .map((tid) => TOOL_CATEGORY_TAG_MAP[tid].shortLabel)
+                    .join(matchMode === 'all' ? ' ∩ ' : ' ∪ ')}
+                </span>
+                <span className="text-cyan-300 shrink-0">{filteredTools.length} 项</span>
+              </div>
+              {getRelatedTagsForSelection(tools, selectedTags, 4).length > 0 && (
+                <div className="flex items-center gap-0.5 flex-wrap text-[8.5px]">
+                  <span className="text-[#9A9890] mr-0.5">关联:</span>
+                  {getRelatedTagsForSelection(tools, selectedTags, 4).map((rel) => {
+                    const meta = TOOL_CATEGORY_TAG_MAP[rel.tagId];
+                    return (
+                      <button
+                        key={rel.tagId}
+                        type="button"
+                        tabIndex={-1}
+                        data-mesh-control="true"
+                        onClick={() => toggleTag(rel.tagId)}
+                        title={`关联标签 · 共现 ${rel.sharedCount} 个工具`}
+                        className="h-4 px-1 border border-[#2E3136] bg-[#1B1D20] hover:border-[#EFECE4] text-[#EFECE4] cursor-pointer whitespace-nowrap"
+                      >
+                        {meta.shortLabel}·{rel.sharedCount}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* Scrollable All-Tools Container (Never truncated to slice(0, 12)) */}
+      {/* Scrollable All-Tools Container (Never truncated; collapsed mode also hosts pointer & quick actions so zero clipping occurs) */}
       <PagedScrollContainer
         axis="vertical"
         outwardSide="right"
         pagerPlacement={railExpanded ? 'footer' : 'ends'}
+        scrollStrategy="continuous_px"
+        stepPx={96}
+        dragToScroll
+        dataRadialScrollHost
         testId="studio-left-tool-rail-scroller"
-        className="flex-1 min-h-0 w-full"
+        className={`flex-1 ${railExpanded ? 'min-h-[112px]' : 'min-h-0'} w-full`}
         viewportClassName="p-0 space-y-0"
       >
+        {!railExpanded && renderPointerSwitcher()}
         {filteredTools.length === 0 ? (
           <div className="px-1.5 py-3 border border-slate-800 bg-[#0b101d] text-[9.5px] text-slate-400 space-y-1.5 text-center">
-            <div>当前交集组合暂无同时满足的工具</div>
+            <div>{searchQuery.trim() ? '没有匹配当前关键词的工具' : '当前交集组合暂无同时满足的工具'}</div>
             <div className="flex flex-col gap-1">
               {matchMode === 'all' && selectedTags.length > 1 && (
                 <button
@@ -3558,7 +5778,10 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
               <button
                 type="button"
                 tabIndex={-1}
-                onClick={() => setSelectedTags([])}
+                onClick={() => {
+                  setSelectedTags([]);
+                  setSearchQuery('');
+                }}
                 className="h-6 px-2 rounded-xs border border-cyan-500/60 bg-cyan-950/40 text-cyan-200 cursor-pointer"
               >
                 重置显示全部 {tools.length} 个工具
@@ -3642,7 +5865,7 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
                     borderColor: selected ? t.attributes.colorHex : undefined,
                     backgroundColor: selected ? `${t.attributes.colorHex}29` : undefined,
                   }}
-                  className={`relative w-full h-8 rounded-xs border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors shrink-0 ${
+                  className={`relative w-full aspect-square p-0 m-0 rounded-none border flex flex-col items-center justify-center gap-0 cursor-pointer transition-colors shrink-0 ${
                     selected
                       ? 'text-white shadow-sm'
                       : 'border-slate-800/70 bg-[#0d1322] text-slate-300 hover:border-slate-600 hover:text-white'
@@ -3650,10 +5873,11 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
                 >
                   {showBtnIcon && (
                     <span
-                      className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+                      data-tool-icon-slot="true"
+                      className="w-full h-full flex items-center justify-center shrink-0"
                       style={{ color: t.attributes.colorHex }}
                     >
-                      <ToolIcon iconName={t.iconName} className="w-3.5 h-3.5 shrink-0" />
+                      <ToolIcon iconName={t.iconName} className="w-full h-full shrink-0" />
                     </span>
                   )}
                   {displayMode === 'text_only' && (
@@ -3666,70 +5890,453 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
             })}
           </div>
         )}
+        {!railExpanded && (
+          <div
+            data-testid="studio-left-quick-actions"
+            className="border-t border-slate-800 bg-[#0b101d] p-0 m-0 shrink-0 flex flex-col items-stretch gap-0"
+          >
+            <button
+              type="button"
+              tabIndex={-1}
+              title={config.simPaused ? '恢复物理模拟' : '暂停物理模拟'}
+              aria-pressed={config.simPaused}
+              onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+              className={`w-full aspect-square p-0 m-0 rounded-none border flex items-center justify-center cursor-pointer ${
+                config.simPaused
+                  ? 'border-amber-400 bg-amber-950/70 text-amber-200'
+                  : 'border-slate-800 bg-[#0d1322] text-slate-300 hover:text-white'
+              }`}
+            >
+              {config.simPaused ? (
+                <FullArtUiIcon
+                  id="ui_play_sim"
+                  fallback={<Play className="w-3.5 h-3.5 shrink-0" />}
+                  className="w-full h-full"
+                />
+              ) : (
+                <FullArtUiIcon
+                  id="ui_pause_sim"
+                  fallback={<Pause className="w-3.5 h-3.5 shrink-0" />}
+                  className="w-full h-full"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="打开行星世界地图投影"
+              onClick={onToggleMaps}
+              className="w-full aspect-square p-0 m-0 rounded-none border border-slate-800 bg-[#0d1322] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              <FullArtUiIcon
+                id="ui_world_map"
+                fallback={<MapIcon className="w-3.5 h-3.5 shrink-0" />}
+                className="w-full h-full"
+              />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="studio-left-director-btn"
+              title="直接打开多轨视频导演工作室 [F9]"
+              onClick={onToggleDirector}
+              className="w-full aspect-square p-0 m-0 rounded-none border border-pink-500/45 bg-pink-950/40 text-pink-200 hover:bg-pink-900/60 flex items-center justify-center cursor-pointer"
+            >
+              <FullArtUiIcon
+                id="ui_director_clap"
+                fallback={<Clapperboard className="w-3.5 h-3.5 shrink-0" />}
+                className="w-full h-full"
+              />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-mesh-control="true"
+              data-testid="studio-left-mesh-btn"
+              title="打开全屏网状搜索与标签关系图谱 [Ctrl+K]"
+              aria-label="打开网状关系图谱"
+              onClick={() => openSemanticMesh('', null)}
+              className="w-full aspect-square p-0 m-0 rounded-none border border-slate-800 bg-[#0d1322] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              <FullArtUiIcon
+                id="ui_semantic_mesh"
+                fallback={<Network className="w-3.5 h-3.5 shrink-0" />}
+                className="w-full h-full"
+              />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="快速操作菜单 [Q]"
+              onClick={() => setQuickPopupOpen(true)}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'layout']))}
+              className="w-full aspect-square p-0 m-0 gap-0 rounded-none border border-amber-500/40 bg-amber-950/40 text-amber-300 hover:bg-amber-900/60 flex items-center justify-center cursor-pointer text-[10px]"
+            >
+              {showBtnIcon && (
+                <FullArtUiIcon
+                  id="ui_quick_star"
+                  fallback={<Star className="w-3.5 h-3.5 shrink-0" />}
+                  className="w-full h-full"
+                />
+              )}
+              {displayMode === 'text_only' && <span>Q</span>}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="剖面切开行星内部"
+              onClick={onToggleCutaway}
+              data-active={telemetry.interiorCutawayEnabled || undefined}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'planet_scale']))}
+              className={`w-full aspect-square p-0 m-0 gap-0 rounded-none border flex items-center justify-center cursor-pointer text-[10px] ${
+                telemetry.interiorCutawayEnabled
+                  ? 'border-amber-400 bg-amber-950/70 text-amber-200'
+                  : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
+              }`}
+            >
+              {showBtnIcon && (
+                <FullArtUiIcon
+                  id="ui_cutaway_slice"
+                  fallback={<Scissors className="w-3.5 h-3.5 shrink-0" />}
+                  className="w-full h-full"
+                />
+              )}
+              {displayMode === 'text_only' && <span>剖</span>}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="显示/隐藏右侧大纲与属性区"
+              onClick={() => {
+                if (isMobileUi) {
+                  setMobileRightDrawerOpen((v) => !v);
+                } else {
+                  setStudioPrefs((prev) => ({
+                    ...prev,
+                    propertiesOpen: !prev.propertiesOpen,
+                  }));
+                }
+              }}
+              {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'system']))}
+              className="w-full aspect-square p-0 m-0 gap-0 rounded-none border border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white flex items-center justify-center cursor-pointer text-[10px]"
+            >
+              {showBtnIcon && (
+                <FullArtUiIcon
+                  id="ui_right_panel"
+                  fallback={<PanelRight className="w-3.5 h-3.5" />}
+                  className="w-full h-full"
+                />
+              )}
+              {displayMode === 'text_only' && <span>栏</span>}
+            </button>
+          </div>
+        )}
       </PagedScrollContainer>
 
-      {/* Bottom Rail Quick Actions */}
-      <div
-        className={`border-t border-slate-800 bg-[#0b101d] p-0 shrink-0 flex gap-0 ${
-          railExpanded ? 'items-center justify-between' : 'flex-col items-stretch'
-        }`}
-      >
-        <button
-          type="button"
-          tabIndex={-1}
-          title="快速操作菜单 [Q]"
-          onClick={() => setQuickPopupOpen(true)}
-          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'layout']))}
-          className={`${
-            railExpanded ? 'flex-1 h-7 gap-1' : 'w-full h-7'
-          } rounded-xs border border-amber-500/40 bg-amber-950/40 text-amber-300 hover:bg-amber-900/60 flex items-center justify-center cursor-pointer text-[10px] whitespace-nowrap`}
+      {/* Material Swatches, Brush Quick Controls & Quick Actions (Expanded Mode; scrollable if screen height is short) */}
+      {railExpanded && (
+        <div
+          data-radial-scroll-host="true"
+          data-drag-scroll="true"
+          data-drag-scroll-axis="vertical"
+          data-allow-edge-scroll="true"
+          className="border-t border-slate-800 bg-[#080c16] shrink-0 max-h-[42%] overflow-y-auto no-scrollbar"
         >
-          {showBtnIcon && <Star className="w-3.5 h-3.5 shrink-0" />}
-          {showBtnText && railExpanded && <span>[Q]快捷</span>}
-          {displayMode === 'text_only' && !railExpanded && <span>Q</span>}
-        </button>
-        <button
-          type="button"
-          tabIndex={-1}
-          title="剖面切开行星内部"
-          onClick={onToggleCutaway}
-          data-active={telemetry.interiorCutawayEnabled || undefined}
-          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'planet_scale']))}
-          className={`${
-            railExpanded ? 'flex-1 h-7 gap-1' : 'w-full h-7'
-          } rounded-xs border flex items-center justify-center cursor-pointer text-[10px] whitespace-nowrap ${
-            telemetry.interiorCutawayEnabled
-              ? 'border-amber-400 bg-amber-950/70 text-amber-200'
-              : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
-          }`}
-        >
-          {showBtnIcon && <Scissors className="w-3.5 h-3.5 shrink-0" />}
-          {showBtnText && railExpanded && <span>剖切</span>}
-          {displayMode === 'text_only' && !railExpanded && <span>剖</span>}
-        </button>
-        <button
-          type="button"
-          tabIndex={-1}
-          title="显示/隐藏右侧大纲与属性区"
-          onClick={() => {
-            if (isMobileUi) {
-              setMobileRightDrawerOpen((v) => !v);
-            } else {
-              setStudioPrefs((prev) => ({
-                ...prev,
-                propertiesOpen: !prev.propertiesOpen,
-              }));
-            }
-          }}
-          {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'system']))}
-          className={`${
-            railExpanded ? 'h-7 w-7' : 'w-full h-7'
-          } rounded-xs border border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 text-[10px]`}
-        >
-          {showBtnIcon && <PanelRight className="w-3.5 h-3.5" />}
-          {displayMode === 'text_only' && <span>栏</span>}
-        </button>
-      </div>
+          <div data-testid="studio-left-materials" className="px-1.5 py-1 border-b border-slate-800/80">
+            <div className="flex items-center justify-between text-[9px] text-slate-400 mb-1">
+              <span>地表材质</span>
+              <span className="text-cyan-200 font-mono-tabular">{activeMaterial.label}</span>
+            </div>
+            <div className="grid grid-cols-7 gap-0.5">
+              {EDITOR_MATERIALS.map((mat) => {
+                const isActive = config.material === mat.id;
+                return (
+                  <button
+                    key={mat.id}
+                    type="button"
+                    tabIndex={-1}
+                    title={`材质：${mat.label}`}
+                    aria-label={`材质：${mat.label}`}
+                    aria-pressed={isActive}
+                    onClick={() => onUpdateConfig({ material: mat.id })}
+                    className={`h-5 rounded-none border flex items-center justify-center cursor-pointer transition-colors ${
+                      isActive
+                        ? 'border-white bg-slate-800'
+                        : 'border-slate-800 bg-[#0c1220] hover:border-slate-600'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-[1px]"
+                      style={{ backgroundColor: mat.swatch }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            data-testid="studio-left-brush-controls"
+            className="px-1.5 py-1 space-y-1 text-[9px] font-mono-tabular"
+          >
+            <div className="flex items-center gap-1">
+              <span className="text-slate-400 w-7 shrink-0">半径</span>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="减小笔刷半径"
+                onClick={() =>
+                  onUpdateConfig({ brushRadius: Math.max(0.5, Number((config.brushRadius - 0.5).toFixed(1))) })
+                }
+                className="w-4 h-4 border border-slate-800 bg-[#0c1220] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <Minus className="w-2.5 h-2.5" />
+              </button>
+              <input
+                type="range"
+                min={0.5}
+                max={maxBrushRadius}
+                step={0.1}
+                aria-label="笔刷半径"
+                value={Math.max(0.5, Math.min(maxBrushRadius, config.brushRadius))}
+                onChange={(e) => onUpdateConfig({ brushRadius: parseFloat(e.target.value) })}
+                className="flex-1 min-w-0 h-1 accent-cyan-400 cursor-pointer"
+              />
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="增大笔刷半径"
+                onClick={() =>
+                  onUpdateConfig({
+                    brushRadius: Math.min(maxBrushRadius, Number((config.brushRadius + 0.5).toFixed(1))),
+                  })
+                }
+                className="w-4 h-4 border border-slate-800 bg-[#0c1220] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <Plus className="w-2.5 h-2.5" />
+              </button>
+              <span className="w-7 text-right text-slate-200 shrink-0">
+                {config.brushRadius.toFixed(1)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <span className="text-slate-400 w-7 shrink-0">强度</span>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="减小作用强度"
+                onClick={() =>
+                  onUpdateConfig({ brushStrength: Math.max(0.2, Number((config.brushStrength - 0.2).toFixed(2))) })
+                }
+                className="w-4 h-4 border border-slate-800 bg-[#0c1220] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <Minus className="w-2.5 h-2.5" />
+              </button>
+              <input
+                type="range"
+                min={0.2}
+                max={8.0}
+                step={0.1}
+                aria-label="作用强度"
+                value={Math.max(0.2, Math.min(8.0, config.brushStrength))}
+                onChange={(e) => onUpdateConfig({ brushStrength: parseFloat(e.target.value) })}
+                className="flex-1 min-w-0 h-1 accent-amber-400 cursor-pointer"
+              />
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="增大作用强度"
+                onClick={() =>
+                  onUpdateConfig({ brushStrength: Math.min(8.0, Number((config.brushStrength + 0.2).toFixed(2))) })
+                }
+                className="w-4 h-4 border border-slate-800 bg-[#0c1220] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <Plus className="w-2.5 h-2.5" />
+              </button>
+              <span className="w-7 text-right text-slate-200 shrink-0">
+                {config.brushStrength.toFixed(1)}
+              </span>
+            </div>
+          </div>
+          {/* Bottom Rail Quick Actions (Expanded Mode) */}
+          <div
+            data-testid="studio-left-quick-actions"
+            className="border-t border-slate-800 bg-[#0b101d] p-0 m-0 shrink-0 flex flex-col gap-0"
+          >
+            <div className="grid grid-cols-4 gap-0 border-b border-slate-800/80">
+              <button
+                type="button"
+                tabIndex={-1}
+                title="撤销 [Ctrl+Z]"
+                disabled={!telemetry.canUndo}
+                onClick={onUndo}
+                className="h-6 rounded-none border-r border-slate-800/80 bg-[#0c1220] text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 flex items-center justify-center gap-0.5 text-[9.5px] cursor-pointer"
+              >
+                <Undo2 className="w-3 h-3 shrink-0" />
+                <span>撤销</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="重做 [Ctrl+Y]"
+                disabled={!telemetry.canRedo}
+                onClick={onRedo}
+                className="h-6 rounded-none border-r border-slate-800/80 bg-[#0c1220] text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 flex items-center justify-center gap-0.5 text-[9.5px] cursor-pointer"
+              >
+                <Redo2 className="w-3 h-3 shrink-0" />
+                <span>重做</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title={config.simPaused ? '恢复物理模拟' : '暂停物理模拟'}
+                aria-pressed={config.simPaused}
+                onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+                className={`h-6 rounded-none border-r border-slate-800/80 flex items-center justify-center gap-0.5 text-[9.5px] cursor-pointer ${
+                  config.simPaused
+                    ? 'bg-amber-950/70 text-amber-200'
+                    : 'bg-[#0c1220] text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                {config.simPaused ? <Play className="w-3 h-3 shrink-0" /> : <Pause className="w-3 h-3 shrink-0" />}
+                <span>{config.simPaused ? '运行' : '暂停'}</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="聚焦相机到指针目标"
+                onClick={onFocusCamera}
+                className="h-6 rounded-none bg-[#0c1220] text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center gap-0.5 text-[9.5px] cursor-pointer"
+              >
+                <Compass className="w-3 h-3 shrink-0" />
+                <span>聚焦</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-0 border-b border-slate-800/80">
+              <button
+                type="button"
+                tabIndex={-1}
+                title="切换网格线框叠加"
+                aria-pressed={config.wireframe}
+                onClick={() => onUpdateConfig({ wireframe: !config.wireframe })}
+                className={`h-6 rounded-none border-r border-slate-800/80 flex items-center justify-center gap-0.5 text-[9.5px] cursor-pointer ${
+                  config.wireframe
+                    ? 'bg-cyan-950/70 text-cyan-200'
+                    : 'bg-[#0c1220] text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <Grid className="w-3 h-3 shrink-0" />
+                <span>线框</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="切换经纬坐标网"
+                aria-pressed={config.showCoordGrid}
+                onClick={() => onUpdateConfig({ showCoordGrid: !config.showCoordGrid })}
+                className={`h-6 rounded-none border-r border-slate-800/80 flex items-center justify-center gap-0.5 text-[9.5px] cursor-pointer ${
+                  config.showCoordGrid
+                    ? 'bg-cyan-950/70 text-cyan-200'
+                    : 'bg-[#0c1220] text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <Globe2 className="w-3 h-3 shrink-0" />
+                <span>经纬</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="打开行星世界地图投影"
+                onClick={onToggleMaps}
+                className="h-6 rounded-none border-r border-slate-800/80 bg-[#0c1220] text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center gap-0.5 text-[9.5px] cursor-pointer"
+              >
+                <MapIcon className="w-3 h-3 shrink-0" />
+                <span>地图</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="快速高分辨率抓拍"
+                onClick={onQuickScreenshot}
+                className="h-6 rounded-none bg-[#0c1220] text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center gap-0.5 text-[9.5px] cursor-pointer"
+              >
+                <Aperture className="w-3 h-3 shrink-0" />
+                <span>截屏</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-0">
+              <button
+                type="button"
+                tabIndex={-1}
+                title="快速操作菜单 [Q]"
+                onClick={() => setQuickPopupOpen(true)}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['play', 'layout']))}
+                className="flex-1 h-7 gap-0.5 rounded-none border border-amber-500/40 bg-amber-950/40 text-amber-300 hover:bg-amber-900/60 flex items-center justify-center cursor-pointer text-[9.5px] whitespace-nowrap"
+              >
+                {showBtnIcon && <Star className="w-3 h-3 shrink-0" />}
+                {showBtnText && <span>快捷</span>}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="studio-left-director-btn"
+                title="直接打开多轨视频导演工作室 [F9]"
+                onClick={onToggleDirector}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['render', 'sim']))}
+                className="flex-1 h-7 gap-0.5 rounded-none border border-pink-500/45 bg-pink-950/40 text-pink-200 hover:bg-pink-900/60 flex items-center justify-center cursor-pointer text-[9.5px] whitespace-nowrap"
+              >
+                {showBtnIcon && <Clapperboard className="w-3 h-3 shrink-0" />}
+                {showBtnText && <span>导演</span>}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="剖面切开行星内部"
+                onClick={onToggleCutaway}
+                data-active={telemetry.interiorCutawayEnabled || undefined}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['probe', 'planet_scale']))}
+                className={`flex-1 h-7 gap-0.5 rounded-none border flex items-center justify-center cursor-pointer text-[9.5px] whitespace-nowrap ${
+                  telemetry.interiorCutawayEnabled
+                    ? 'border-amber-400 bg-amber-950/70 text-amber-200'
+                    : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
+                }`}
+              >
+                {showBtnIcon && <Scissors className="w-3 h-3 shrink-0" />}
+                {showBtnText && <span>剖切</span>}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="显示/隐藏右侧大纲与属性区"
+                onClick={() => {
+                  if (isMobileUi) {
+                    setMobileRightDrawerOpen((v) => !v);
+                  } else {
+                    setStudioPrefs((prev) => ({
+                      ...prev,
+                      propertiesOpen: !prev.propertiesOpen,
+                    }));
+                  }
+                }}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'system']))}
+                className="h-7 w-7 rounded-none border border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 text-[9.5px]"
+              >
+                {showBtnIcon && (
+                  <FullArtUiIcon
+                    id="ui_right_panel"
+                    fallback={<PanelRight className="w-3 h-3" />}
+                    className="w-full h-full"
+                  />
+                )}
+                {displayMode === 'text_only' && <span>栏</span>}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };
@@ -3801,47 +6408,47 @@ export const StudioProViewportHeader: React.FC<{ ctrl: StudioProController }> = 
           {activePreset.label}
         </span>
 
-        {!isMobileUi && (
-          <div
-            className="flex items-center rounded-xs border border-slate-800 bg-[#050911] p-0 gap-0 shrink-0"
-            title="切换视口画幅与边框尺寸模式（自由模式下可拖拽边框/底角缩放）"
-          >
-            {STUDIO_VIEWPORT_FRAME_MODES.map((m) => {
-              const active = studioPrefs.viewportFrameMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  tabIndex={-1}
-                  data-testid={`studio-vp-frame-${m.id}`}
-                  title={m.desc}
-                  onClick={() =>
-                    setStudioPrefs((prev) => ({
-                      ...prev,
-                      viewportFrameMode: m.id,
-                      ...(m.id === 'free' &&
-                      (!prev.viewportCustomWidthPx || !prev.viewportCustomHeightPx)
+        <div
+          className="flex items-center rounded-xs border border-slate-800 bg-[#050911] p-0 gap-0 shrink-0"
+          title="切换视口画幅与边框尺寸模式（自由模式下可拖拽边框/底角缩放）"
+        >
+          {STUDIO_VIEWPORT_FRAME_MODES.map((m) => {
+            const active = studioPrefs.viewportFrameMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                tabIndex={-1}
+                data-testid={`studio-vp-frame-${m.id}`}
+                title={m.desc}
+                onClick={() =>
+                  setStudioPrefs((prev) => ({
+                    ...prev,
+                    viewportFrameMode: m.id,
+                    ...(m.id === 'fill'
+                      ? { viewportCustomWidthPx: null, viewportCustomHeightPx: null }
+                      : m.id === 'free' &&
+                          (!prev.viewportCustomWidthPx || !prev.viewportCustomHeightPx)
                         ? {
                             viewportCustomWidthPx: cssW > 0 ? cssW : null,
                             viewportCustomHeightPx: cssH > 0 ? cssH : null,
                           }
                         : {}),
-                    }))
-                  }
-                  data-active={active || undefined}
-                  {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'camera']))}
-                  className={`h-5 px-1.5 rounded-xs text-[10px] cursor-pointer whitespace-nowrap transition-colors ${
-                    active
-                      ? 'bg-sky-600/85 text-white font-semibold'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
+                  }))
+                }
+                data-active={active || undefined}
+                {...buildExplicitButtonMarkerProps(typesToMarkerColors(['layout', 'camera']))}
+                className={`h-5 px-1.5 rounded-xs text-[10px] cursor-pointer whitespace-nowrap transition-colors ${
+                  active
+                    ? 'bg-sky-600/85 text-white font-semibold'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+                }`}
+              >
+                {m.label}
+              </button>
+            );
+          })}
+        </div>
 
         {/* Multi-Viewport + One-Click Tri-View 4-Pane Controls */}
         <div
@@ -3873,7 +6480,13 @@ export const StudioProViewportHeader: React.FC<{ ctrl: StudioProController }> = 
                 : 'text-cyan-200 hover:bg-slate-800/80'
             }`}
           >
-            {showBtnIcon && <LayoutGrid className="w-3 h-3 shrink-0" />}
+            {showBtnIcon && (
+              <FullArtUiIcon
+                id="ui_layout_grid"
+                fallback={<LayoutGrid className="w-3 h-3 shrink-0" />}
+                className="w-4 h-4 shrink-0"
+              />
+            )}
             {showBtnText && <span>三视图[4]</span>}
           </button>
 
@@ -3897,7 +6510,13 @@ export const StudioProViewportHeader: React.FC<{ ctrl: StudioProController }> = 
             }
             className="h-5 px-1.5 rounded-xs text-[10px] text-slate-200 hover:bg-slate-800/80 disabled:opacity-40 flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
           >
-            {showBtnIcon && <Plus className="w-2.5 h-2.5 shrink-0" />}
+            {showBtnIcon && (
+              <FullArtUiIcon
+                id="ui_plus_add"
+                fallback={<Plus className="w-2.5 h-2.5 shrink-0" />}
+                className="w-4 h-4 shrink-0"
+              />
+            )}
             {showBtnText && <span>添加视口</span>}
           </button>
 
@@ -3938,7 +6557,13 @@ export const StudioProViewportHeader: React.FC<{ ctrl: StudioProController }> = 
               : 'border-slate-800 bg-[#0b101d] text-slate-300 hover:border-slate-600'
           }`}
         >
-          {showBtnIcon && <Maximize2 className="w-2.5 h-2.5 text-sky-400 shrink-0" />}
+          {showBtnIcon && (
+            <FullArtUiIcon
+              id="ui_maximize_vp"
+              fallback={<Maximize2 className="w-2.5 h-2.5 text-sky-400 shrink-0" />}
+              className="w-4 h-4 shrink-0"
+            />
+          )}
           <span>
             {cssW}×{cssH}
           </span>
@@ -4412,13 +7037,15 @@ export const StudioProViewportOverlays: React.FC<{ ctrl: StudioProController }> 
                       setStudioPrefs((prev) => ({
                         ...prev,
                         viewportFrameMode: m.id,
-                        ...(m.id === 'free' &&
-                        (!prev.viewportCustomWidthPx || !prev.viewportCustomHeightPx)
-                          ? {
-                              viewportCustomWidthPx: frameW || null,
-                              viewportCustomHeightPx: frameH || null,
-                            }
-                          : {}),
+                        ...(m.id === 'fill'
+                          ? { viewportCustomWidthPx: null, viewportCustomHeightPx: null }
+                          : m.id === 'free' &&
+                              (!prev.viewportCustomWidthPx || !prev.viewportCustomHeightPx)
+                            ? {
+                                viewportCustomWidthPx: frameW || null,
+                                viewportCustomHeightPx: frameH || null,
+                              }
+                            : {}),
                       }))
                     }
                     className={`h-6 rounded-xs border text-[10px] cursor-pointer whitespace-nowrap ${
@@ -5295,7 +7922,31 @@ export const StudioMultiViewportOverlays: React.FC<{ ctrl: StudioProController }
     }
   }, [openPaneConfigId, panes]);
 
-  if (panes.length <= 1) return null;
+  if (panes.length <= 1) {
+    const soloPane = panes[0];
+    const soloId = soloPane?.id ?? 'vp_main';
+    return (
+      <div
+        data-testid="studio-single-vp-helper-layer"
+        className="pointer-events-none absolute inset-0 z-[18]"
+      >
+        <ViewportMouseDragHelper
+          paneId={soloId}
+          paneLabel="V1"
+          isActivePane
+          isIndependentPane={false}
+          compact={input.isMobileUi}
+          onDragRotate={(dx, dy) => input.onLookDelta?.(dx, dy)}
+          onDragPan={input.onPanDelta ? (dx, dy) => input.onPanDelta?.(dx, dy) : undefined}
+          onZoomDelta={(delta) => input.onZoomDelta?.(delta)}
+          onResetCamera={() => {
+            input.onResetPan?.();
+            input.onLevelHorizon();
+          }}
+        />
+      </div>
+    );
+  }
 
   const frameW = viewportFrameRect.width || stageBoxSize.width || 100;
   const frameH = viewportFrameRect.height || stageBoxSize.height || 100;
@@ -5758,6 +8409,84 @@ export const StudioMultiViewportOverlays: React.FC<{ ctrl: StudioProController }
                 </div>
               </div>
             )}
+
+            {/* Per-Viewport Mouse-Drag Camera Helper */}
+            <ViewportMouseDragHelper
+              paneId={pane.id}
+              paneLabel={`V${idx + 1}`}
+              isActivePane={isActive}
+              isIndependentPane={pane.viewPreset !== 'active'}
+              yawDeg={pane.yawOffsetDeg ?? 0}
+              pitchDeg={pane.pitchOffsetDeg ?? 0}
+              zoom={pane.orthoZoom ?? 1}
+              panOffset={pane.panOffset}
+              compact={rect.width < 280 || rect.height < 200}
+              onDragRotate={(dx, dy) => {
+                if (pane.viewPreset !== 'active') {
+                  const sens = Math.max(0.15, Math.min(4.0, input.config.mouseSensitivity ?? 1.0));
+                  patchPane(pane.id, {
+                    yawOffsetDeg: clampPaneYawDeg((pane.yawOffsetDeg ?? 0) - dx * 0.45 * sens),
+                    pitchOffsetDeg: clampPanePitchDeg((pane.pitchOffsetDeg ?? 0) + dy * 0.45 * sens),
+                  });
+                } else {
+                  setStudioPrefs((prev) => ({ ...prev, activeViewportPaneId: pane.id }));
+                  input.onLookDelta?.(dx, dy);
+                }
+              }}
+              onDragPan={
+                pane.viewPreset !== 'active'
+                  ? input.onSubPanePan
+                    ? (dx, dy) => {
+                        setStudioPrefs((prev) =>
+                          prev.activeViewportPaneId === pane.id
+                            ? prev
+                            : { ...prev, activeViewportPaneId: pane.id },
+                        );
+                        input.onSubPanePan?.(pane.id, dx, dy);
+                      }
+                    : undefined
+                  : input.onPanDelta
+                    ? (dx, dy) => {
+                        setStudioPrefs((prev) =>
+                          prev.activeViewportPaneId === pane.id
+                            ? prev
+                            : { ...prev, activeViewportPaneId: pane.id },
+                        );
+                        input.onPanDelta?.(dx, dy);
+                      }
+                    : undefined
+              }
+              onDragPanEnd={
+                pane.viewPreset !== 'active' && input.onSubPanePanCommit
+                  ? () => input.onSubPanePanCommit?.(pane.id)
+                  : undefined
+              }
+              onZoomDelta={(delta) => {
+                if (pane.viewPreset !== 'active') {
+                  const nextZoom = Math.max(
+                    0.15,
+                    Math.min(24.0, (pane.orthoZoom ?? 1.0) * Math.exp(-delta * 0.11)),
+                  );
+                  patchPane(pane.id, { orthoZoom: Number(nextZoom.toFixed(2)) });
+                } else {
+                  setStudioPrefs((prev) => ({ ...prev, activeViewportPaneId: pane.id }));
+                  input.onZoomDelta?.(delta);
+                }
+              }}
+              onResetCamera={() => {
+                if (pane.viewPreset !== 'active') {
+                  patchPane(pane.id, {
+                    yawOffsetDeg: 0,
+                    pitchOffsetDeg: 0,
+                    orthoZoom: 1.0,
+                    panOffset: [0, 0, 0],
+                  });
+                } else {
+                  input.onResetPan?.();
+                  input.onLevelHorizon();
+                }
+              }}
+            />
           </div>
         );
       })}

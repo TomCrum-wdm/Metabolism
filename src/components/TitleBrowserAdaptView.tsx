@@ -23,6 +23,14 @@ import {
   resolveUiZoomMode,
   UiZoomMode,
 } from '../engine/browserAdapt';
+import {
+  DEFAULT_RADIAL_LAYER_SLOT_COUNTS,
+  MAX_RADIAL_SLOTS_PER_LAYER,
+  MIN_RADIAL_SLOTS_PER_LAYER,
+  normalizeRadialLayerCount,
+  normalizeRadialLayerSlotCounts,
+  RADIAL_LAYOUT_PRESETS,
+} from '../engine/radialMenu';
 import { useAppUpdate } from '../pwa/useAppUpdate';
 import { NumericCadInput } from './NumericCadInput';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -739,6 +747,218 @@ export const TitleBrowserAdaptView: React.FC<TitleBrowserAdaptViewProps> = ({
             </div>
           </div>
         </div>
+
+        {(() => {
+          const layerCount = normalizeRadialLayerCount(adaptCfg.radialLayerCount);
+          const slotCounts = normalizeRadialLayerSlotCounts(adaptCfg.radialLayerSlotCounts);
+          const totalCap = slotCounts.slice(0, layerCount).reduce((sum, n) => sum + n, 0);
+          const updateLayerSlot = (layerIdx: number, nextVal: number) => {
+            const clamped = Math.max(
+              MIN_RADIAL_SLOTS_PER_LAYER,
+              Math.min(MAX_RADIAL_SLOTS_PER_LAYER, Math.round(nextVal)),
+            );
+            const nextTuple: [number, number, number, number] = [...slotCounts];
+            nextTuple[layerIdx] = clamped;
+            onPatchBrowserAdapt({ radialLayerSlotCounts: nextTuple });
+          };
+          return (
+            <div
+              data-scrub-section="05·多层环形"
+              data-testid="title-browser-radial-config"
+              className={`rounded-xs border p-3 space-y-3 ${
+                isLight ? 'border-slate-300 bg-slate-50' : 'border-slate-800 bg-[#070b14]'
+              }`}
+            >
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 pb-2 border-b ${
+                  isLight ? 'border-slate-200' : 'border-slate-800/80'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-cyan-400/60 bg-cyan-950/80 text-cyan-200 shadow-xs shrink-0"
+                  >
+                    05
+                  </span>
+                  <div>
+                    <span className={`text-xs font-semibold block ${isLight ? 'text-cyan-800' : 'text-cyan-200'}`}>
+                      多层全功能环形菜单层数与小按钮密度
+                    </span>
+                    <span className={`text-[11px] block mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                      自定义 1~4 层同心圆环与每层 4~24 个小按钮，备份全部工具、面板、视角与系统设置
+                    </span>
+                  </div>
+                </div>
+                <span className={`font-mono-tabular text-xs font-semibold ${isLight ? 'text-cyan-800' : 'text-cyan-300'}`}>
+                  {layerCount} 层 · 每页 {totalCap} 格
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="title-radial-mode-concentric"
+                  onClick={() => onPatchBrowserAdapt({ radialMenuMode: 'concentric_rings' })}
+                  className={`p-2 rounded-xs border text-left cursor-pointer transition-colors ${
+                    adaptCfg.radialMenuMode !== 'fisheye_cluster'
+                      ? isLight
+                        ? 'border-sky-600 bg-sky-50 text-sky-950'
+                        : 'border-sky-400 bg-sky-950/60 text-sky-100'
+                      : isLight
+                        ? 'border-slate-300 bg-white text-slate-800 hover:border-sky-500'
+                        : 'border-slate-700 bg-[#0b111e] text-slate-300 hover:border-sky-400'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">模式 1 · 同心扇环分层</div>
+                  <div className={`text-[10.5px] mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                    经典多环扇区分层布局，松手立即执行当前指向扇区
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  data-testid="title-radial-mode-fisheye"
+                  onClick={() => onPatchBrowserAdapt({ radialMenuMode: 'fisheye_cluster' })}
+                  className={`p-2 rounded-xs border text-left cursor-pointer transition-colors ${
+                    adaptCfg.radialMenuMode === 'fisheye_cluster'
+                      ? isLight
+                        ? 'border-cyan-600 bg-cyan-50 text-cyan-950'
+                        : 'border-cyan-400 bg-cyan-950/65 text-cyan-100'
+                      : isLight
+                        ? 'border-slate-300 bg-white text-slate-800 hover:border-cyan-500'
+                        : 'border-slate-700 bg-[#0b111e] text-slate-300 hover:border-cyan-400'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">模式 2 · 六边形蜂窝纯图标（默认）</div>
+                  <div className={`text-[10.5px] mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                    无缝六边形蜂窝排列、反色防遮挡与多级提示；旁边独立六边形放大框仅显示鼠标临近一圈按钮，互不重叠
+                  </div>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={`text-xs ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>蜂窝级数</span>
+                  {Array.from({ length: 8 }, (_, i) => i + 1).map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      data-testid={`title-radial-layers-${cnt}`}
+                      onClick={() => onPatchBrowserAdapt({ radialLayerCount: cnt })}
+                      className={`h-7 px-2 rounded-xs border font-mono-tabular text-xs cursor-pointer ${
+                        layerCount === cnt
+                          ? isLight
+                            ? 'border-cyan-600 bg-cyan-600 text-white font-semibold'
+                            : 'border-cyan-400 bg-cyan-950/80 text-cyan-100 font-semibold'
+                          : isLight
+                            ? 'border-slate-300 bg-white text-slate-800 hover:border-cyan-600'
+                            : 'border-slate-700 bg-[#0b111e] text-slate-300 hover:border-cyan-400'
+                      }`}
+                    >
+                      {cnt}级
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1">
+                  {RADIAL_LAYOUT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        onPatchBrowserAdapt({
+                          radialLayerCount: preset.layerCount,
+                          radialLayerSlotCounts: [...preset.slotCounts],
+                        })
+                      }
+                      className={`h-6 px-2 rounded-xs border text-[10.5px] cursor-pointer whitespace-nowrap ${
+                        layerCount === preset.layerCount &&
+                        preset.slotCounts.slice(0, layerCount).every((n, i) => slotCounts[i] === n)
+                          ? isLight
+                            ? 'border-cyan-600 bg-cyan-100 text-cyan-900 font-semibold'
+                            : 'border-cyan-400 bg-cyan-950/70 text-cyan-100 font-semibold'
+                          : isLight
+                            ? 'border-slate-300 bg-white text-slate-800 hover:border-cyan-600'
+                            : 'border-slate-700 bg-[#0b111e] text-slate-300 hover:border-cyan-400'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPatchBrowserAdapt({
+                        radialLayerCount: DEFAULT_BROWSER_ADAPT_CONFIG.radialLayerCount,
+                        radialLayerSlotCounts: [...DEFAULT_RADIAL_LAYER_SLOT_COUNTS],
+                      })
+                    }
+                    className={`h-6 px-2 rounded-xs border text-[10.5px] cursor-pointer whitespace-nowrap ${
+                      isLight
+                        ? 'border-slate-300 bg-white text-slate-800 hover:border-amber-600'
+                        : 'border-slate-700 bg-[#0b111e] text-slate-300 hover:border-amber-400'
+                    }`}
+                  >
+                    默认3层
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                {[0, 1, 2, 3].map((idx) => {
+                  const enabled = idx < layerCount;
+                  const val = slotCounts[idx];
+                  const labels = ['第1层 内环', '第2层 中环', '第3层 外环', '第4层 扩展'];
+                  return (
+                    <div
+                      key={idx}
+                      className={`rounded-xs border px-2 py-1.5 flex items-center justify-between gap-1 ${
+                        enabled
+                          ? isLight
+                            ? 'border-slate-300 bg-white text-slate-900'
+                            : 'border-slate-700 bg-[#0b111e] text-slate-200'
+                          : isLight
+                            ? 'border-slate-200 bg-slate-100 text-slate-400 opacity-60'
+                            : 'border-slate-800 bg-[#050810] text-slate-600 opacity-55'
+                      }`}
+                    >
+                      <span className="text-[10.5px] truncate">{labels[idx]}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={!enabled || val <= MIN_RADIAL_SLOTS_PER_LAYER}
+                          onClick={() => updateLayerSlot(idx, val - 1)}
+                          className={`w-5 h-5 rounded-xs border font-mono-tabular text-xs cursor-pointer disabled:opacity-35 ${
+                            isLight
+                              ? 'border-slate-300 bg-slate-50 text-slate-900 hover:border-cyan-600'
+                              : 'border-slate-700 bg-[#070b14] text-slate-200 hover:border-cyan-400'
+                          }`}
+                        >
+                          -
+                        </button>
+                        <span className={`w-5 text-center font-mono-tabular font-semibold ${isLight ? 'text-cyan-800' : 'text-cyan-300'}`}>
+                          {val}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!enabled || val >= MAX_RADIAL_SLOTS_PER_LAYER}
+                          onClick={() => updateLayerSlot(idx, val + 1)}
+                          className={`w-5 h-5 rounded-xs border font-mono-tabular text-xs cursor-pointer disabled:opacity-35 ${
+                            isLight
+                              ? 'border-slate-300 bg-slate-50 text-slate-900 hover:border-cyan-600'
+                              : 'border-slate-700 bg-[#070b14] text-slate-200 hover:border-cyan-400'
+                          }`}
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

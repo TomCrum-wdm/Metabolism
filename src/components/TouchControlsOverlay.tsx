@@ -31,6 +31,7 @@ import {
 } from '../engine/inputDevices';
 import { normalizeStickVector } from '../engine/stickCameraControl';
 import { CameraMode } from '../engine/webgpuScene';
+import { CameraHelperFrame, useHelperLayoutState } from './CameraHelperWidgets';
 
 interface TouchControlsOverlayProps {
   cameraMode: CameraMode;
@@ -206,16 +207,12 @@ const HybridZoomSlider: React.FC<HybridZoomSliderProps> = ({ onZoomDelta, compac
       }}
       title="点按 - / + 步进缩放，或按住左右拖动连续缩放"
       style={{ touchAction: 'none' }}
-      className={`relative h-10 rounded-sm border flex items-center justify-between px-1 select-none cursor-ew-resize transition-colors ${
-        compact ? 'w-28' : 'w-32'
-      } ${
-        dragging
-          ? 'border-cyan-400 bg-cyan-950/75 shadow-[0_0_12px_rgba(34,211,238,0.25)]'
-          : 'border-slate-700/85 bg-[#090d18]/88 hover:border-cyan-400/70'
-      }`}
+      className={`relative h-7 rounded-none border-0 bg-transparent flex items-center justify-between px-0 select-none cursor-ew-resize transition-opacity ${
+        compact ? 'w-20' : 'w-24'
+      } ${dragging ? 'opacity-100' : 'opacity-70 hover:opacity-100'}`}
     >
-      {/* Subtle center guide track */}
-      <div className="absolute left-3 right-3 h-1 rounded-full bg-slate-800/90 pointer-events-none" />
+      {/* Subtle center guide line */}
+      <div className="absolute left-2 right-2 h-px bg-white/30 pointer-events-none" />
 
       <button
         type="button"
@@ -233,21 +230,19 @@ const HybridZoomSlider: React.FC<HybridZoomSliderProps> = ({ onZoomDelta, compac
             onZoomDelta(2.2);
           }
         }}
-        className="relative z-10 w-7 h-7 rounded-xs flex items-center justify-center text-slate-200 hover:text-cyan-300 cursor-pointer"
+        className="relative z-10 w-5 h-5 flex items-center justify-center text-slate-100 hover:text-cyan-300 cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
       >
         <ZoomOut className="w-3.5 h-3.5" />
       </button>
 
       {/* Movable Shuttle Thumb */}
       <div
-        style={{ transform: `translateX(${thumbShiftPx}px)` }}
-        className={`relative z-10 w-7 h-6 rounded-xs border flex items-center justify-center pointer-events-none transition-transform duration-75 ${
-          dragging
-            ? 'border-cyan-200 bg-cyan-500/45 text-white'
-            : 'border-cyan-500/60 bg-slate-900/95 text-cyan-300'
+        style={{ transform: `translateX(${thumbShiftPx * 0.65}px)` }}
+        className={`relative z-10 w-5 h-4 flex items-center justify-center pointer-events-none transition-transform duration-75 ${
+          dragging ? 'text-cyan-100 scale-110' : 'text-cyan-300'
         }`}
       >
-        <span className="text-[9px] font-mono-tabular font-semibold leading-none">
+        <span className="text-[9px] font-mono-tabular font-semibold leading-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
           {dragging ? (thumbNorm > 0.05 ? '+' : thumbNorm < -0.05 ? '-' : '•') : 'Z'}
         </span>
       </div>
@@ -268,7 +263,7 @@ const HybridZoomSlider: React.FC<HybridZoomSliderProps> = ({ onZoomDelta, compac
             onZoomDelta(-2.2);
           }
         }}
-        className="relative z-10 w-7 h-7 rounded-xs flex items-center justify-center text-cyan-300 cursor-pointer"
+        className="relative z-10 w-5 h-5 flex items-center justify-center text-cyan-300 cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
       >
         <ZoomIn className="w-3.5 h-3.5" />
       </button>
@@ -444,24 +439,22 @@ const HybridOrthoAxisSlider: React.FC<HybridAxisSliderProps> = ({
       }}
       title={`点击 -${axis}/+${axis} 步进，或按住滑块左右拖动连续微调`}
       style={{ touchAction: 'none' }}
-      className={`relative h-8 rounded-sm border flex items-center justify-between px-1 select-none cursor-ew-resize transition-colors ${
-        compact ? 'w-28' : 'w-32'
-      } ${active ? theme.activeBorder : `bg-[#090d18]/88 ${theme.border}`}`}
+      className={`relative h-5 rounded-none border-0 bg-transparent flex items-center justify-between px-0 select-none cursor-ew-resize transition-opacity ${
+        compact ? 'w-22' : 'w-26'
+      } ${active ? 'opacity-100' : 'opacity-70 hover:opacity-100'}`}
     >
-      <div className="absolute left-3 right-3 h-0.5 rounded-full bg-slate-800 pointer-events-none" />
+      <div className="absolute left-2 right-2 h-px bg-white/25 pointer-events-none" />
 
       <span
         data-testid={`touch-xyz-minus-${axis}`}
-        className={`relative z-10 px-1 font-mono-tabular text-[10px] font-semibold pointer-events-none ${theme.text}`}
+        className={`relative z-10 px-0.5 font-mono-tabular text-[9px] font-semibold pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] ${theme.text}`}
       >
         -{axis}
       </span>
 
       <div
-        style={{ transform: `translateX(${thumbShiftPx}px)` }}
-        className={`relative z-10 min-w-[28px] h-5 px-1 rounded-xs border flex items-center justify-center font-mono-tabular text-[9.5px] font-semibold pointer-events-none transition-transform duration-75 ${
-          active && Math.abs(val) > 0.02 ? theme.thumb : theme.idleThumb
-        }`}
+        style={{ transform: `translateX(${thumbShiftPx * 0.65}px)` }}
+        className={`relative z-10 min-w-[20px] h-4 px-0.5 rounded-none border-0 flex items-center justify-center font-mono-tabular text-[9px] font-semibold pointer-events-none transition-transform duration-75 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] ${theme.text}`}
       >
         {active && Math.abs(val) > 0.02
           ? `${val > 0 ? '+' : ''}${val.toFixed(1)}`
@@ -470,7 +463,7 @@ const HybridOrthoAxisSlider: React.FC<HybridAxisSliderProps> = ({
 
       <span
         data-testid={`touch-xyz-plus-${axis}`}
-        className={`relative z-10 px-1 font-mono-tabular text-[10px] font-semibold pointer-events-none ${theme.text}`}
+        className={`relative z-10 px-0.5 font-mono-tabular text-[9px] font-semibold pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] ${theme.text}`}
       >
         +{axis}
       </span>
@@ -482,16 +475,12 @@ interface DetailSensitivityControlProps {
   value: number;
   onChange: (value: number) => void;
   compact?: boolean;
-  leftPositionClass: string;
-  bottomPositionClass: string;
 }
 
 const DetailSensitivityControl: React.FC<DetailSensitivityControlProps> = ({
   value,
   onChange,
   compact = false,
-  leftPositionClass,
-  bottomPositionClass,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
@@ -521,9 +510,9 @@ const DetailSensitivityControl: React.FC<DetailSensitivityControlProps> = ({
         if (e.button === 2) e.preventDefault();
       }}
       style={{ touchAction: 'none' }}
-      className={`pointer-events-auto absolute ${leftPositionClass} ${bottomPositionClass} ${
-        compact ? 'w-[100px] px-1.5 py-1' : 'w-[116px] px-2 py-1.5'
-      } rounded-lg border border-cyan-400/60 bg-[#06121a]/90 shadow-[0_0_14px_rgba(34,211,238,0.16)] flex flex-col gap-1 select-none`}
+      className={`relative ${
+        compact ? 'w-[86px] px-0 py-0' : 'w-[98px] px-0 py-0'
+      } rounded-none border-0 bg-transparent flex flex-col gap-0 select-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]`}
     >
       <div className="flex items-center justify-between gap-1">
         <span className="text-[9px] font-medium text-cyan-200/85 whitespace-nowrap">
@@ -573,7 +562,7 @@ const DetailSensitivityControl: React.FC<DetailSensitivityControlProps> = ({
             e.currentTarget.blur();
             onChange(stepDetailSensitivity(value, -1));
           }}
-          className="w-5 h-5 shrink-0 rounded-xs border border-cyan-500/45 bg-slate-900/90 hover:border-cyan-300 text-cyan-200 text-xs font-mono-tabular leading-none flex items-center justify-center cursor-pointer"
+          className="w-4 h-4 shrink-0 bg-transparent border-0 hover:text-white text-cyan-200 text-xs font-mono-tabular leading-none flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
         >
           -
         </button>
@@ -618,20 +607,20 @@ const DetailSensitivityControl: React.FC<DetailSensitivityControlProps> = ({
             setDragging(false);
           }}
           style={{ touchAction: 'none' }}
-          className="relative flex-1 h-5 flex items-center cursor-ew-resize"
+          className="relative flex-1 h-4 flex items-center cursor-ew-resize"
         >
-          <div className="w-full h-1.5 rounded-full bg-slate-800/95 overflow-hidden pointer-events-none">
+          <div className="w-full h-1 bg-white/20 overflow-hidden pointer-events-none">
             <div
               style={{ width: `${pct}%` }}
-              className="h-full bg-cyan-400/80 transition-[width] duration-75"
+              className="h-full bg-cyan-400/90 transition-[width] duration-75"
             />
           </div>
           <div
-            style={{ left: `calc(${pct}% - 5px)` }}
-            className={`absolute w-2.5 h-3.5 rounded-xs border pointer-events-none ${
+            style={{ left: `calc(${pct}% - 4px)` }}
+            className={`absolute w-2 h-3 pointer-events-none ${
               dragging
-                ? 'border-white bg-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.8)]'
-                : 'border-cyan-200 bg-cyan-500'
+                ? 'bg-cyan-200 shadow-[0_0_8px_rgba(34,211,238,0.9)]'
+                : 'bg-cyan-400'
             }`}
           />
         </div>
@@ -655,7 +644,7 @@ const DetailSensitivityControl: React.FC<DetailSensitivityControlProps> = ({
             e.currentTarget.blur();
             onChange(stepDetailSensitivity(value, 1));
           }}
-          className="w-5 h-5 shrink-0 rounded-xs border border-cyan-500/45 bg-slate-900/90 hover:border-cyan-300 text-cyan-200 text-xs font-mono-tabular leading-none flex items-center justify-center cursor-pointer"
+          className="w-4 h-4 shrink-0 bg-transparent border-0 hover:text-white text-cyan-200 text-xs font-mono-tabular leading-none flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
         >
           +
         </button>
@@ -703,8 +692,20 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     x: 0,
     y: 0,
   });
+  const [stickExpanded, setStickExpanded] = useState(false);
+  const stickPressOriginRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const [upHeld, setUpHeld] = useState(false);
   const [downHeld, setDownHeld] = useState(false);
+
+  const {
+    getPlacement,
+    setOffset,
+    toggleCollapsed,
+    resetOne,
+    resetAll,
+  } = useHelperLayoutState('terrasphere_touch_helpers_v1', {
+    nonPersistentCollapseIds: ['joystick'],
+  });
 
   const resolvedTouch = useMemo(
     () => resolveTouchConfig(touchOverlayConfig),
@@ -799,14 +800,45 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     : effectiveCompact
       ? 'left-3'
       : 'left-4';
-  const stickSizeClass = `${effectiveCompact ? 'w-22 h-22' : 'w-28 h-28'} ${stickEdgeClass}`;
+  const updateStickFromOrigin = useCallback(
+    (clientX: number, clientY: number, originX: number, originY: number) => {
+      const maxRadius = effectiveCompact ? 38 : 46;
+      let dx = clientX - originX;
+      let dy = clientY - originY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxRadius) {
+        const s = maxRadius / dist;
+        dx *= s;
+        dy *= s;
+      }
+      setKnobOffset({ x: dx, y: dy });
+      const sample = normalizeStickVector(dx / maxRadius, -dy / maxRadius, 0.06, 1.0);
+      onJoystickMove(sample.x, sample.y);
+    },
+    [effectiveCompact, onJoystickMove],
+  );
+
+  const releaseStickAndMaybeCollapse = useCallback(
+    (wasDrag: boolean) => {
+      activePointerId.current = null;
+      stickPressOriginRef.current = null;
+      setKnobOffset({ x: 0, y: 0 });
+      onJoystickMove(0, 0);
+      if (wasDrag) {
+        setStickExpanded(false);
+      }
+    },
+    [onJoystickMove],
+  );
+
+  const stickPadSizeClass = effectiveCompact ? 'w-22 h-22' : 'w-28 h-28';
   const clusterEdgeClass = leftHandedLayout
     ? effectiveCompact
-      ? 'left-3 items-start'
-      : 'left-4 items-start'
+      ? 'left-2 items-start'
+      : 'left-3 items-start'
     : effectiveCompact
-      ? 'right-3 items-end'
-      : 'right-4 items-end';
+      ? 'right-2 items-end'
+      : 'right-3 items-end';
 
   return (
     <div
@@ -821,223 +853,351 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
       }}
       className="fixed top-0 right-0 bottom-0 left-0 z-[15] pointer-events-none select-none"
     >
-      {/* Bottom-Left: Camera-Adaptive Virtual Analog Joystick */}
-      <div
-        ref={padRef}
-        data-testid="touch-joystick"
-        data-joystick-variant={stickProfile.variant}
-        data-no-context-menu="true"
-        data-radial-ignore="true"
-        onContextMenu={suppressContextMenu}
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          if (e.button === 2) {
-            e.preventDefault();
-            return;
-          }
-          if (activePointerId.current !== null) return;
-          activePointerId.current = e.pointerId;
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            // ignore capture failure
-          }
-          updateStickFromClient(e.clientX, e.clientY);
-        }}
-        onPointerMove={(e) => {
-          if (activePointerId.current !== e.pointerId) return;
-          e.stopPropagation();
-          updateStickFromClient(e.clientX, e.clientY);
-        }}
-        onPointerUp={(e) => {
-          if (activePointerId.current !== e.pointerId) return;
-          e.stopPropagation();
-          releaseStick();
-        }}
-        onPointerCancel={(e) => {
-          if (activePointerId.current !== e.pointerId) return;
-          releaseStick();
-        }}
-        onLostPointerCapture={(e) => {
-          if (activePointerId.current !== e.pointerId) return;
-          releaseStick();
-        }}
+      {/* Bottom-Left: Mini Button Virtual Joystick (expands only on click or drag) */}
+      <CameraHelperFrame
+        helperId="joystick"
+        label={stickProfile.shortTag}
+        accentHex={stickProfile.accentHex}
+        icon={<Compass className="w-3 h-3" />}
+        placement={getPlacement('joystick')}
+        onMoveOffset={(dx, dy) => setOffset('joystick', dx, dy)}
+        onToggleCollapse={() => toggleCollapsed('joystick')}
+        onResetOffset={() => resetOne('joystick')}
+        onResetAll={resetAll}
+        compact={effectiveCompact}
+        iconOnly
+        menuAlign={leftHandedLayout ? 'right' : 'left'}
+        className={`absolute ${stickEdgeClass} ${bottomOffset}`}
         style={{
-          touchAction: 'none',
-          backgroundColor: stickProfile.bgRgba,
           transform: `scale(${resolvedTouch.padScale})`,
           transformOrigin: leftHandedLayout ? 'bottom right' : 'bottom left',
         }}
-        className={`pointer-events-auto absolute ${stickSizeClass} ${bottomOffset} ${stickProfile.shellShapeClass} border ${stickProfile.borderClass} flex items-center justify-center transition-all`}
-        aria-label={`虚拟摇杆 (${stickProfile.shortTag})`}
       >
-        {/* Camera-Specific Guide Geometry */}
-        {stickProfile.guidePattern === 'compass' && (
-          <>
-            <div className="absolute inset-2.5 rounded-full border border-sky-400/25 pointer-events-none" />
-            <div className="w-px h-full bg-sky-500/20 absolute pointer-events-none" />
-            <div className="h-px w-full bg-sky-500/20 absolute pointer-events-none" />
-          </>
-        )}
-        {stickProfile.guidePattern === 'cross_wasd' && (
-          <>
-            <div className="absolute inset-3 rounded-full border border-dashed border-emerald-400/30 pointer-events-none" />
-            <div className="w-0.5 h-3/4 bg-emerald-400/30 absolute pointer-events-none" />
-            <div className="h-0.5 w-3/4 bg-emerald-400/30 absolute pointer-events-none" />
-          </>
-        )}
-        {stickProfile.guidePattern === 'meridian' && (
-          <>
-            <div className="absolute inset-2 rounded-full border border-indigo-400/35 pointer-events-none" />
-            <div className="absolute inset-x-4 inset-y-1.5 rounded-full border border-indigo-400/25 pointer-events-none" />
-            <div className="absolute inset-y-4 inset-x-1.5 rounded-full border border-indigo-400/25 pointer-events-none" />
-          </>
-        )}
-        {stickProfile.guidePattern === 'micro_grid' && (
-          <>
-            <div className="absolute inset-2.5 rounded-lg border border-cyan-400/35 pointer-events-none" />
-            <div className="absolute inset-6 rounded-sm border border-cyan-300/25 pointer-events-none" />
-            <div className="w-px h-full bg-cyan-400/25 absolute pointer-events-none" />
-            <div className="h-px w-full bg-cyan-400/25 absolute pointer-events-none" />
-          </>
-        )}
-        {stickProfile.guidePattern === 'thruster' && (
-          <>
-            <div className="absolute inset-2 rounded-xl border border-amber-400/35 rotate-45 pointer-events-none" />
-            <div className="w-px h-full bg-amber-400/25 absolute pointer-events-none" />
-            <div className="h-px w-full bg-amber-400/25 absolute pointer-events-none" />
-          </>
-        )}
-        {stickProfile.guidePattern === 'radar' && (
-          <>
-            <div className="absolute inset-2 rounded-full border border-pink-400/35 pointer-events-none" />
-            <div className="absolute inset-6 rounded-full border border-pink-400/30 pointer-events-none" />
-            <div className="w-px h-full bg-pink-400/25 absolute pointer-events-none" />
-            <div className="h-px w-full bg-pink-400/25 absolute pointer-events-none" />
-          </>
-        )}
-        {stickProfile.guidePattern === 'cinema' && (
-          <>
-            <div className="absolute inset-2.5 rounded-md border border-violet-400/35 pointer-events-none" />
-            <div className="w-px h-2/3 bg-violet-400/25 absolute pointer-events-none" />
-            <div className="h-px w-2/3 bg-violet-400/25 absolute pointer-events-none" />
-          </>
-        )}
-
-        {/* Camera Mode Badge Above Stick */}
-        <div
-          data-testid="touch-joystick-mode-badge"
-          style={{ borderColor: `${stickProfile.accentHex}66`, color: stickProfile.accentHex }}
-          className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.25 rounded-xs border bg-[#080d18]/90 text-[9px] font-mono-tabular whitespace-nowrap pointer-events-none shadow-sm"
-        >
-          {iconOnlyMode ? stickProfile.shortTag : `${stickProfile.shortTag} · ${stickProfile.axisHint}`}
-        </div>
-
-        {/* Thumb knob */}
-        <div
-          className={`w-10 h-10 ${stickProfile.knobShapeClass} border ${stickProfile.knobClass} pointer-events-none transition-colors`}
-          style={{
-            transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
-          }}
-        />
-      </div>
-
-      {/* Beside Left Joystick (Detail Precision Camera Only): Joystick Pan Sensitivity Control */}
-      {cameraMode === 'detail' && onChangeDetailJoystickSensitivity && (
-        <DetailSensitivityControl
-          value={detailJoystickSensitivity}
-          onChange={onChangeDetailJoystickSensitivity}
-          compact={isCompactMobile}
-          leftPositionClass={isCompactMobile ? 'left-[116px]' : 'left-[138px]'}
-          bottomPositionClass={bottomOffset}
-        />
-      )}
-
-      {/* Bottom-Right / Left-Handed Mirrored Action Cluster */}
-      <div
-        data-no-context-menu="true"
-        onContextMenu={suppressContextMenu}
-        className={`pointer-events-auto absolute ${clusterEdgeClass} ${bottomOffset} flex flex-col gap-1.5 max-w-[calc(100%-7.5rem)] transition-all`}
-        style={{
-          touchAction: 'none',
-          transform: `scale(${resolvedTouch.padScale})`,
-          transformOrigin: leftHandedLayout ? 'bottom left' : 'bottom right',
-        }}
-      >
-        {/* Dedicated Right-Thumb Look Trackpad */}
-        {onLookDelta && (
-          <div
-            data-testid="touch-look-pad"
+        {!stickExpanded ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="touch-joystick-mini-btn"
+            data-joystick-variant={stickProfile.variant}
             data-no-context-menu="true"
             data-radial-ignore="true"
-            aria-label="右拇指视角转向触控盘"
-            title="拖动此区域自由上下抬头/低头并左右转向"
-            onContextMenu={suppressContextMenu}
+            aria-label={`虚拟摇杆 (${stickProfile.shortTag})`}
+            title={`点击展开 / 按住直接拖动摇杆 (${stickProfile.shortTag})，右键/长按调整位置`}
             onPointerDown={(e) => {
               e.stopPropagation();
               if (e.button === 2) {
                 e.preventDefault();
                 return;
               }
-              if (lookPointerId.current !== null) return;
-              lookPointerId.current = e.pointerId;
-              lookLastPos.current = { x: e.clientX, y: e.clientY };
+              if (activePointerId.current !== null) return;
+              activePointerId.current = e.pointerId;
+              stickPressOriginRef.current = { x: e.clientX, y: e.clientY, moved: false };
               try {
                 e.currentTarget.setPointerCapture(e.pointerId);
               } catch {
                 // ignore
               }
-              setLookNub({ x: 0, y: 0, active: true });
             }}
             onPointerMove={(e) => {
-              if (lookPointerId.current !== e.pointerId) return;
+              const origin = stickPressOriginRef.current;
+              if (!origin || activePointerId.current !== e.pointerId) return;
               e.stopPropagation();
-              const dx = e.clientX - lookLastPos.current.x;
-              const dy = e.clientY - lookLastPos.current.y;
-              lookLastPos.current = { x: e.clientX, y: e.clientY };
-              onLookDelta(dx * 1.45, dy * 1.45);
-              setLookNub((prev) => ({
-                active: true,
-                x: Math.max(-18, Math.min(18, prev.x + dx * 0.4)),
-                y: Math.max(-14, Math.min(14, prev.y + dy * 0.4)),
-              }));
+              const dist = Math.hypot(e.clientX - origin.x, e.clientY - origin.y);
+              if (!origin.moved && dist >= 5) {
+                origin.moved = true;
+                setStickExpanded(true);
+              }
+              if (origin.moved) {
+                updateStickFromOrigin(e.clientX, e.clientY, origin.x, origin.y);
+              }
             }}
             onPointerUp={(e) => {
-              if (lookPointerId.current !== e.pointerId) return;
+              const origin = stickPressOriginRef.current;
+              if (!origin || activePointerId.current !== e.pointerId) return;
               e.stopPropagation();
-              releaseLookPad();
+              const wasDrag = origin.moved;
+              releaseStickAndMaybeCollapse(wasDrag);
+              if (!wasDrag) {
+                setStickExpanded(true);
+              }
             }}
-            onPointerCancel={(e) => {
-              if (lookPointerId.current !== e.pointerId) return;
-              releaseLookPad();
-            }}
-            onLostPointerCapture={(e) => {
-              if (lookPointerId.current !== e.pointerId) return;
-              releaseLookPad();
-            }}
-            style={{ touchAction: 'none' }}
-            className={`relative w-24 h-14 rounded-sm border flex flex-col items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
-              lookNub.active
-                ? 'border-cyan-400 bg-cyan-950/75'
-                : 'border-slate-700/80 bg-[#090d18]/78'
-            }`}
+            onPointerCancel={() => releaseStickAndMaybeCollapse(true)}
+            onLostPointerCapture={() => releaseStickAndMaybeCollapse(true)}
+            style={{ touchAction: 'none', color: stickProfile.accentHex }}
+            className="w-8 h-8 rounded-full border border-white/40 bg-slate-950/45 hover:bg-slate-900/70 flex items-center justify-center cursor-grab active:cursor-grabbing opacity-85 hover:opacity-100 transition-opacity shadow-md"
           >
-            <div className="w-px h-full bg-slate-700/35 absolute pointer-events-none" />
-            <div className="h-px w-full bg-slate-700/35 absolute pointer-events-none" />
+            <Compass className="w-4 h-4 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] pointer-events-none" />
+          </button>
+        ) : (
+          <div className="relative flex flex-col items-center gap-0.5">
+            {/* Compact Camera Mode Badge (shown only while expanded) */}
             <div
-              className="flex items-center gap-1 text-[10px] text-cyan-200/90 pointer-events-none"
-              style={{
-                transform: `translate(${lookNub.x}px, ${lookNub.y}px)`,
-              }}
+              data-testid="touch-joystick-mode-badge"
+              style={{ borderColor: `${stickProfile.accentHex}66`, color: stickProfile.accentHex }}
+              className="px-1 py-0 rounded-none bg-transparent text-[8px] leading-tight font-mono-tabular whitespace-nowrap pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
             >
-              <Eye className="w-3.5 h-3.5 shrink-0" />
-              {!iconOnlyMode && <span>转视角</span>}
+              {stickProfile.shortTag}
+            </div>
+
+            <div
+              ref={padRef}
+              data-testid="touch-joystick"
+              data-joystick-variant={stickProfile.variant}
+              data-no-context-menu="true"
+              data-radial-ignore="true"
+              onContextMenu={suppressContextMenu}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button === 2) {
+                  e.preventDefault();
+                  return;
+                }
+                if (activePointerId.current !== null) return;
+                activePointerId.current = e.pointerId;
+                stickPressOriginRef.current = { x: e.clientX, y: e.clientY, moved: false };
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore capture failure
+                }
+                updateStickFromClient(e.clientX, e.clientY);
+              }}
+              onPointerMove={(e) => {
+                if (activePointerId.current !== e.pointerId) return;
+                e.stopPropagation();
+                if (stickPressOriginRef.current) {
+                  stickPressOriginRef.current.moved = true;
+                }
+                updateStickFromClient(e.clientX, e.clientY);
+              }}
+              onPointerUp={(e) => {
+                if (activePointerId.current !== e.pointerId) return;
+                e.stopPropagation();
+                const wasDrag = stickPressOriginRef.current?.moved ?? false;
+                activePointerId.current = null;
+                stickPressOriginRef.current = null;
+                setKnobOffset({ x: 0, y: 0 });
+                onJoystickMove(0, 0);
+                // Tapping the expanded center collapses back to mini button
+                if (!wasDrag) {
+                  setStickExpanded(false);
+                }
+              }}
+              onPointerCancel={(e) => {
+                if (activePointerId.current !== e.pointerId) return;
+                releaseStick();
+              }}
+              onLostPointerCapture={(e) => {
+                if (activePointerId.current !== e.pointerId) return;
+                releaseStick();
+              }}
+              style={{
+                touchAction: 'none',
+                backgroundColor: stickProfile.bgRgba,
+              }}
+              className={`relative ${stickPadSizeClass} ${stickProfile.shellShapeClass} border ${stickProfile.borderClass} flex items-center justify-center transition-colors`}
+              aria-label={`虚拟摇杆 (${stickProfile.shortTag})`}
+            >
+              {/* Camera-Specific Guide Geometry */}
+              {stickProfile.guidePattern === 'compass' && (
+                <>
+                  <div className="absolute inset-2.5 rounded-full border border-sky-400/25 pointer-events-none" />
+                  <div className="w-px h-full bg-sky-500/20 absolute pointer-events-none" />
+                  <div className="h-px w-full bg-sky-500/20 absolute pointer-events-none" />
+                </>
+              )}
+              {stickProfile.guidePattern === 'cross_wasd' && (
+                <>
+                  <div className="absolute inset-3 rounded-full border border-dashed border-emerald-400/30 pointer-events-none" />
+                  <div className="w-0.5 h-3/4 bg-emerald-400/30 absolute pointer-events-none" />
+                  <div className="h-0.5 w-3/4 bg-emerald-400/30 absolute pointer-events-none" />
+                </>
+              )}
+              {stickProfile.guidePattern === 'meridian' && (
+                <>
+                  <div className="absolute inset-2 rounded-full border border-indigo-400/35 pointer-events-none" />
+                  <div className="absolute inset-x-4 inset-y-1.5 rounded-full border border-indigo-400/25 pointer-events-none" />
+                  <div className="absolute inset-y-4 inset-x-1.5 rounded-full border border-indigo-400/25 pointer-events-none" />
+                </>
+              )}
+              {stickProfile.guidePattern === 'micro_grid' && (
+                <>
+                  <div className="absolute inset-2.5 rounded-lg border border-cyan-400/35 pointer-events-none" />
+                  <div className="absolute inset-6 rounded-sm border border-cyan-300/25 pointer-events-none" />
+                  <div className="w-px h-full bg-cyan-400/25 absolute pointer-events-none" />
+                  <div className="h-px w-full bg-cyan-400/25 absolute pointer-events-none" />
+                </>
+              )}
+              {stickProfile.guidePattern === 'thruster' && (
+                <>
+                  <div className="absolute inset-2 rounded-xl border border-amber-400/35 rotate-45 pointer-events-none" />
+                  <div className="w-px h-full bg-amber-400/25 absolute pointer-events-none" />
+                  <div className="h-px w-full bg-amber-400/25 absolute pointer-events-none" />
+                </>
+              )}
+              {stickProfile.guidePattern === 'radar' && (
+                <>
+                  <div className="absolute inset-2 rounded-full border border-pink-400/35 pointer-events-none" />
+                  <div className="absolute inset-6 rounded-full border border-pink-400/30 pointer-events-none" />
+                  <div className="w-px h-full bg-pink-400/25 absolute pointer-events-none" />
+                  <div className="h-px w-full bg-pink-400/25 absolute pointer-events-none" />
+                </>
+              )}
+              {stickProfile.guidePattern === 'cinema' && (
+                <>
+                  <div className="absolute inset-2.5 rounded-md border border-violet-400/35 pointer-events-none" />
+                  <div className="w-px h-2/3 bg-violet-400/25 absolute pointer-events-none" />
+                  <div className="h-px w-2/3 bg-violet-400/25 absolute pointer-events-none" />
+                </>
+              )}
+
+              {/* Thumb knob */}
+              <div
+                className={`w-9 h-9 ${stickProfile.knobShapeClass} border ${stickProfile.knobClass} pointer-events-none transition-colors`}
+                style={{
+                  transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
+                }}
+              />
             </div>
           </div>
         )}
+      </CameraHelperFrame>
 
-        {/* Top Micro Row: Quick Orbit Unlock + Horizon Level + Tap/Drag Zoom Slider + Locomotion + Action Mode */}
-        <div className="flex flex-wrap items-center justify-end gap-1">
+      {/* Beside Left Joystick (Detail Precision Camera Only): Sensitivity Slider Helper */}
+      {cameraMode === 'detail' && onChangeDetailJoystickSensitivity && (
+        <CameraHelperFrame
+          helperId="detail_sens"
+          label="灵敏度"
+          accentHex="#22d3ee"
+          placement={getPlacement('detail_sens')}
+          onMoveOffset={(dx, dy) => setOffset('detail_sens', dx, dy)}
+          onToggleCollapse={() => toggleCollapsed('detail_sens')}
+          onResetOffset={() => resetOne('detail_sens')}
+          onResetAll={resetAll}
+          compact={isCompactMobile}
+          iconOnly
+          className={`absolute ${
+            isCompactMobile ? 'left-[52px]' : 'left-[60px]'
+          } ${bottomOffset}`}
+        >
+          <DetailSensitivityControl
+            value={detailJoystickSensitivity}
+            onChange={onChangeDetailJoystickSensitivity}
+            compact={isCompactMobile}
+          />
+        </CameraHelperFrame>
+      )}
+
+      {/* Bottom-Right / Left-Handed Mirrored Ultra-Compact Frameless Helper Stack */}
+      <div
+        data-no-context-menu="true"
+        onContextMenu={suppressContextMenu}
+        className={`pointer-events-none absolute ${clusterEdgeClass} ${bottomOffset} flex flex-col gap-0.5 max-w-[calc(100%-4rem)] transition-all`}
+        style={{
+          transform: `scale(${resolvedTouch.padScale})`,
+          transformOrigin: leftHandedLayout ? 'bottom left' : 'bottom right',
+        }}
+      >
+        {/* Dedicated Right-Thumb Look Trackpad Helper */}
+        {onLookDelta && (
+          <CameraHelperFrame
+            helperId="look_pad"
+            label="视角"
+            accentHex="#22d3ee"
+            icon={<Eye className="w-3 h-3" />}
+            placement={getPlacement('look_pad')}
+            onMoveOffset={(dx, dy) => setOffset('look_pad', dx, dy)}
+            onToggleCollapse={() => toggleCollapsed('look_pad')}
+            onResetOffset={() => resetOne('look_pad')}
+            onResetAll={resetAll}
+            compact={effectiveCompact}
+            iconOnly
+            menuAlign={leftHandedLayout ? 'left' : 'right'}
+          >
+            <div
+              data-testid="touch-look-pad"
+              data-no-context-menu="true"
+              data-radial-ignore="true"
+              aria-label="右拇指视角转向触控盘"
+              title="拖动旋转视角，右键/长按显示控制"
+              onContextMenu={suppressContextMenu}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button === 2) {
+                  e.preventDefault();
+                  return;
+                }
+                if (lookPointerId.current !== null) return;
+                lookPointerId.current = e.pointerId;
+                lookLastPos.current = { x: e.clientX, y: e.clientY };
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                setLookNub({ x: 0, y: 0, active: true });
+              }}
+              onPointerMove={(e) => {
+                if (lookPointerId.current !== e.pointerId) return;
+                e.stopPropagation();
+                const dx = e.clientX - lookLastPos.current.x;
+                const dy = e.clientY - lookLastPos.current.y;
+                lookLastPos.current = { x: e.clientX, y: e.clientY };
+                onLookDelta(dx * 1.45, dy * 1.45);
+                setLookNub((prev) => ({
+                  active: true,
+                  x: Math.max(-14, Math.min(14, prev.x + dx * 0.4)),
+                  y: Math.max(-10, Math.min(10, prev.y + dy * 0.4)),
+                }));
+              }}
+              onPointerUp={(e) => {
+                if (lookPointerId.current !== e.pointerId) return;
+                e.stopPropagation();
+                releaseLookPad();
+              }}
+              onPointerCancel={(e) => {
+                if (lookPointerId.current !== e.pointerId) return;
+                releaseLookPad();
+              }}
+              onLostPointerCapture={(e) => {
+                if (lookPointerId.current !== e.pointerId) return;
+                releaseLookPad();
+              }}
+              style={{ touchAction: 'none' }}
+              className={`relative w-14 h-9 rounded-none border-0 bg-transparent flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing transition-opacity ${
+                lookNub.active ? 'opacity-100' : 'opacity-65 hover:opacity-100'
+              }`}
+            >
+              <div className="w-px h-full bg-white/20 absolute pointer-events-none" />
+              <div className="h-px w-full bg-white/20 absolute pointer-events-none" />
+              <div
+                className="flex items-center text-cyan-200 pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
+                style={{
+                  transform: `translate(${lookNub.x}px, ${lookNub.y}px)`,
+                }}
+              >
+                <Eye className="w-4 h-4 shrink-0" />
+              </div>
+            </div>
+          </CameraHelperFrame>
+        )}
+
+        {/* Quick Camera Controls & Zoom Slider Helper */}
+        <CameraHelperFrame
+          helperId="zoom_bar"
+          label="缩放/视角"
+          accentHex="#38bdf8"
+          icon={<ZoomIn className="w-3 h-3" />}
+          placement={getPlacement('zoom_bar')}
+          onMoveOffset={(dx, dy) => setOffset('zoom_bar', dx, dy)}
+          onToggleCollapse={() => toggleCollapsed('zoom_bar')}
+          onResetOffset={() => resetOne('zoom_bar')}
+          onResetAll={resetAll}
+          compact={effectiveCompact}
+          iconOnly
+          menuAlign={leftHandedLayout ? 'left' : 'right'}
+        >
+          <div className="flex flex-wrap items-center justify-end gap-0.5 bg-transparent">
           {onLevelHorizon && (
             <button
               type="button"
@@ -1056,7 +1216,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 e.currentTarget.blur();
                 onLevelHorizon();
               }}
-              className="w-10 h-10 rounded-sm border border-slate-700/80 bg-[#090d18]/85 hover:border-emerald-400 text-emerald-300 flex items-center justify-center cursor-pointer"
+              className="w-7 h-7 rounded-none border-0 bg-transparent opacity-70 hover:opacity-100 text-emerald-300 flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
@@ -1085,10 +1245,10 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 e.currentTarget.blur();
                 onToggleOrbitUnlock();
               }}
-              className={`w-10 h-10 rounded-sm border flex items-center justify-center cursor-pointer ${
+              className={`w-7 h-7 rounded-none border-0 bg-transparent flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] transition-opacity ${
                 orbitCameraUnlocked
-                  ? 'border-cyan-400 bg-cyan-950/85 text-cyan-200'
-                  : 'border-slate-700/80 bg-[#090d18]/85 text-slate-300'
+                  ? 'text-cyan-200 opacity-100'
+                  : 'text-slate-200 opacity-65 hover:opacity-100'
               }`}
             >
               {orbitCameraUnlocked ? (
@@ -1121,7 +1281,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 e.currentTarget.blur();
                 onCycleLocomotion();
               }}
-              className="w-10 h-10 rounded-sm border border-emerald-500/50 bg-[#090d18]/85 hover:border-emerald-400 text-emerald-300 flex items-center justify-center cursor-pointer"
+              className="w-7 h-7 rounded-none border-0 bg-transparent opacity-70 hover:opacity-100 text-emerald-300 flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
             >
               {locomotionMode === 'walk_jetpack' ? (
                 <Footprints className="w-4 h-4" />
@@ -1156,61 +1316,81 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 touchActionMode === 'sculpt' ? 'look' : 'sculpt',
               );
             }}
-            className={`rounded-sm border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              iconOnlyMode ? 'w-10 h-10 px-0' : 'min-h-10 px-2.5'
-            } ${
-              touchActionMode === 'sculpt'
-                ? 'border-orange-400 bg-orange-950/75 text-orange-100'
-                : 'border-sky-400 bg-sky-950/75 text-sky-100'
+            className={`w-7 h-7 rounded-none border-0 bg-transparent opacity-75 hover:opacity-100 flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] ${
+              touchActionMode === 'sculpt' ? 'text-orange-300' : 'text-sky-300'
             }`}
           >
             {touchActionMode === 'sculpt' ? (
-              <>
-                <Hammer className="w-4 h-4 shrink-0" />
-                {!iconOnlyMode && <span>触屏: 雕刻/注水</span>}
-              </>
+              <Hammer className="w-4 h-4 shrink-0" />
             ) : (
-              <>
-                <Compass className="w-4 h-4 shrink-0" />
-                {!iconOnlyMode && <span>触屏: 旋转视角</span>}
-              </>
+              <Compass className="w-4 h-4 shrink-0" />
             )}
           </button>
-        </div>
-
-        {/* Bottom Action Row: Tap+Drag XYZ Ortho Sliders OR Ascend/Descend/Jetpack/Jump */}
-        {locomotionMode === 'xyz_ortho' && cameraMode !== 'fps' ? (
-          <div
-            className="flex flex-col items-end gap-1"
-            data-testid="touch-xyz-ortho-pad"
-            data-no-context-menu="true"
-            onContextMenu={suppressContextMenu}
-          >
-            <HybridOrthoAxisSlider
-              axis="X"
-              colorScheme="rose"
-              compact={isCompactMobile}
-              onAxisChange={(v) => updateOrthoAxis('x', v)}
-            />
-            <HybridOrthoAxisSlider
-              axis="Y"
-              colorScheme="emerald"
-              compact={isCompactMobile}
-              onAxisChange={(v) => updateOrthoAxis('y', v)}
-            />
-            <HybridOrthoAxisSlider
-              axis="Z"
-              colorScheme="sky"
-              compact={isCompactMobile}
-              onAxisChange={(v) => updateOrthoAxis('z', v)}
-            />
           </div>
-        ) : (
-          <div
-            className="flex items-center gap-1.5"
-            data-no-context-menu="true"
-            onContextMenu={suppressContextMenu}
+        </CameraHelperFrame>
+
+        {/* Bottom Action Row: XYZ Ortho Sliders Helper OR Ascend/Descend/Jetpack/Jump Helper */}
+        {locomotionMode === 'xyz_ortho' && cameraMode !== 'fps' ? (
+          <CameraHelperFrame
+            helperId="xyz_ortho"
+            label="XYZ轴"
+            accentHex="#34d399"
+            icon={<Axis3d className="w-3 h-3" />}
+            placement={getPlacement('xyz_ortho')}
+            onMoveOffset={(dx, dy) => setOffset('xyz_ortho', dx, dy)}
+            onToggleCollapse={() => toggleCollapsed('xyz_ortho')}
+            onResetOffset={() => resetOne('xyz_ortho')}
+            onResetAll={resetAll}
+            compact={effectiveCompact}
+            iconOnly
+            menuAlign={leftHandedLayout ? 'left' : 'right'}
           >
+            <div
+              className="flex flex-col items-end gap-0.5 bg-transparent"
+              data-testid="touch-xyz-ortho-pad"
+              data-no-context-menu="true"
+              onContextMenu={suppressContextMenu}
+            >
+              <HybridOrthoAxisSlider
+                axis="X"
+                colorScheme="rose"
+                compact={isCompactMobile}
+                onAxisChange={(v) => updateOrthoAxis('x', v)}
+              />
+              <HybridOrthoAxisSlider
+                axis="Y"
+                colorScheme="emerald"
+                compact={isCompactMobile}
+                onAxisChange={(v) => updateOrthoAxis('y', v)}
+              />
+              <HybridOrthoAxisSlider
+                axis="Z"
+                colorScheme="sky"
+                compact={isCompactMobile}
+                onAxisChange={(v) => updateOrthoAxis('z', v)}
+              />
+            </div>
+          </CameraHelperFrame>
+        ) : (
+          <CameraHelperFrame
+            helperId="actions"
+            label="机动"
+            accentHex="#f59e0b"
+            icon={<Rocket className="w-3 h-3" />}
+            placement={getPlacement('actions')}
+            onMoveOffset={(dx, dy) => setOffset('actions', dx, dy)}
+            onToggleCollapse={() => toggleCollapsed('actions')}
+            onResetOffset={() => resetOne('actions')}
+            onResetAll={resetAll}
+            compact={effectiveCompact}
+            iconOnly
+            menuAlign={leftHandedLayout ? 'left' : 'right'}
+          >
+            <div
+              className="flex items-center gap-0.5 bg-transparent"
+              data-no-context-menu="true"
+              onContextMenu={suppressContextMenu}
+            >
             {isFreeFlight ? (
               <>
                 <button
@@ -1246,18 +1426,11 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                       onVerticalChange(upHeld, false);
                     }
                   }}
-                  className={`rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
-                    iconOnlyMode ? 'w-11 h-11' : 'w-14 h-12'
-                  } ${
-                    downHeld
-                      ? 'border-sky-400 bg-sky-900/70 text-white'
-                      : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
+                  className={`w-7 h-7 rounded-none border-0 bg-transparent flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] transition-opacity ${
+                    downHeld ? 'text-sky-200 opacity-100 scale-110' : 'text-slate-100 opacity-70 hover:opacity-100'
                   }`}
                 >
                   <ArrowDown className="w-4 h-4" />
-                  {!iconOnlyMode && (
-                    <span>{locomotionMode === 'vector_flight' ? '俯冲' : '下降'}</span>
-                  )}
                 </button>
                 <button
                   type="button"
@@ -1292,18 +1465,11 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                       onVerticalChange(false, downHeld);
                     }
                   }}
-                  className={`rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
-                    iconOnlyMode ? 'w-11 h-11' : 'w-14 h-12'
-                  } ${
-                    upHeld
-                      ? 'border-emerald-400 bg-emerald-900/70 text-white'
-                      : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
+                  className={`w-7 h-7 rounded-none border-0 bg-transparent flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] transition-opacity ${
+                    upHeld ? 'text-emerald-200 opacity-100 scale-110' : 'text-slate-100 opacity-70 hover:opacity-100'
                   }`}
                 >
                   <ArrowUp className="w-4 h-4" />
-                  {!iconOnlyMode && (
-                    <span>{locomotionMode === 'vector_flight' ? '矢量升' : '上升'}</span>
-                  )}
                 </button>
               </>
             ) : (
@@ -1341,16 +1507,11 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                       onVerticalChange(false, false);
                     }
                   }}
-                  className={`rounded-sm border flex flex-col items-center justify-center text-[10px] font-medium cursor-pointer ${
-                    iconOnlyMode ? 'w-11 h-11' : 'w-14 h-12'
-                  } ${
-                    upHeld
-                      ? 'border-amber-400 bg-amber-900/70 text-white'
-                      : 'border-slate-700 bg-[#090d18]/85 text-slate-200'
+                  className={`w-7 h-7 rounded-none border-0 bg-transparent flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] transition-opacity ${
+                    upHeld ? 'text-amber-200 opacity-100 scale-110' : 'text-amber-300 opacity-70 hover:opacity-100'
                   }`}
                 >
                   <Rocket className="w-4 h-4" />
-                  {!iconOnlyMode && <span>喷气</span>}
                 </button>
                 <button
                   type="button"
@@ -1370,16 +1531,14 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                     triggerTouchHaptic(14);
                     onJump();
                   }}
-                  className={`rounded-sm border border-sky-500/70 bg-sky-950/80 active:bg-sky-800/80 text-sky-100 flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer ${
-                    iconOnlyMode ? 'w-11 h-11' : 'w-14 h-12'
-                  }`}
+                  className="w-7 h-7 rounded-none border-0 bg-transparent opacity-75 hover:opacity-100 active:scale-110 text-sky-200 flex items-center justify-center cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
                 >
                   <Hand className="w-4 h-4" />
-                  {!iconOnlyMode && <span>跳跃</span>}
                 </button>
               </>
             )}
-          </div>
+            </div>
+          </CameraHelperFrame>
         )}
       </div>
     </div>

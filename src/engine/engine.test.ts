@@ -110,10 +110,15 @@ import {
   assignKeyBinding,
   classifyTouchTestGesture,
   DEFAULT_KEY_BINDINGS,
+  formatKeyBindingFromEvent,
+  formatKeyCodeShort,
+  KEY_BINDING_ACTIONS,
   KEYBOARD_BINDING_PRESETS,
   matchesActionKey,
+  matchesKeyBindingEvent,
   matchesSingleKeyEvent,
   matchRemoteButtonFromCode,
+  normalizeKeyCombo,
   resolveKeyBindings,
   resolveRemoteConfig,
   resolveTouchConfig,
@@ -301,12 +306,14 @@ import {
   addQuickFavoriteId,
   addViewportPane,
   clampPanePitchDeg,
+  clampPanePanOffset,
   clampPaneYawDeg,
   clampRightDockWidth,
   computeMultiViewportPaneRects,
   computeOverflowSplitIndex,
   computeStudioViewportFrameRect,
   computeSubPaneDirectionVectors,
+  computeWorkspaceSwitcherBudgetPx,
   createDefaultStudioProPrefs,
   createSingleViewportPanes,
   createTriViewQuadPanes,
@@ -318,8 +325,10 @@ import {
   MAX_VIEWPORT_PANES,
   moveQuickFavoriteId,
   partitionOverflowWithActive,
+  partitionRibbonCommandGroup,
   removeQuickFavoriteId,
   removeViewportPane,
+  resolveMenuDropdownLayout,
   resolveStudioWorkspacePreset,
   resolveViewportFrameMode,
   resolveViewportPaneFluidStyle,
@@ -381,16 +390,24 @@ import {
   stepSmoothScrollIntegrator,
 } from './customScrollbar';
 import {
+  ADAPTIVE_ICON_DENSITIES,
+  ADAPTIVE_ICON_SHAPE_PREFS,
   AUTOSAVE_SLOT_ID,
   computeAutosaveStateKey,
   extractSaveSummary,
+  getCurrentAdaptiveIconDensity,
+  getCurrentAdaptiveIconShapePref,
   getCurrentUiIconStyle,
   HANDOFF_SLOT_PREFIX,
   loadStoredPrefs,
   nextUiIconStyle,
   PlanetSavePayload,
+  resolveAdaptiveIconDensity,
+  resolveAdaptiveIconShapePref,
   resolveUiIconStyle,
   saveStoredPrefs,
+  setCurrentAdaptiveIconDensity,
+  setCurrentAdaptiveIconShapePref,
   setCurrentUiIconStyle,
   UI_ICON_STYLES,
   upsertSaveSummaryInList,
@@ -523,19 +540,42 @@ import {
 import {
   buildCameraRadialSectors,
   buildLocomotionRadialSectors,
+  buildMultiLayerRadialSectors,
   buildOverlayRadialSectors,
+  buildRadialMenuNavItems,
   buildRadialWedgePath,
   buildRenderStyleRadialSectors,
   buildToolsRadialSectors,
   buildUiHubRadialSectors,
+  buildFisheyeDenseItems,
   canFluidPullRadialFromTarget,
   clampRadialHubCenter,
+  computeFisheyeConstellationLayout,
+  computeFisheyeNodeTransforms,
+  computeHexLoupePlacement,
+  computeMultiRingRadialGeometry,
+  DEFAULT_RADIAL_LAYER_COUNT,
+  DEFAULT_RADIAL_LAYER_SLOT_COUNTS,
+  distributeSectorsIntoRings,
+  extractHexNeighborhood,
+  isMenuNavRadialItem,
+  isMultiLevelRadialItem,
   isRadialLongPressExemptTarget,
   isSpecialContextTriggerTarget,
+  MultiLayerRadialContext,
+  normalizeRadialLayerCount,
+  normalizeRadialLayerSlotCounts,
+  resolveContrastIconColor,
+  resolveFisheyeRadialSelection,
+  resolveMultiRingRadialSelection,
   resolveRadialGroupFromTarget,
   resolveRadialSelection,
   shouldAllowUiRadialGestureStart,
 } from './radialMenu';
+import {
+  isCtrlSpaceAreaShortcut,
+  MAXIMIZABLE_AREA_RULES,
+} from './areaMaximize';
 import {
   clampDdaDensityThreshold,
   clampDdaMaxSteps,
@@ -602,13 +642,38 @@ import {
 import {
   buildExplicitButtonMarkerProps,
   BUTTON_TYPE_COLORS,
+  classifyButtonAspect,
+  applyButtonColorMarkersToElement,
+  classifyButtonInstrumentCode,
   classifyButtonMarkerColors,
+  classifyButtonShape,
+  classifyConstructivistGroups,
+  classifyToolIconToLegend,
+  clearLegendHighlight,
+  CONSTRUCTIVIST_LEGENDS,
+  getActiveLegendIds,
   getPointerButtonMarkerColors,
   getToolButtonMarkerColors,
+  GOUACHE_MORANDI_PALETTE,
+  GOUACHE_SHAPE_PATHS,
+  mapColorsToConstructGroups,
   normalizeButtonMarkerColors,
   resolveButtonContourGradient,
+  toggleActiveLegendId,
   typesToMarkerColors,
 } from './buttonColorMarkers';
+import {
+  CAD_ENG_LIGHT_PALETTE,
+  CAD_ENG_PALETTE,
+  CAD_ENG_PRIMS,
+} from '../components/CadEngVectorGlyph';
+import {
+  buildSemanticMeshGraph,
+  computeConstructivistMeshLayout,
+  getRelatedTagsForSelection,
+  getSemanticNeighborhood,
+  searchSemanticMesh,
+} from './semanticMesh';
 
 const GRAVITY_PARAMS = {
   referenceRadius: DEFAULT_PLANET_RADIUS,
@@ -6225,6 +6290,7 @@ test('radialMenu clamps hub center, resolves directional gestures, and routes DO
     disabled?: boolean;
     exempt?: boolean;
     inScrollHost?: boolean;
+    inDragScrollHost?: boolean;
     explicitPull?: boolean;
   }) => {
     const btnObj = {
@@ -6238,6 +6304,8 @@ test('radialMenu clamps hub center, resolves directional gestures, and routes DO
       isContentEditable: false,
       closest(selector: string) {
         if (selector.includes('[data-radial-ignore="true"]') && opts.exempt) return {};
+        if (selector === '[data-radial-pull="true"]' && opts.explicitPull) return {};
+        if (selector.includes('[data-drag-scroll="true"]') && opts.inDragScrollHost) return {};
         if (selector.includes('button') && opts.isButton) return btnObj;
         if (selector.includes('.overflow-y-auto') && opts.inScrollHost) return {};
         return null;
@@ -6255,6 +6323,27 @@ test('radialMenu clamps hub center, resolves directional gestures, and routes DO
     canFluidPullRadialFromTarget(
       makePullMock({ isButton: true, inScrollHost: true, explicitPull: true }),
       'touch',
+    ),
+    true,
+  );
+  assert.equal(
+    canFluidPullRadialFromTarget(
+      makePullMock({ isButton: true, inDragScrollHost: true }),
+      'mouse',
+    ),
+    false,
+  );
+  assert.equal(
+    canFluidPullRadialFromTarget(
+      makePullMock({ isButton: true, inDragScrollHost: true }),
+      'touch',
+    ),
+    false,
+  );
+  assert.equal(
+    canFluidPullRadialFromTarget(
+      makePullMock({ isButton: true, inDragScrollHost: true, explicitPull: true }),
+      'mouse',
     ),
     true,
   );
@@ -7148,6 +7237,37 @@ test('Viewport frame sizing, render resolution DPR scaling, and algorithm tuning
   });
   assert.deepEqual(freeRect, { width: 840, height: 520, isFill: false });
 
+  // Switching away from a square custom size must not lock fill or 16:9 to a square
+  assert.deepEqual(
+    computeStudioViewportFrameRect({
+      stageWidth: 1280,
+      stageHeight: 720,
+      mode: 'fill',
+      customWidthPx: 600,
+      customHeightPx: 600,
+    }),
+    { width: 1280, height: 720, isFill: true },
+  );
+  const wideIgnoringStale = computeStudioViewportFrameRect({
+    stageWidth: 1280,
+    stageHeight: 800,
+    mode: 'wide_16_9',
+    customWidthPx: 600,
+    customHeightPx: 600,
+  });
+  assert.ok(wideIgnoringStale.width > wideIgnoringStale.height);
+  assert.deepEqual(wideIgnoringStale, { width: 1280, height: 720, isFill: false });
+  assert.deepEqual(
+    computeStudioViewportFrameRect({
+      stageWidth: 1280,
+      stageHeight: 720,
+      mode: 'free',
+      customWidthPx: 420,
+      customHeightPx: 9999,
+    }),
+    { width: 420, height: 720, isFill: false },
+  );
+
   // 5. Persistence round-trip for viewport frame & resolution/algorithm tuning
   const mockStore = new Map<string, string>();
   const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
@@ -7197,6 +7317,63 @@ test('Viewport frame sizing, render resolution DPR scaling, and algorithm tuning
     assert.equal(loadedSp.viewportCustomHeightPx, 560);
     assert.equal(loadedSp.rightDockWidthPx, 460);
     assert.equal(loadedSp.viewportHudCompact, true);
+    assert.equal(loadedSp.menuDropdownLayout, 'grid');
+
+    sp.menuDropdownLayout = 'list';
+    saveStudioProPrefs(sp);
+    assert.equal(loadStudioProPrefs().menuDropdownLayout, 'list');
+    sp.menuDropdownLayout = 'icons';
+    saveStudioProPrefs(sp);
+    assert.equal(loadStudioProPrefs().menuDropdownLayout, 'icons');
+    assert.equal(resolveMenuDropdownLayout('unknown'), 'grid');
+    assert.equal(resolveMenuDropdownLayout('list'), 'list');
+    assert.equal(resolveMenuDropdownLayout('grid'), 'grid');
+    assert.equal(resolveMenuDropdownLayout('icons'), 'icons');
+
+    // Verify expanded Studio menu command catalog has unique IDs and key new entries
+    const cmdIds = STUDIO_COMMAND_CATALOG.map((c) => c.id);
+    assert.equal(new Set(cmdIds).size, cmdIds.length, 'STUDIO_COMMAND_CATALOG IDs must be unique');
+    assert.ok(STUDIO_COMMAND_CATALOG.length >= 100, `Expected rich expanded catalog, got ${STUDIO_COMMAND_CATALOG.length}`);
+    for (const requiredId of [
+      'file:toggle_touch',
+      'edit:open_pointer_picker',
+      'edit:cycle_button_display',
+      'edit:cycle_icon_style',
+      'view:camera_explorer',
+      'view:frame_fill',
+      'view:frame_wide',
+      'tool:volcano',
+      'tool:blackHole',
+      'tool:launchStar',
+      'tool:surveyPin',
+      'render:quality_cinematic',
+      'geo:overlay_temperature',
+      'ws:modeling',
+      'win:layout_observatory',
+      'help:open_quick_manager',
+    ]) {
+      assert.ok(cmdIds.includes(requiredId), `Missing expected menu command: ${requiredId}`);
+    }
+
+    // Verify Office Ribbon chunk partitioning (1-2 hero buttons + 3-row stacked columns)
+    assert.deepEqual(partitionRibbonCommandGroup([]), { primaryCmds: [], stackedColumns: [] });
+    assert.deepEqual(partitionRibbonCommandGroup(['cmd1', 'cmd2']), {
+      primaryCmds: ['cmd1', 'cmd2'],
+      stackedColumns: [],
+    });
+    assert.deepEqual(partitionRibbonCommandGroup(['cmd1', 'cmd2', 'cmd3', 'cmd4']), {
+      primaryCmds: ['cmd1'],
+      stackedColumns: [['cmd2', 'cmd3', 'cmd4']],
+    });
+    assert.deepEqual(partitionRibbonCommandGroup(['c1', 'c2', 'c3', 'c4', 'c5']), {
+      primaryCmds: ['c1'],
+      stackedColumns: [['c2', 'c3', 'c4'], ['c5']],
+    });
+    const chunk8 = partitionRibbonCommandGroup(['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8']);
+    assert.deepEqual(chunk8, {
+      primaryCmds: ['c1', 'c2'],
+      stackedColumns: [['c3', 'c4', 'c5'], ['c6', 'c7', 'c8']],
+    });
   } finally {
     if (origLocalStorage === undefined) {
       delete (globalThis as { localStorage?: unknown }).localStorage;
@@ -7374,6 +7551,10 @@ test('Per-viewport independent camera angle orbit math, render/overlay/fluid res
   assert.equal(clampPaneYawDeg(270), -90);
   assert.equal(clampPaneYawDeg(-180), 180);
   assert.equal(clampPaneYawDeg(undefined), 0);
+  assert.deepEqual(clampPanePanOffset(undefined), [0, 0, 0]);
+  assert.deepEqual(clampPanePanOffset([Number.NaN, 0.5, -1.25]), [0, 0.5, -1.25]);
+  const clampedBig = clampPanePanOffset([6, 0, 8]);
+  assert.ok(Math.abs(Math.hypot(clampedBig[0], clampedBig[1], clampedBig[2]) - 4.0) < 1e-2);
   assert.equal(clampPanePitchDeg(120), 89);
   assert.equal(clampPanePitchDeg(-120), -89);
   assert.equal(clampPanePitchDeg(Number.NaN), 0);
@@ -7454,6 +7635,7 @@ test('Per-viewport independent camera angle orbit math, render/overlay/fluid res
     assert.equal(migrated.viewportPanes[1].fluidStyle, 'inherit');
     assert.equal(migrated.viewportPanes[1].resolutionScale, null);
     assert.equal(migrated.viewportPanes[1].yawOffsetDeg, 0);
+    assert.deepEqual(migrated.viewportPanes[1].panOffset, [0, 0, 0]);
 
     // Custom per-pane configuration round-trip
     migrated.viewportPanes[0].terrainMode = 'wireframe';
@@ -7462,6 +7644,7 @@ test('Per-viewport independent camera angle orbit math, render/overlay/fluid res
     migrated.viewportPanes[0].resolutionScale = 1e-5; // 0.001%
     migrated.viewportPanes[1].yawOffsetDeg = 42.5;
     migrated.viewportPanes[1].pitchOffsetDeg = -18.2;
+    migrated.viewportPanes[1].panOffset = [0.65, -0.25, 0.1];
     migrated.viewportPanes[1].terrainMode = 'blocky_dda';
     migrated.viewportPanes[1].resolutionScale = 0.25;
     saveStudioProPrefs(migrated);
@@ -7473,6 +7656,7 @@ test('Per-viewport independent camera angle orbit math, render/overlay/fluid res
     assert.equal(reloaded.viewportPanes[0].resolutionScale, 1e-5);
     assert.equal(reloaded.viewportPanes[1].yawOffsetDeg, 42.5);
     assert.equal(reloaded.viewportPanes[1].pitchOffsetDeg, -18.2);
+    assert.deepEqual(reloaded.viewportPanes[1].panOffset, [0.65, -0.25, 0.1]);
     assert.equal(reloaded.viewportPanes[1].terrainMode, 'blocky_dda');
     assert.equal(reloaded.viewportPanes[1].resolutionScale, 0.25);
   } finally {
@@ -10481,6 +10665,67 @@ test('OverflowSplit: computeOverflowSplitIndex and partitionOverflowWithActive h
     8,
     'Partition must preserve every item with no loss or duplication',
   );
+
+  // Header workspace budget allocates genuinely available space instead of collapsing all 7 tabs
+  const wsWidths = [68, 68, 68, 68, 68, 68, 68]; // sum + gaps = 488px
+  const wideBudget = computeWorkspaceSwitcherBudgetPx({
+    headerWidth: 1600,
+    leftFixedWidth: 260,
+    rightFixedWidth: 385,
+    menuNaturalWidth: 334,
+    workspaceNaturalWidth: 488,
+    saveBtnWidth: 26,
+  });
+  assert.ok(wideBudget >= 514, `Expected full budget on 1600px header, got ${wideBudget}`);
+  const fullWs = partitionOverflowWithActive(
+    STUDIO_WORKSPACE_PRESETS,
+    wsWidths,
+    wideBudget - 26,
+    46,
+    0,
+    2,
+  );
+  assert.equal(fullWs.visible.length, 7);
+  assert.equal(fullWs.overflow.length, 0);
+
+  const widescreen1360Budget = computeWorkspaceSwitcherBudgetPx({
+    headerWidth: 1360,
+    leftFixedWidth: 260,
+    rightFixedWidth: 385,
+    menuNaturalWidth: 334,
+    workspaceNaturalWidth: 488,
+    saveBtnWidth: 26,
+  });
+  const partialWs = partitionOverflowWithActive(
+    STUDIO_WORKSPACE_PRESETS,
+    wsWidths,
+    widescreen1360Budget - 26,
+    46,
+    0,
+    2,
+  );
+  assert.ok(
+    partialWs.visible.length >= 3 && partialWs.overflow.length < STUDIO_WORKSPACE_PRESETS.length,
+    `Expected multiple visible workspace tabs on 1360px header, got visible=${partialWs.visible.length}, overflow=${partialWs.overflow.length}`,
+  );
+
+  // Top menus (8 x 38px + 14px gaps = 318px) must stay fully expanded at >= 320px and collapse minimally at 300px
+  const menuWidths = [38, 38, 38, 38, 38, 38, 38, 38];
+  assert.equal(computeOverflowSplitIndex(menuWidths, 320, 28, 2), 8);
+  assert.equal(computeOverflowSplitIndex(menuWidths, 300, 28, 2), 6);
+
+  // Zero-gap workspace switcher fits all 7 icon-only tabs (7 x 26px = 182px) with zero overflow
+  const iconWsWidths = [26, 26, 26, 26, 26, 26, 26];
+  const iconWsSplit = partitionOverflowWithActive(
+    STUDIO_WORKSPACE_PRESETS,
+    iconWsWidths,
+    182,
+    46,
+    0,
+    0,
+  );
+  assert.equal(iconWsSplit.visible.length, 7);
+  assert.equal(iconWsSplit.overflow.length, 0);
 });
 
 test('PointerSystem: distinct overlapping color tags, toolbar probe overlap, and pointer visual/role resolution', () => {
@@ -10650,22 +10895,171 @@ test('ButtonColorMarkers: normalizes multi-color palettes, resolves multi-segmen
   );
 });
 
-test('Square solid icon style metadata, resolver, store sync, and preference persistence', () => {
+test('CAD Eng default, CAD Eng Light, Geo square, Stained glass, Full-art tile, Gouache print, Constructivist, square solid & adaptive_hud icon style metadata, resolver, store sync, and preference persistence', () => {
   assert.deepEqual(
     UI_ICON_STYLES.map((s) => s.id),
-    ['outline', 'square_solid'],
+    [
+      'cad_eng',
+      'cad_eng_light',
+      'geo_square',
+      'stained_glass',
+      'full_art_tile',
+      'gouache_print',
+      'constructivist',
+      'outline',
+      'square_solid',
+      'adaptive_hud',
+    ],
   );
-  assert.equal(resolveUiIconStyle(undefined), 'outline');
-  assert.equal(resolveUiIconStyle('invalid'), 'outline');
+  assert.equal(resolveUiIconStyle(undefined), 'cad_eng');
+  assert.equal(resolveUiIconStyle('invalid'), 'cad_eng');
+  assert.equal(resolveUiIconStyle('cad_eng'), 'cad_eng');
+  assert.equal(resolveUiIconStyle('cad_eng_light'), 'cad_eng_light');
+  assert.equal(resolveUiIconStyle('geo_square'), 'geo_square');
+  assert.equal(resolveUiIconStyle('stained_glass'), 'stained_glass');
+  assert.equal(resolveUiIconStyle('full_art_tile'), 'full_art_tile');
+  assert.equal(resolveUiIconStyle('gouache_print'), 'gouache_print');
+  assert.equal(resolveUiIconStyle('constructivist'), 'constructivist');
+  assert.equal(resolveUiIconStyle('outline'), 'outline');
   assert.equal(resolveUiIconStyle('square_solid'), 'square_solid');
+  assert.equal(resolveUiIconStyle('adaptive_hud'), 'adaptive_hud');
+  assert.equal(nextUiIconStyle('cad_eng'), 'cad_eng_light');
+  assert.equal(nextUiIconStyle('cad_eng_light'), 'geo_square');
+  assert.equal(nextUiIconStyle('geo_square'), 'stained_glass');
+  assert.equal(nextUiIconStyle('stained_glass'), 'full_art_tile');
+  assert.equal(nextUiIconStyle('full_art_tile'), 'gouache_print');
+  assert.equal(nextUiIconStyle('gouache_print'), 'constructivist');
+  assert.equal(nextUiIconStyle('constructivist'), 'outline');
   assert.equal(nextUiIconStyle('outline'), 'square_solid');
-  assert.equal(nextUiIconStyle('square_solid'), 'outline');
+  assert.equal(nextUiIconStyle('square_solid'), 'adaptive_hud');
+  assert.equal(nextUiIconStyle('adaptive_hud'), 'cad_eng');
 
   const prevStyle = getCurrentUiIconStyle();
+  setCurrentUiIconStyle('cad_eng');
+  assert.equal(getCurrentUiIconStyle(), 'cad_eng');
+  setCurrentUiIconStyle('cad_eng_light');
+  assert.equal(getCurrentUiIconStyle(), 'cad_eng_light');
+  setCurrentUiIconStyle('geo_square');
+  assert.equal(getCurrentUiIconStyle(), 'geo_square');
+  setCurrentUiIconStyle('stained_glass');
+  assert.equal(getCurrentUiIconStyle(), 'stained_glass');
+  setCurrentUiIconStyle('full_art_tile');
+  assert.equal(getCurrentUiIconStyle(), 'full_art_tile');
+  setCurrentUiIconStyle('gouache_print');
+  assert.equal(getCurrentUiIconStyle(), 'gouache_print');
+  setCurrentUiIconStyle('constructivist');
+  assert.equal(getCurrentUiIconStyle(), 'constructivist');
+  setCurrentUiIconStyle('adaptive_hud');
+  assert.equal(getCurrentUiIconStyle(), 'adaptive_hud');
   setCurrentUiIconStyle('square_solid');
   assert.equal(getCurrentUiIconStyle(), 'square_solid');
   setCurrentUiIconStyle(prevStyle);
   assert.equal(getCurrentUiIconStyle(), prevStyle);
+
+  // Verify dark vs light engineering drafting palettes are strictly distinct
+  for (const leg of CONSTRUCTIVIST_LEGENDS) {
+    assert.notEqual(CAD_ENG_LIGHT_PALETTE[leg.id].bg, CAD_ENG_PALETTE[leg.id].bg);
+    assert.notEqual(CAD_ENG_LIGHT_PALETTE[leg.id].primary, CAD_ENG_PALETTE[leg.id].primary);
+    assert.equal(CAD_ENG_LIGHT_PALETTE[leg.id].bg, '#F3F6FA');
+    assert.equal(CAD_ENG_LIGHT_PALETTE[leg.id].primary, '#0F172A');
+  }
+
+  // Verify all 6 Morandi gouache silhouettes are unique and backed by non-empty SVG paths
+  const shapes = CONSTRUCTIVIST_LEGENDS.map((l) => GOUACHE_MORANDI_PALETTE[l.id].shape);
+  assert.equal(new Set(shapes).size, 6);
+  for (const shape of shapes) {
+    assert.ok(GOUACHE_SHAPE_PATHS[shape].startsWith('M'));
+  }
+  assert.equal(Object.keys(CAD_ENG_PRIMS).length, 67);
+  for (const [glyphKey, prims] of Object.entries(CAD_ENG_PRIMS)) {
+    assert.ok(prims.length >= 3, `${glyphKey} should define multiple CAD primitives`);
+    for (const prim of prims) {
+      if (prim[0] === 'l' || prim[0] === 'f') {
+        assert.match(prim[1], /^M/, `${glyphKey} SVG path must start with M command: ${prim[1]}`);
+      }
+    }
+  }
+  assert.equal(classifyToolIconToLegend('flame'), 'destroy');
+  assert.equal(classifyToolIconToLegend('trees'), 'create');
+  assert.equal(classifyToolIconToLegend('sun'), 'sim');
+  assert.equal(classifyToolIconToLegend('orbit'), 'nav');
+  assert.equal(classifyToolIconToLegend('compass'), 'nav');
+  assert.equal(classifyToolIconToLegend('radar'), 'probe');
+  assert.equal(classifyToolIconToLegend('wand'), 'system');
+
+  assert.deepEqual(
+    ADAPTIVE_ICON_SHAPE_PREFS.map((p) => p.id),
+    ['auto', 'square', 'rect', 'circle', 'wheel'],
+  );
+  assert.deepEqual(
+    ADAPTIVE_ICON_DENSITIES.map((d) => d.id),
+    ['compact', 'standard', 'detailed'],
+  );
+  assert.equal(resolveAdaptiveIconShapePref('unknown'), 'auto');
+  assert.equal(resolveAdaptiveIconShapePref('wheel'), 'wheel');
+  assert.equal(resolveAdaptiveIconDensity('unknown'), 'standard');
+  assert.equal(resolveAdaptiveIconDensity('detailed'), 'detailed');
+
+  // Constructivist legends & semantic mesh graph verification
+  assert.equal(CONSTRUCTIVIST_LEGENDS.length, 6);
+  assert.ok(classifyConstructivistGroups({ text: '核爆破坏' }).includes('destroy'));
+  assert.ok(classifyConstructivistGroups({ text: '视频导演' }).includes('sim'));
+  assert.ok(mapColorsToConstructGroups([BUTTON_TYPE_COLORS.destroy.colorHex]).includes('destroy'));
+  const prevLegends = [...getActiveLegendIds()];
+  clearLegendHighlight();
+  assert.deepEqual(getActiveLegendIds(), []);
+  toggleActiveLegendId('destroy', false);
+  assert.deepEqual(getActiveLegendIds(), ['destroy']);
+  toggleActiveLegendId('sim', true);
+  assert.deepEqual(getActiveLegendIds(), ['destroy', 'sim']);
+  toggleActiveLegendId('sim', false);
+  assert.deepEqual(getActiveLegendIds(), ['sim']);
+  toggleActiveLegendId('sim', false);
+  assert.deepEqual(getActiveLegendIds(), []);
+  if (prevLegends.length > 0) prevLegends.forEach((id) => toggleActiveLegendId(id, true));
+
+  const meshGraph = buildSemanticMeshGraph(BUILTIN_TOOLS);
+  assert.ok(meshGraph.nodes.length > BUILTIN_TOOLS.length + 12);
+  assert.ok(meshGraph.edges.length > BUILTIN_TOOLS.length);
+  const searchHits = searchSemanticMesh(meshGraph, '导演', []);
+  assert.ok(searchHits.rankedNodes.length >= 1);
+  const hood = getSemanticNeighborhood(meshGraph, 'legend:destroy');
+  assert.ok(hood.directIds.size >= 1);
+  const related = getRelatedTagsForSelection(BUILTIN_TOOLS, ['destroy'], 4);
+  assert.ok(related.length >= 1);
+  const layout = computeConstructivistMeshLayout(meshGraph, 1280, 820);
+  assert.equal(layout.size, meshGraph.nodes.length);
+
+  const prevShape = getCurrentAdaptiveIconShapePref();
+  const prevDensity = getCurrentAdaptiveIconDensity();
+  setCurrentAdaptiveIconShapePref('wheel');
+  setCurrentAdaptiveIconDensity('detailed');
+  assert.equal(getCurrentAdaptiveIconShapePref(), 'wheel');
+  assert.equal(getCurrentAdaptiveIconDensity(), 'detailed');
+  setCurrentAdaptiveIconShapePref(prevShape);
+  setCurrentAdaptiveIconDensity(prevDensity);
+
+  // Geometric shape classification (square / rect / circle / wheel)
+  assert.equal(classifyButtonShape({ explicitShape: 'wheel', hasText: true }), 'wheel');
+  assert.equal(classifyButtonShape({ hasText: false, inRadialMenu: true }), 'wheel');
+  assert.equal(classifyButtonShape({ hasText: false, className: 'w-8 h-8 rounded-full' }), 'circle');
+  assert.equal(classifyButtonShape({ hasText: true, className: 'h-7 px-2 flex items-center' }), 'rect');
+  assert.equal(classifyButtonShape({ hasText: true, className: 'flex flex-col items-center' }), 'square');
+  assert.equal(classifyButtonShape({ hasText: false, className: 'w-7 h-7' }), 'square');
+  assert.equal(classifyButtonShape({ hasText: false, width: 44, height: 24 }), 'rect');
+  assert.equal(classifyButtonShape({ hasText: false, width: 44, height: 28 }), 'rect');
+  assert.equal(classifyButtonShape({ hasText: false, width: 28, height: 56 }), 'rect');
+  assert.equal(classifyButtonShape({ hasText: false, width: 28, height: 28 }), 'square');
+  assert.equal(classifyButtonAspect(44, 24), 'wide');
+  assert.equal(classifyButtonAspect(28, 56), 'tall');
+  assert.equal(classifyButtonAspect(28, 28), 'square');
+
+  // Semantic instrument code classification
+  assert.equal(classifyButtonInstrumentCode({ text: '电弧激光' }), 'LAS');
+  assert.equal(classifyButtonInstrumentCode({ text: '火山熔岩' }), 'THR');
+  assert.equal(classifyButtonInstrumentCode({ text: '生态绿化' }), 'BIO');
+  assert.equal(classifyButtonInstrumentCode({ radialGroup: 'camera', text: '聚焦' }), 'CAM');
+  assert.equal(classifyButtonInstrumentCode({ text: '系统设置' }), 'SYS');
 
   const mem = new Map<string, string>();
   const origLocalStorage = (globalThis as unknown as { localStorage?: Storage }).localStorage;
@@ -10685,10 +11079,50 @@ test('Square solid icon style metadata, resolver, store sync, and preference per
       },
     } as Storage;
 
-    saveStoredPrefs({ autoSaveEnabled: true, iconStyle: 'square_solid', buttonDisplayMode: 'both' });
+    saveStoredPrefs({
+      autoSaveEnabled: true,
+      iconStyle: 'adaptive_hud',
+      adaptiveIconShape: 'circle',
+      adaptiveIconDensity: 'detailed',
+      buttonDisplayMode: 'both',
+    });
     const loaded = loadStoredPrefs();
-    assert.equal(loaded.iconStyle, 'square_solid');
+    assert.equal(loaded.iconStyle, 'adaptive_hud');
+    assert.equal(loaded.adaptiveIconShape, 'circle');
+    assert.equal(loaded.adaptiveIconDensity, 'detailed');
     assert.equal(loaded.buttonDisplayMode, 'both');
+
+    // Start screen buttons must remain untouched by global icon-style / button markers
+    const makeMockButton = (inTitleScreen: boolean) => {
+      const styleMap = new Map<string, string>();
+      const btn = {
+        dataset: {} as DOMStringMap,
+        className: 'px-4 py-2 rounded-xs',
+        textContent: '进入世界',
+        offsetWidth: 120,
+        offsetHeight: 36,
+        style: {
+          getPropertyValue: (k: string) => styleMap.get(k) ?? '',
+          setProperty: (k: string, v: string) => {
+            styleMap.set(k, v);
+          },
+        },
+        getAttribute: () => null,
+        querySelector: () => null,
+        closest: (sel: string) =>
+          inTitleScreen && sel.includes('data-title-screen') ? ({} as Element) : null,
+      } as unknown as HTMLButtonElement;
+      return { btn, styleMap };
+    };
+    const titleBtn = makeMockButton(true);
+    applyButtonColorMarkersToElement(titleBtn.btn, { width: 120, height: 36 });
+    assert.equal(titleBtn.btn.dataset.btnHasText, undefined);
+    assert.equal(titleBtn.styleMap.get('--btn-contour-bg'), undefined);
+
+    const worldBtn = makeMockButton(false);
+    applyButtonColorMarkersToElement(worldBtn.btn, { width: 120, height: 36 });
+    assert.equal(worldBtn.btn.dataset.btnHasText, 'true');
+    assert.ok(worldBtn.styleMap.get('--btn-contour-bg'));
   } finally {
     if (origLocalStorage === undefined) {
       delete (globalThis as unknown as { localStorage?: Storage }).localStorage;
@@ -10715,6 +11149,87 @@ test('Input devices suite: keybinding swap, presets, mouse/wheel/deadzone adapta
   const held = new Set<string>(['KeyE']);
   assert.equal(matchesActionKey(held, esdf!.bindings, 'forward'), true);
   assert.equal(matchesActionKey(held, esdf!.bindings, 'backward'), false);
+
+  // 1b. Expanded default keybinding matrix: 65+ unique conflict-free defaults including all workspace switches
+  assert.ok(
+    KEY_BINDING_ACTIONS.length >= 65,
+    `Expected >= 65 keybindings, got ${KEY_BINDING_ACTIONS.length}`,
+  );
+  const seenDefaults = new Map<string, string>();
+  for (const act of KEY_BINDING_ACTIONS) {
+    const norm = normalizeKeyCombo(act.defaultCode);
+    assert.ok(
+      !seenDefaults.has(norm),
+      `Default keybinding conflict: ${norm} used by both ${seenDefaults.get(norm)} and ${act.id}`,
+    );
+    seenDefaults.set(norm, act.id);
+  }
+  for (const wsAction of [
+    'layoutCycle',
+    'layoutObservatory',
+    'layoutWorkstation',
+    'layoutSpore',
+    'layoutStudioPro',
+    'wsGame',
+    'wsModeling',
+    'wsRendering',
+    'wsVideo',
+    'wsGeology',
+    'wsMetabolism',
+    'wsCosmos',
+    'maximizeArea',
+    'toggleIconOnly',
+    'undo',
+    'redo',
+  ]) {
+    assert.ok(wsAction in DEFAULT_KEY_BINDINGS, `Missing default binding ${wsAction}`);
+  }
+  for (const preset of KEYBOARD_BINDING_PRESETS) {
+    assert.equal(
+      Object.keys(preset.bindings).length,
+      KEY_BINDING_ACTIONS.length,
+      `Preset ${preset.id} must cover all actions`,
+    );
+    const used = new Map<string, string>();
+    for (const [id, code] of Object.entries(preset.bindings)) {
+      const norm = normalizeKeyCombo(code);
+      assert.ok(
+        !used.has(norm),
+        `Preset ${preset.id} conflict: ${norm} on ${used.get(norm)} and ${id}`,
+      );
+      used.set(norm, id);
+    }
+  }
+
+  // 1c. Combo formatting, matching & swap
+  assert.equal(normalizeKeyCombo('shift+ctrl+Digit1'), 'Ctrl+Shift+Digit1');
+  assert.equal(
+    formatKeyBindingFromEvent({ code: 'Digit2', altKey: true }),
+    'Alt+Digit2',
+  );
+  assert.equal(formatKeyBindingFromEvent({ code: 'ControlLeft', ctrlKey: true }), 'ControlLeft');
+  assert.equal(formatKeyCodeShort('Alt+Digit3'), 'ALT+3');
+  assert.equal(formatKeyCodeShort('Ctrl+Space'), 'CTRL+SPACE');
+  assert.equal(
+    matchesKeyBindingEvent({ code: 'Digit2', altKey: true }, DEFAULT_KEY_BINDINGS, 'wsModeling'),
+    true,
+  );
+  assert.equal(
+    matchesKeyBindingEvent({ code: 'Digit2', altKey: false }, DEFAULT_KEY_BINDINGS, 'wsModeling'),
+    false,
+  );
+  assert.equal(
+    matchesKeyBindingEvent({ code: 'Digit2', altKey: true }, DEFAULT_KEY_BINDINGS, 'toolTunnel'),
+    false,
+  );
+  assert.equal(
+    matchesKeyBindingEvent({ code: 'Space', ctrlKey: true }, DEFAULT_KEY_BINDINGS, 'maximizeArea'),
+    true,
+  );
+  const comboSwapped = assignKeyBinding(base, 'wsGame', 'Alt+Digit2');
+  assert.equal(comboSwapped.swappedActionId, 'wsModeling');
+  assert.equal(comboSwapped.bindings.wsGame, 'Alt+Digit2');
+  assert.equal(comboSwapped.bindings.wsModeling, 'Alt+Digit1');
 
   // 2. Mouse look & wheel adaptation
   const look = applyMouseLookAdaptation(10, 20, { sensitivity: 1.5, invertY: true, smoothScroll: true });
@@ -11261,6 +11776,493 @@ test('Custom paged scrollbar: computeContentProgressMaxScroll excludes bottom ov
   assert.equal(plainOverscrollMax, 410);
   assert.equal(computeContentProgress(410, plainOverscrollMax), 1);
 });
+
+test('Multi-layer radial menu: configurable layers (1-8), slot distribution, concentric hit-testing, and complete menu backups', () => {
+  // 1. BrowserAdaptConfig defaults & clamping for multi-layer radial menu
+  assert.equal(DEFAULT_BROWSER_ADAPT_CONFIG.radialLayerCount, 4);
+  assert.deepEqual(DEFAULT_BROWSER_ADAPT_CONFIG.radialLayerSlotCounts, [8, 12, 16, 18]);
+  assert.equal(DEFAULT_RADIAL_LAYER_COUNT, 4);
+  assert.deepEqual(DEFAULT_RADIAL_LAYER_SLOT_COUNTS, [8, 12, 16, 18]);
+
+  const resolvedAdapt = resolveBrowserAdaptConfig({
+    radialLayerCount: 99,
+    radialLayerSlotCounts: [2, 10, 30, 14],
+  });
+  assert.equal(resolvedAdapt.radialLayerCount, 8);
+  assert.deepEqual(resolvedAdapt.radialLayerSlotCounts, [4, 10, 24, 14]);
+  assert.equal(normalizeRadialLayerCount(0), 1);
+  assert.equal(normalizeRadialLayerCount(12), 8);
+  assert.deepEqual(normalizeRadialLayerSlotCounts([1, 25]), [4, 24, 16, 18]);
+
+  // 2. Concentric geometry scaling across desktop & compact mobile viewports
+  const geom3 = computeMultiRingRadialGeometry({
+    layerCount: 3,
+    layerSlotCounts: [8, 12, 16, 18],
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  });
+  assert.equal(geom3.layerCount, 3);
+  assert.equal(geom3.rings.length, 3);
+  assert.equal(geom3.rings[0].slotCount, 8);
+  assert.equal(geom3.rings[1].slotCount, 12);
+  assert.equal(geom3.rings[2].slotCount, 16);
+  assert.ok(geom3.rings[0].outerR < geom3.rings[1].innerR);
+  assert.ok(geom3.rings[1].outerR < geom3.rings[2].innerR);
+
+  const compactGeom4 = computeMultiRingRadialGeometry({
+    layerCount: 4,
+    layerSlotCounts: [6, 10, 14, 18],
+    viewportWidth: 390,
+    viewportHeight: 740,
+  });
+  assert.equal(compactGeom4.rings.length, 4);
+  assert.ok(compactGeom4.outerR <= 170);
+  assert.ok(compactGeom4.deadzoneR < compactGeom4.innerHubR);
+
+  // 3. Concentric radial selection resolves deadzone + each ring layer accurately
+  const hubX = 500;
+  const hubY = 450;
+  const deadHit = resolveMultiRingRadialSelection(505, 455, hubX, hubY, geom3.rings, geom3.deadzoneR);
+  assert.equal(deadHit.inDeadzone, true);
+  assert.equal(deadHit.layerIndex, -1);
+
+  const ring0R = (geom3.rings[0].innerR + geom3.rings[0].outerR) * 0.5;
+  const ring1R = (geom3.rings[1].innerR + geom3.rings[1].outerR) * 0.5;
+  const ring2R = (geom3.rings[2].innerR + geom3.rings[2].outerR) * 0.5;
+
+  // Ring 0 (8 slots): 12 o'clock => slot 0, 3 o'clock => slot 2
+  const hitR0Top = resolveMultiRingRadialSelection(hubX, hubY - ring0R, hubX, hubY, geom3.rings, geom3.deadzoneR);
+  assert.equal(hitR0Top.layerIndex, 0);
+  assert.equal(hitR0Top.slotIndex, 0);
+  const hitR0Right = resolveMultiRingRadialSelection(hubX + ring0R, hubY, hubX, hubY, geom3.rings, geom3.deadzoneR);
+  assert.equal(hitR0Right.layerIndex, 0);
+  assert.equal(hitR0Right.slotIndex, 2);
+
+  // Ring 1 (12 slots): 6 o'clock => slot 6
+  const hitR1Bottom = resolveMultiRingRadialSelection(hubX, hubY + ring1R, hubX, hubY, geom3.rings, geom3.deadzoneR);
+  assert.equal(hitR1Bottom.layerIndex, 1);
+  assert.equal(hitR1Bottom.slotIndex, 6);
+
+  // Ring 2 (16 slots): 9 o'clock => slot 12, and far outer flick clamps to outer layer
+  const hitR2Left = resolveMultiRingRadialSelection(hubX - ring2R, hubY, hubX, hubY, geom3.rings, geom3.deadzoneR);
+  assert.equal(hitR2Left.layerIndex, 2);
+  assert.equal(hitR2Left.slotIndex, 12);
+  assert.equal(hitR2Left.hoveredOutside, false);
+
+  const flickFar = resolveMultiRingRadialSelection(hubX, hubY - (geom3.outerR + 80), hubX, hubY, geom3.rings, geom3.deadzoneR);
+  assert.equal(flickFar.layerIndex, 2);
+  assert.equal(flickFar.slotIndex, 0);
+  assert.equal(flickFar.hoveredOutside, true);
+
+  // 4. Ring distribution honors preferredRing when fitting & paginates when capacity shrinks
+  const sampleItems = Array.from({ length: 45 }, (_, i) => ({
+    id: `item:${i}`,
+    label: `项目 ${i}`,
+    shortLabel: `项${i}`,
+    accentHex: '#38bdf8',
+  }));
+  const pagedSmall = distributeSectorsIntoRings(sampleItems, 2, [6, 8, 12, 16], 0);
+  assert.equal(pagedSmall.totalCapacity, 14);
+  assert.equal(pagedSmall.pageCount, 4);
+  assert.equal(pagedSmall.rings[0].length, 6);
+  assert.equal(pagedSmall.rings[1].length, 8);
+  const pagedLast = distributeSectorsIntoRings(sampleItems, 2, [6, 8, 12, 16], 3);
+  assert.equal(pagedLast.pageIndex, 3);
+  assert.equal(pagedLast.visibleCount, 3);
+
+  // 5. Complete application menu backups in buildMultiLayerRadialSectors
+  const ctx: MultiLayerRadialContext = {
+    cameraMode: 'explorer',
+    locomotionMode: 'walk_jetpack',
+    terrainOverlay: 'material',
+    activeToolId: 'carve',
+    simPaused: false,
+    isFullscreen: false,
+    zenViewport: false,
+    iconOnlyMode: false,
+    buttonDisplayMode: 'both',
+    uiLayoutMode: 'workstation',
+    iconStyle: 'cad_eng',
+    terrainRenderMode: 'smooth',
+    smoothMeshAlgorithm: 'surface_nets',
+    blockyRenderAlgorithm: 'gpu_dda',
+    fluidRenderStyle: 'ssfr',
+    qualityPreset: 'high',
+    touchEnabled: false,
+    muted: false,
+    fluidRadialDrag: true,
+    leftDockOpen: true,
+    bottomDockOpen: true,
+    activeRightTab: 'observatory',
+    showCoordGrid: true,
+    showGravityVectors: false,
+    wireframe: false,
+    cutawayActive: false,
+    orbitUnlocked: false,
+    pointerLocked: false,
+    mapsOpen: false,
+    directorOpen: false,
+    seedModalOpen: false,
+    architectureOpen: false,
+    debugInspectorOpen: false,
+    customTools: [
+      createCustomToolTemplate('probe', {
+        id: 'custom_probe_1',
+        name: '自定义声波钻探',
+        desc: '测试自定义工具进圆盘',
+      }),
+    ],
+  };
+
+  // ui_hub aggregates quick sub-menus, inspector panels, modals, tools, actions & workspace switchers
+  const hubItems = buildMultiLayerRadialSectors('ui_hub', ctx);
+  assert.ok(hubItems.length >= 30);
+  assert.ok(hubItems.some((i) => i.id === 'sub:panels'));
+  assert.ok(hubItems.some((i) => i.id === 'sub:modals'));
+  assert.ok(hubItems.some((i) => i.id === 'sub:workspace'));
+  assert.ok(hubItems.some((i) => i.id === 'panel:system'));
+  assert.ok(hubItems.some((i) => i.id === 'modal:semantic_mesh'));
+
+  // panels group backs up all 9 RightInspectorTabs + dock toggles + sub-menu links
+  const panelItems = buildMultiLayerRadialSectors('panels', ctx);
+  for (const tabId of ['observatory', 'gravity', 'atmos', 'metabolism', 'survey', 'studio', 'system', 'debug', 'companion']) {
+    assert.ok(panelItems.some((i) => i.id === `panel:${tabId}`), `Missing panel:${tabId}`);
+  }
+
+  // modals group backs up seed/maps/director/semantic_mesh/architecture/pause/share/debug_inspector + save/undo/redo/reset
+  const modalItems = buildMultiLayerRadialSectors('modals', ctx);
+  for (const modalId of ['seed', 'maps', 'director', 'semantic_mesh', 'architecture', 'pause', 'share', 'debug_inspector']) {
+    assert.ok(modalItems.some((i) => i.id === `modal:${modalId}`), `Missing modal:${modalId}`);
+  }
+  assert.ok(modalItems.some((i) => i.id === 'action:return_title'));
+
+  // workspace group backs up all 4 UI layouts, 3 button display modes, and all 10 icon styles
+  const workspaceItems = buildMultiLayerRadialSectors('workspace', ctx);
+  assert.ok(workspaceItems.some((i) => i.id === 'layout:workstation'));
+  assert.ok(workspaceItems.some((i) => i.id === 'layout:studio_pro'));
+  assert.ok(workspaceItems.some((i) => i.id === 'icon_style:cad_eng'));
+  assert.ok(workspaceItems.some((i) => i.id === 'icon_style:cad_eng_light'));
+  assert.ok(workspaceItems.some((i) => i.id === 'display:both'));
+
+  // tools group backs up every BUILTIN_TOOLS + customTools cleanly across 3+ layers
+  const toolItems = buildMultiLayerRadialSectors('tools', ctx);
+  for (const t of BUILTIN_TOOLS) {
+    assert.ok(toolItems.some((i) => i.id === `tool:${t.id}`), `Missing tool:${t.id}`);
+  }
+  assert.ok(toolItems.some((i) => i.id === 'tool:custom_probe_1'));
+});
+
+test('Fisheye radial menu Mode 2: dense micro-button layout, proximity-based magnification, and stable hit-testing', () => {
+  // 1. radialMenuMode defaults to hexagonal honeycomb pure-icon fisheye mode
+  assert.equal(DEFAULT_BROWSER_ADAPT_CONFIG.radialMenuMode, 'fisheye_cluster');
+  assert.equal(resolveBrowserAdaptConfig(undefined).radialMenuMode, 'fisheye_cluster');
+  assert.equal(
+    resolveBrowserAdaptConfig({ radialMenuMode: 'concentric_rings' }).radialMenuMode,
+    'concentric_rings',
+  );
+
+  // Multi-level detection, reserved menu navigation helpers, & opposite-color contrast adjustment helpers
+  assert.equal(isMultiLevelRadialItem({ id: 'sub:tools' }), true);
+  assert.equal(isMultiLevelRadialItem({ id: 'cam:explorer' }), false);
+  assert.equal(isMenuNavRadialItem({ id: 'nav:back' }), true);
+  assert.equal(isMenuNavRadialItem({ id: 'nav:pin_lock' }), true);
+  assert.equal(isMenuNavRadialItem({ id: 'cam:explorer' }), false);
+  const navSample = buildRadialMenuNavItems({ locked: true, canGoBack: true, isAtHub: false });
+  assert.equal(navSample.length, 6);
+  assert.equal(navSample.find((n) => n.id === 'nav:pin_lock')?.active, true);
+  const darkenedCyan = resolveContrastIconColor('#38bdf8', true);
+  const liftedNavy = resolveContrastIconColor('#0f172a', false);
+  assert.notEqual(darkenedCyan.toLowerCase(), '#38bdf8');
+  assert.notEqual(liftedNavy.toLowerCase(), '#0f172a');
+
+  const ctx: MultiLayerRadialContext = {
+    cameraMode: 'explorer',
+    locomotionMode: 'walk_jetpack',
+    terrainOverlay: 'material',
+    activeToolId: 'carve',
+    simPaused: false,
+    isFullscreen: false,
+    zenViewport: false,
+    iconOnlyMode: false,
+    buttonDisplayMode: 'both',
+    uiLayoutMode: 'workstation',
+    iconStyle: 'cad_eng',
+    terrainRenderMode: 'smooth',
+    smoothMeshAlgorithm: 'surface_nets',
+    blockyRenderAlgorithm: 'gpu_dda',
+    fluidRenderStyle: 'ssfr',
+    qualityPreset: 'high',
+    touchEnabled: false,
+    muted: false,
+    fluidRadialDrag: true,
+    leftDockOpen: true,
+    bottomDockOpen: true,
+    activeRightTab: null,
+    showCoordGrid: false,
+    showGravityVectors: false,
+    wireframe: false,
+    cutawayActive: false,
+    orbitUnlocked: false,
+    pointerLocked: false,
+    mapsOpen: false,
+    directorOpen: false,
+    seedModalOpen: false,
+    architectureOpen: false,
+    debugInspectorOpen: false,
+    customTools: [],
+  };
+
+  // 2. Dense Mode 2 catalog aggregates 85+ unique icons (sub:* portals, panels, modals, cameras, render algos, tools, workspace)
+  const denseHubItems = buildFisheyeDenseItems('ui_hub', ctx);
+  assert.ok(denseHubItems.length >= 85, `Expected >= 85 dense items, got ${denseHubItems.length}`);
+  const idSet = new Set(denseHubItems.map((it) => it.id));
+  assert.equal(idSet.size, denseHubItems.length, 'Dense fisheye items must be deduplicated');
+  assert.ok(idSet.has('sub:panels'));
+  assert.ok(idSet.has('sub:render_style'));
+  assert.ok(idSet.has('panel:observatory'));
+  assert.ok(idSet.has('cam:explorer'));
+  assert.ok(idSet.has('tool:carve'));
+  assert.ok(idSet.has('icon_style:cad_eng'));
+
+  // 8-level honeycomb supports 9 concentric hex rings (270 cells) cleanly
+  const layout8 = computeFisheyeConstellationLayout({
+    items: denseHubItems,
+    layerCount: 8,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  });
+  assert.equal(layout8.geometry.hexRingCount, 9);
+  assert.equal(layout8.totalCapacity, 270);
+
+  // 3. Layout packs higher capacity across hexagonal honeycomb rings approximating a circle
+  const layout = computeFisheyeConstellationLayout({
+    items: denseHubItems,
+    layerCount: 3,
+    layerSlotCounts: [8, 12, 16, 18],
+    pageIndex: 0,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  });
+  assert.equal(layout.geometry.layerCount, 3);
+  assert.equal(layout.geometry.hexRingCount, 4);
+  assert.deepEqual(layout.geometry.ringCapacities, [6, 12, 18, 24]);
+  assert.ok(layout.totalCapacity >= 55);
+  assert.ok(layout.nodes.length >= 55);
+
+  // Verify unique axial hex coordinates & ring 1 forms a regular hexagon equidistant at hexPitch
+  const hexKeySet = new Set(layout.nodes.map((n) => `${n.hexQ},${n.hexR}`));
+  assert.equal(hexKeySet.size, layout.nodes.length, 'Hex coordinates must be unique');
+  const ring1 = layout.nodes.filter((n) => n.layerIndex === 0);
+  assert.equal(ring1.length, 6);
+  for (const n of ring1) {
+    assert.ok(
+      Math.abs(n.radius - layout.geometry.hexPitch) < 0.1,
+      `Ring 1 hex node should sit at hexPitch (${layout.geometry.hexPitch}), got ${n.radius}`,
+    );
+    assert.equal(
+      isMenuNavRadialItem(n.item),
+      true,
+      `Ring 0 cell must be reserved for menu navigation, got ${n.item.id}`,
+    );
+  }
+  const ring1Ids = new Set(ring1.map((n) => n.item.id));
+  for (const navId of ['nav:back', 'nav:pin_lock', 'nav:hub', 'nav:prev_page', 'nav:next_page', 'nav:close']) {
+    assert.ok(ring1Ids.has(navId), `Ring 0 missing reserved nav button ${navId}`);
+  }
+
+  // Sub-menu layouts also reserve all 6 Ring-0 slots strictly for menu navigation
+  const subMenuItems = buildFisheyeDenseItems('tools', ctx);
+  const subMenuLayout = computeFisheyeConstellationLayout({
+    items: subMenuItems,
+    layerCount: 3,
+    pageIndex: 0,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  });
+  const subRing0 = subMenuLayout.nodes.filter((n) => n.layerIndex === 0);
+  assert.equal(subRing0.length, 6);
+  assert.ok(subRing0.every((n) => isMenuNavRadialItem(n.item)));
+
+  // 4. Proximity fisheye scaling: node directly under pointer hits maxScale with zero drift; far nodes shrink
+  const targetNode = layout.nodes[Math.floor(layout.nodes.length / 2)];
+  const oppositeNode = layout.nodes.reduce((farthest, cur) => {
+    const curD = Math.hypot(cur.baseX - targetNode.baseX, cur.baseY - targetNode.baseY);
+    const farD = Math.hypot(farthest.baseX - targetNode.baseX, farthest.baseY - targetNode.baseY);
+    return curD > farD ? cur : farthest;
+  }, layout.nodes[0]);
+
+  const transforms = computeFisheyeNodeTransforms({
+    nodes: layout.nodes,
+    pointerRelX: targetNode.baseX,
+    pointerRelY: targetNode.baseY,
+    lensRadius: layout.geometry.lensRadius,
+    minScale: layout.geometry.minScale,
+    maxScale: layout.geometry.maxScale,
+    inDeadzone: false,
+    baseButtonRadius: layout.geometry.baseButtonRadius,
+    minGapPx: layout.geometry.minGapPx,
+    innerHubR: layout.geometry.innerHubR,
+  });
+
+  const targetTf = transforms[targetNode.index];
+  const oppositeTf = transforms[oppositeNode.index];
+  assert.ok(Math.abs(targetTf.scale - layout.geometry.maxScale) < 1e-3);
+  assert.ok(targetTf.x - targetNode.baseX === 0 && targetTf.y - targetNode.baseY === 0);
+  assert.ok(oppositeTf.scale < targetTf.scale);
+  assert.ok(oppositeTf.scale <= layout.geometry.minScale + 0.05);
+  assert.ok(targetTf.zIndex > oppositeTf.zIndex);
+
+  // Strict zero-overlap invariant across ALL pairs of icons under maximum zoom
+  for (let i = 0; i < transforms.length; i++) {
+    for (let j = i + 1; j < transforms.length; j++) {
+      const rI = layout.geometry.baseButtonRadius * transforms[i].scale;
+      const rJ = layout.geometry.baseButtonRadius * transforms[j].scale;
+      const reqDist = rI + rJ + layout.geometry.minGapPx;
+      const actualDist = Math.hypot(
+        transforms[j].x - transforms[i].x,
+        transforms[j].y - transforms[i].y,
+      );
+      assert.ok(
+        actualDist >= reqDist - 0.5,
+        `Hex icons ${i} and ${j} overlap: dist=${actualDist.toFixed(2)} < req=${reqDist.toFixed(2)}`,
+      );
+    }
+  }
+
+  // Deadzone keeps calm uniform scale
+  const deadTransforms = computeFisheyeNodeTransforms({
+    nodes: layout.nodes,
+    pointerRelX: 2,
+    pointerRelY: 2,
+    lensRadius: layout.geometry.lensRadius,
+    minScale: layout.geometry.minScale,
+    maxScale: layout.geometry.maxScale,
+    inDeadzone: true,
+    baseButtonRadius: layout.geometry.baseButtonRadius,
+    minGapPx: layout.geometry.minGapPx,
+    innerHubR: layout.geometry.innerHubR,
+  });
+  assert.ok(deadTransforms.every((tf) => tf.scale === 0.94 && tf.focusWeight === 0));
+
+  // 5. Hit-testing respects deadzone & picks the node nearest the resting coordinate without cursor drift
+  const centerX = 640;
+  const centerY = 420;
+  const deadSel = resolveFisheyeRadialSelection(centerX + 4, centerY - 3, centerX, centerY, layout);
+  assert.equal(deadSel.inDeadzone, true);
+  assert.equal(deadSel.nodeIndex, -1);
+
+  const nodeSel = resolveFisheyeRadialSelection(
+    centerX + targetNode.baseX + 2,
+    centerY + targetNode.baseY - 2,
+    centerX,
+    centerY,
+    layout,
+  );
+  assert.equal(nodeSel.inDeadzone, false);
+  assert.equal(nodeSel.nodeIndex, targetNode.index);
+
+  // 6. Detached hexagonal magnifier loupe extracts exact 1-ring neighbors & NEVER overlaps main honeycomb
+  const innerTarget = layout.nodes.find((n) => n.layerIndex === 1) ?? layout.nodes[10];
+  const hood = extractHexNeighborhood(layout.nodes, innerTarget.index);
+  assert.ok(hood);
+  assert.equal(hood.center.index, innerTarget.index);
+  assert.equal(hood.neighbors.length, 6);
+  for (const slot of hood.neighbors) {
+    assert.ok(Math.abs(Math.hypot(slot.unitX, slot.unitY) - 1) < 1e-6);
+  }
+  assert.ok(hood.filledCount >= 4 && hood.filledCount <= 7);
+
+  // Right-side placement when menu is centered/left
+  const loupeRight = computeHexLoupePlacement({
+    menuCenterX: 480,
+    menuCenterY: 450,
+    mainOuterR: layout.geometry.outerR,
+    mainHexPitch: layout.geometry.hexPitch,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    pointerRelX: 20,
+    pointerRelY: 0,
+    gapPx: 20,
+  });
+  assert.equal(loupeRight.side, 'right');
+  const distRight = Math.hypot(loupeRight.centerX - 480, loupeRight.centerY - 450);
+  assert.ok(
+    distRight >= layout.geometry.outerR + loupeRight.loupeOuterR + 19,
+    `Loupe overlaps main honeycomb: dist=${distRight} < required=${layout.geometry.outerR + loupeRight.loupeOuterR + 20}`,
+  );
+
+  // Flips to left when menu sits close to right viewport edge
+  const loupeLeft = computeHexLoupePlacement({
+    menuCenterX: 1120,
+    menuCenterY: 450,
+    mainOuterR: layout.geometry.outerR,
+    mainHexPitch: layout.geometry.hexPitch,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    gapPx: 20,
+  });
+  assert.equal(loupeLeft.side, 'left');
+  const distLeft = Math.hypot(loupeLeft.centerX - 1120, loupeLeft.centerY - 450);
+  assert.ok(distLeft >= layout.geometry.outerR + loupeLeft.loupeOuterR + 19);
+});
+
+test('Blender-style Ctrl+Space single-module maximize matches shortcut and covers all bars and docks', () => {
+  // Exact Ctrl+Space match (both code and key)
+  assert.equal(isCtrlSpaceAreaShortcut({ code: 'Space', ctrlKey: true }), true);
+  assert.equal(isCtrlSpaceAreaShortcut({ key: ' ', ctrlKey: true }), true);
+
+  // Rejects modified combos, non-Ctrl Space, and IME composing
+  assert.equal(isCtrlSpaceAreaShortcut({ code: 'Space', ctrlKey: false }), false);
+  assert.equal(isCtrlSpaceAreaShortcut({ code: 'Space', ctrlKey: true, shiftKey: true }), false);
+  assert.equal(isCtrlSpaceAreaShortcut({ code: 'Space', ctrlKey: true, altKey: true }), false);
+  assert.equal(isCtrlSpaceAreaShortcut({ code: 'Space', ctrlKey: true, metaKey: true }), false);
+  assert.equal(isCtrlSpaceAreaShortcut({ code: 'Space', ctrlKey: true, isComposing: true }), false);
+  assert.equal(isCtrlSpaceAreaShortcut({ code: 'KeyK', ctrlKey: true }), false);
+
+  // Covers menu bars, context bars, left/right rails, bottom docks, inspectors, and 3D viewport
+  const ids = new Set(MAXIMIZABLE_AREA_RULES.map((r) => r.id));
+  for (const requiredId of [
+    'cad-top-bar',
+    'studio-top-menubar',
+    'cosmos-command-header',
+    'observatory-top-bar',
+    'mobile-compact-top-bar',
+    'viewport-context-header',
+    'studio-viewport-subheader',
+    'left-tool-palette',
+    'studio-left-tool-rail',
+    'observatory-left-rail',
+    'cosmos-left-toolbar',
+    'right-activity-rail',
+    'right-legend-dock',
+    'right-inspector-pane',
+    'right-inspector-dock',
+    'studio-right-dock',
+    'observatory-right-drawer',
+    'bottom-parameter-bench',
+    'cad-bottom-dock',
+    'studio-bottom-timeline',
+    'observatory-bottom-vernier',
+    'mobile-compact-bottom-dock',
+    'planet-stage-wrapper',
+  ]) {
+    assert.ok(ids.has(requiredId), `Missing maximizable area rule for ${requiredId}`);
+  }
+
+  // Ensures inner sub-bars (activity rail, legend dock, inspector pane) precede outer container
+  const idxRail = MAXIMIZABLE_AREA_RULES.findIndex((r) => r.id === 'right-activity-rail');
+  const idxPane = MAXIMIZABLE_AREA_RULES.findIndex((r) => r.id === 'right-inspector-pane');
+  const idxDock = MAXIMIZABLE_AREA_RULES.findIndex((r) => r.id === 'right-inspector-dock');
+  assert.ok(idxRail >= 0 && idxRail < idxDock);
+  assert.ok(idxPane >= 0 && idxPane < idxDock);
+
+  // Ensures full bottom bench precedes inner cad-bottom-dock so slim header bar stays included
+  const idxBench = MAXIMIZABLE_AREA_RULES.findIndex((r) => r.id === 'bottom-parameter-bench');
+  const idxCadBottom = MAXIMIZABLE_AREA_RULES.findIndex((r) => r.id === 'cad-bottom-dock');
+  assert.ok(idxBench >= 0 && idxBench < idxCadBottom);
+});
+
+
 
 
 

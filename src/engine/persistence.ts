@@ -142,7 +142,21 @@ export function nextUiButtonDisplayMode(mode: UiButtonDisplayMode): UiButtonDisp
   return 'both';
 }
 
-export type UiIconStyle = 'outline' | 'square_solid';
+export type UiIconStyle =
+  | 'cad_eng'
+  | 'cad_eng_light'
+  | 'geo_square'
+  | 'stained_glass'
+  | 'full_art_tile'
+  | 'gouache_print'
+  | 'constructivist'
+  | 'outline'
+  | 'square_solid'
+  | 'adaptive_hud';
+
+export type AdaptiveIconShape = 'square' | 'rect' | 'circle' | 'wheel';
+export type AdaptiveIconShapePref = 'auto' | AdaptiveIconShape;
+export type AdaptiveIconDensity = 'compact' | 'standard' | 'detailed';
 
 export interface IconStyleMeta {
   readonly id: UiIconStyle;
@@ -152,6 +166,48 @@ export interface IconStyleMeta {
 }
 
 export const UI_ICON_STYLES: ReadonlyArray<IconStyleMeta> = [
+  {
+    id: 'cad_eng',
+    label: '精密工程制图',
+    shortLabel: '工程',
+    desc: '67个双线权正交矢量工程图标，配微刻度标尺、碳灰暗底、工程蓝构造线与克制功能微色点，严守直角方形边界',
+  },
+  {
+    id: 'cad_eng_light',
+    label: '亮色工程制图',
+    shortLabel: '亮工',
+    desc: '67个双线权正交矢量工程图标，白图纸浅底配深墨主轮廓、工程钴蓝构造线与克制功能微色点，严守直角方形边界',
+  },
+  {
+    id: 'geo_square',
+    label: '几何方格矢量',
+    shortLabel: '方格',
+    desc: '67个纯方格与45°折角矢量重组图标，严守直角方形边界并按功能语义分配高对比色彩',
+  },
+  {
+    id: 'stained_glass',
+    label: '彩色琉璃镶嵌',
+    shortLabel: '琉璃',
+    desc: '67张独立满幅彩色玻璃镶嵌图像，铅线分格与明快通透宝石釉色，无缝零留白拼图',
+  },
+  {
+    id: 'full_art_tile',
+    label: '满幅油画图标',
+    shortLabel: '满画',
+    desc: '全新独立绘制的37张满幅方形油画图像，不复用任何旧SVG，铺满边缘不留白',
+  },
+  {
+    id: 'gouache_print',
+    label: '水粉版画图标',
+    shortLabel: '版画',
+    desc: '矿物水粉版画与柔和莫兰迪彩系，按功能独享盾/叶/拱门/六边/菱形/印章异形轮廓与双层套色叠印',
+  },
+  {
+    id: 'constructivist',
+    label: '构成主义图标',
+    shortLabel: '构成',
+    desc: '炭黑与骨白的经典构成主义几何语言，默认素雅统一，选择色标后按需高亮对应功能',
+  },
   {
     id: 'outline',
     label: '经典线框图标',
@@ -164,17 +220,90 @@ export const UI_ICON_STYLES: ReadonlyArray<IconStyleMeta> = [
     shortLabel: '方实',
     desc: '高对比实心方块图标，边缘完全适配按钮尺寸',
   },
+  {
+    id: 'adaptive_hud',
+    label: '自适应精密图标',
+    shortLabel: '精密',
+    desc: '自适应方/长方/圆/轮盘造型，内置微刻度环、通道色条与多维信息槽',
+  },
+];
+
+export const ADAPTIVE_ICON_SHAPE_PREFS: ReadonlyArray<{
+  readonly id: AdaptiveIconShapePref;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly desc: string;
+}> = [
+  { id: 'auto', label: '自动形态适配', shortLabel: '自动', desc: '按容器几何自动切换方/长方/圆/轮盘' },
+  { id: 'square', label: '切角正方形', shortLabel: '方形', desc: '紧凑图标统一采用精密八角切角方框' },
+  { id: 'rect', label: '遥测长方形', shortLabel: '长方', desc: '水平图标采用左仓右读长方形铭牌' },
+  { id: 'circle', label: '光学刻度圆', shortLabel: '圆形', desc: '紧凑图标统一采用分度准星圆环' },
+  { id: 'wheel', label: '星仪轮盘形', shortLabel: '轮盘', desc: '紧凑图标统一采用齿环多段转盘' },
+];
+
+export const ADAPTIVE_ICON_DENSITIES: ReadonlyArray<{
+  readonly id: AdaptiveIconDensity;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly desc: string;
+}> = [
+  { id: 'compact', label: '精简', shortLabel: '精简', desc: '仅保留精密外框与核心图标' },
+  { id: 'standard', label: '标准', shortLabel: '标准', desc: '显示角标刻度与通道色条' },
+  { id: 'detailed', label: '详尽', shortLabel: '详尽', desc: '显示微刻度、索引代码与多维进度指示' },
 ];
 
 export function resolveUiIconStyle(style?: unknown): UiIconStyle {
-  return style === 'square_solid' ? 'square_solid' : 'outline';
+  if (
+    style === 'cad_eng' ||
+    style === 'cad_eng_light' ||
+    style === 'geo_square' ||
+    style === 'stained_glass' ||
+    style === 'full_art_tile' ||
+    style === 'gouache_print' ||
+    style === 'constructivist' ||
+    style === 'outline' ||
+    style === 'square_solid' ||
+    style === 'adaptive_hud'
+  ) {
+    return style;
+  }
+  return 'cad_eng';
 }
 
 export function nextUiIconStyle(style: UiIconStyle): UiIconStyle {
-  return style === 'square_solid' ? 'outline' : 'square_solid';
+  if (style === 'cad_eng') return 'cad_eng_light';
+  if (style === 'cad_eng_light') return 'geo_square';
+  if (style === 'geo_square') return 'stained_glass';
+  if (style === 'stained_glass') return 'full_art_tile';
+  if (style === 'full_art_tile') return 'gouache_print';
+  if (style === 'gouache_print') return 'constructivist';
+  if (style === 'constructivist') return 'outline';
+  if (style === 'outline') return 'square_solid';
+  if (style === 'square_solid') return 'adaptive_hud';
+  return 'cad_eng';
 }
 
-let currentUiIconStyle: UiIconStyle = 'outline';
+export function resolveAdaptiveIconShapePref(pref?: unknown): AdaptiveIconShapePref {
+  if (
+    pref === 'auto' ||
+    pref === 'square' ||
+    pref === 'rect' ||
+    pref === 'circle' ||
+    pref === 'wheel'
+  ) {
+    return pref;
+  }
+  return 'auto';
+}
+
+export function resolveAdaptiveIconDensity(density?: unknown): AdaptiveIconDensity {
+  if (density === 'compact' || density === 'standard' || density === 'detailed') {
+    return density;
+  }
+  return 'standard';
+}
+
+let currentUiIconStyle: UiIconStyle = 'cad_eng';
 const uiIconStyleListeners = new Set<() => void>();
 
 export function getCurrentUiIconStyle(): UiIconStyle {
@@ -195,6 +324,54 @@ export function subscribeUiIconStyle(listener: () => void): () => void {
   uiIconStyleListeners.add(listener);
   return () => {
     uiIconStyleListeners.delete(listener);
+  };
+}
+
+let currentAdaptiveIconShapePref: AdaptiveIconShapePref = 'auto';
+const adaptiveIconShapeListeners = new Set<() => void>();
+
+export function getCurrentAdaptiveIconShapePref(): AdaptiveIconShapePref {
+  return currentAdaptiveIconShapePref;
+}
+
+export function setCurrentAdaptiveIconShapePref(pref: AdaptiveIconShapePref): void {
+  const resolved = resolveAdaptiveIconShapePref(pref);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.tsIconShapePref = resolved;
+  }
+  if (currentAdaptiveIconShapePref === resolved) return;
+  currentAdaptiveIconShapePref = resolved;
+  adaptiveIconShapeListeners.forEach((fn) => fn());
+}
+
+export function subscribeAdaptiveIconShapePref(listener: () => void): () => void {
+  adaptiveIconShapeListeners.add(listener);
+  return () => {
+    adaptiveIconShapeListeners.delete(listener);
+  };
+}
+
+let currentAdaptiveIconDensity: AdaptiveIconDensity = 'standard';
+const adaptiveIconDensityListeners = new Set<() => void>();
+
+export function getCurrentAdaptiveIconDensity(): AdaptiveIconDensity {
+  return currentAdaptiveIconDensity;
+}
+
+export function setCurrentAdaptiveIconDensity(density: AdaptiveIconDensity): void {
+  const resolved = resolveAdaptiveIconDensity(density);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.tsIconDensity = resolved;
+  }
+  if (currentAdaptiveIconDensity === resolved) return;
+  currentAdaptiveIconDensity = resolved;
+  adaptiveIconDensityListeners.forEach((fn) => fn());
+}
+
+export function subscribeAdaptiveIconDensity(listener: () => void): () => void {
+  adaptiveIconDensityListeners.add(listener);
+  return () => {
+    adaptiveIconDensityListeners.delete(listener);
   };
 }
 
@@ -229,6 +406,9 @@ export interface StoredUserPrefs {
   iconOnlyMode?: boolean;
   buttonDisplayMode?: UiButtonDisplayMode;
   iconStyle?: UiIconStyle;
+  adaptiveIconShape?: AdaptiveIconShapePref;
+  adaptiveIconDensity?: AdaptiveIconDensity;
+  activeLegendIds?: string[];
   orbitCameraUnlocked?: boolean;
   smartCameraEnabled?: boolean;
   showGyroscopeHud?: boolean;
@@ -430,6 +610,11 @@ export function loadStoredPrefs(): StoredUserPrefs {
       iconOnlyMode: parsed.iconOnlyMode,
       buttonDisplayMode: resolveUiButtonDisplayMode(parsed.buttonDisplayMode, parsed.iconOnlyMode),
       iconStyle: resolveUiIconStyle(parsed.iconStyle),
+      adaptiveIconShape: resolveAdaptiveIconShapePref(parsed.adaptiveIconShape),
+      adaptiveIconDensity: resolveAdaptiveIconDensity(parsed.adaptiveIconDensity),
+      activeLegendIds: Array.isArray(parsed.activeLegendIds)
+        ? parsed.activeLegendIds.filter((id): id is string => typeof id === 'string')
+        : undefined,
       orbitCameraUnlocked: parsed.orbitCameraUnlocked,
       smartCameraEnabled: parsed.smartCameraEnabled,
       showGyroscopeHud: parsed.showGyroscopeHud,
@@ -463,7 +648,9 @@ export function loadStoredPrefs(): StoredUserPrefs {
       keyBindings: parsed.keyBindings ? resolveKeyBindings(parsed.keyBindings) : undefined,
       gamepadConfig: parsed.gamepadConfig ? resolveGamepadConfig(parsed.gamepadConfig) : undefined,
       mouseConfig: parsed.mouseConfig ? resolveMouseConfig(parsed.mouseConfig) : undefined,
-      touchOverlayConfig: parsed.touchOverlayConfig ? resolveTouchConfig(parsed.touchOverlayConfig) : undefined,
+      touchOverlayConfig: parsed.touchOverlayConfig
+        ? { ...resolveTouchConfig(parsed.touchOverlayConfig), showVirtualPad: true }
+        : undefined,
       stylusConfig: parsed.stylusConfig
         ? {
             pressureSensitivity: Math.max(0.2, Math.min(2.5, Number(parsed.stylusConfig.pressureSensitivity ?? 1.0))),

@@ -4,13 +4,20 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clapperboard,
   Droplets,
   Film,
   Focus,
   Globe2,
+  Grid,
   LayoutGrid,
+  Map as MapIcon,
+  Network,
   Pause,
+  Play,
   Redo2,
+  Scissors,
+  Search,
   Undo2,
   X,
 } from 'lucide-react';
@@ -20,10 +27,14 @@ import {
   UI_LAYOUT_MODE_META,
   UiLayoutMode,
 } from '../engine/locomotion';
+import { openSemanticMesh } from '../engine/semanticMesh';
 import { PlanetToolDef } from '../engine/toolRegistry';
 import { SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
+import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { RightInspectorTab } from './RightInspectorDock';
 import { ToolIcon } from './ToolIcon';
+import { FullArtUiIcon } from './FullArtUiIcon';
+import { PagedScrollContainer } from './PagedScrollbar';
 
 const OBS_INSPECTOR_TABS: ReadonlyArray<{ id: RightInspectorTab; label: string }> = [
   { id: 'observatory', label: '观测' },
@@ -128,7 +139,11 @@ export const ObservatoryTopBar: React.FC<{
           onClick={onPause}
           className="h-7 px-3 border border-[var(--obs-border-accent)] bg-[var(--obs-accent-soft)] hover:bg-[var(--obs-accent)] text-[var(--obs-accent-bright)] hover:text-[var(--obs-accent-ink)] text-xs font-medium tracking-[0.04em] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
-          <Pause className="w-3 h-3 shrink-0" />
+          <FullArtUiIcon
+            id="ui_pause_sim"
+            fallback={<Pause className="w-3 h-3 shrink-0" />}
+            className="w-4 h-4 shrink-0"
+          />
           <span>暂停</span>
         </button>
       </div>
@@ -142,40 +157,66 @@ export const ObservatoryLeftRail: React.FC<{
   config: SandboxConfig;
   canUndo: boolean;
   canRedo: boolean;
+  cutawayEnabled?: boolean;
   onSelectTool: (tool: PlanetToolDef) => void;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
   onUndo: () => void;
   onRedo: () => void;
   onClearWater: () => void;
   onOpenStudio: () => void;
+  onToggleCutaway?: () => void;
+  onToggleMaps?: () => void;
+  onToggleDirector?: () => void;
 }> = ({
   tools,
   activeTool,
   config,
   canUndo,
   canRedo,
+  cutawayEnabled = false,
   onSelectTool,
   onUpdateConfig,
   onUndo,
   onRedo,
   onClearWater,
   onOpenStudio,
+  onToggleCutaway,
+  onToggleMaps,
+  onToggleDirector,
 }) => {
   const [expanded, setExpanded] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
-  const visibleTools = useMemo(() => tools.slice(0, 14), [tools]);
+  const visibleTools = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return tools;
+    return tools.filter(
+      (tool) =>
+        tool.name.toLowerCase().includes(q) ||
+        tool.desc.toLowerCase().includes(q) ||
+        (tool.keyHint ? tool.keyHint.toLowerCase().includes(q) : false),
+    );
+  }, [searchQuery, tools]);
+
+  const activeMaterial =
+    EDITOR_MATERIALS.find((mat) => mat.id === config.material) ?? EDITOR_MATERIALS[0];
   const radiusPct = Math.max(0, Math.min(100, ((config.brushRadius - 0.5) / 7.5) * 100));
   const strengthPct = Math.max(0, Math.min(100, ((config.brushStrength - 0.2) / 3.8) * 100));
 
   return (
     <aside
       data-testid="observatory-left-rail"
-      className={`obs-theme-dark obs-drawer-transition font-obs-sans shrink-0 h-full border-r border-[var(--obs-border)] bg-[var(--obs-surface)] flex flex-col z-[24] ${
-        expanded ? 'w-[244px]' : 'w-12'
+      data-allow-edge-scroll="true"
+      className={`obs-theme-dark obs-drawer-transition font-obs-sans shrink-0 h-full min-h-0 p-0 m-0 border-r border-[var(--obs-border)] bg-[var(--obs-surface)] flex flex-col z-[24] ${
+        expanded ? 'w-[244px]' : 'w-8'
       }`}
     >
       {/* Rail Header */}
-      <div className="h-9 px-2 border-b border-[var(--obs-border-subtle)] flex items-center justify-between gap-2 shrink-0">
+      <div
+        className={`border-b border-[var(--obs-border-subtle)] flex items-center shrink-0 p-0 m-0 ${
+          expanded ? 'h-9 px-2 justify-between gap-2' : 'w-full aspect-square justify-center gap-0'
+        }`}
+      >
         {expanded && (
           <span className="text-[11px] tracking-[0.06em] text-[var(--obs-text-muted)] pl-1 truncate">
             精密工具轨
@@ -185,30 +226,101 @@ export const ObservatoryLeftRail: React.FC<{
           type="button"
           data-testid="observatory-left-toggle"
           onClick={() => setExpanded((v) => !v)}
-          className="w-8 h-7 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-accent-bright)] transition-colors cursor-pointer shrink-0 ml-auto"
+          className={`${
+            expanded ? 'w-8 h-7 ml-auto' : 'w-full h-full p-0 m-0'
+          } flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-accent-bright)] transition-colors cursor-pointer shrink-0`}
           title={expanded ? '收起工具轨' : '展开工具轨'}
           aria-label={expanded ? '收起工具轨' : '展开工具轨'}
         >
           {expanded ? (
-            <ChevronLeft className="w-3.5 h-3.5" />
+            <FullArtUiIcon
+              id="ui_collapse_rail"
+              fallback={<ChevronLeft className="w-3.5 h-3.5" />}
+              className="w-5 h-5"
+            />
           ) : (
-            <ChevronRight className="w-3.5 h-3.5" />
+            <FullArtUiIcon
+              id="ui_expand_rail"
+              fallback={<ChevronRight className="w-3.5 h-3.5" />}
+              className="w-full h-full"
+            />
           )}
         </button>
       </div>
 
+      {/* Tool Search + Mesh Graph Trigger (Expanded Mode) */}
+      {expanded && (
+        <div className="pl-2 pr-0 py-0 h-8 border-b border-[var(--obs-border-subtle)] flex items-center gap-1.5 shrink-0">
+          <Search className="w-3 h-3 text-[var(--obs-text-muted)] shrink-0" />
+          <input
+            type="text"
+            data-testid="observatory-left-tool-search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={`搜索全部 ${tools.length} 个工具…`}
+            aria-label="搜索工具"
+            className="flex-1 min-w-0 bg-transparent text-[11px] text-[var(--obs-text)] placeholder:text-[var(--obs-text-muted)] outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label="清除搜索"
+              onClick={() => setSearchQuery('')}
+              className="text-[var(--obs-text-muted)] hover:text-[var(--obs-text)] cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            data-mesh-control="true"
+            data-testid="observatory-left-mesh-btn"
+            onClick={() => openSemanticMesh(searchQuery, null)}
+            title="打开网状搜索与标签关系图谱 [Ctrl+K]"
+            aria-label="打开网状关系图谱"
+            className="h-full px-2 border-l border-[var(--obs-border-subtle)] text-[var(--obs-text-secondary)] hover:text-[var(--obs-accent-bright)] text-[10.5px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <FullArtUiIcon
+              id="ui_semantic_mesh"
+              fallback={<Network className="w-3 h-3 shrink-0" />}
+              className="w-4 h-4 shrink-0"
+            />
+            <span>图谱</span>
+          </button>
+        </div>
+      )}
+
       {/* Scrollable Tools */}
-      <div className="flex-1 min-h-0 overflow-y-auto py-1.5 flex flex-col gap-0.5 px-1.5">
+      <PagedScrollContainer
+        axis="vertical"
+        outwardSide="right"
+        pagerPlacement={expanded ? 'footer' : 'ends'}
+        scrollStrategy="continuous_px"
+        stepPx={96}
+        dragToScroll
+        dataRadialScrollHost
+        testId="observatory-left-rail-scroller"
+        className={`flex-1 ${expanded ? 'min-h-[112px]' : 'min-h-0'} w-full`}
+        viewportClassName={expanded ? 'py-1.5 px-1.5 flex flex-col gap-0.5' : 'p-0 m-0 flex flex-col gap-0'}
+      >
+        {visibleTools.length === 0 && expanded && (
+          <div className="py-4 px-2 text-center text-[11px] text-[var(--obs-text-muted)]">
+            未找到匹配的工具
+          </div>
+        )}
         {visibleTools.map((tool) => {
           const active = activeTool.id === tool.id;
           return (
             <button
               key={tool.id}
               type="button"
+              data-icon-shape={expanded ? 'rect' : 'square'}
               onClick={() => onSelectTool(tool)}
               title={tool.desc || tool.name}
-              className={`h-8 flex items-center gap-2.5 transition-colors cursor-pointer shrink-0 border-b ${
-                expanded ? 'px-2.5 justify-start' : 'px-0 justify-center'
+              className={`flex items-center transition-colors cursor-pointer shrink-0 border-b ${
+                expanded
+                  ? 'h-8 px-2.5 justify-start gap-2.5'
+                  : 'w-full aspect-square p-0 m-0 gap-0 justify-center'
               } ${
                 active
                   ? 'bg-[var(--obs-accent-soft)] border-[var(--obs-accent)] text-[var(--obs-accent-bright)]'
@@ -237,10 +349,135 @@ export const ObservatoryLeftRail: React.FC<{
             全部工具与工坊…
           </button>
         )}
-      </div>
 
-      {/* Brush Vernier Sliders (visible when expanded) */}
+        {!expanded && (
+          <div className="shrink-0 border-t border-[var(--obs-border-subtle)] flex flex-col gap-0 p-0 m-0">
+            <button
+              type="button"
+              data-mesh-control="true"
+              data-testid="observatory-left-mesh-btn"
+              onClick={() => openSemanticMesh('', null)}
+              title="打开网状搜索与标签关系图谱 [Ctrl+K]"
+              aria-label="打开网状关系图谱"
+              className="w-full aspect-square p-0 m-0 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-accent-bright)] transition-colors cursor-pointer"
+            >
+              <FullArtUiIcon
+                id="ui_semantic_mesh"
+                fallback={<Network className="w-3.5 h-3.5" />}
+                className="w-full h-full"
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+              title={config.simPaused ? '恢复物理模拟' : '暂停物理模拟'}
+              aria-label={config.simPaused ? '恢复物理模拟' : '暂停物理模拟'}
+              aria-pressed={config.simPaused}
+              className={`w-full aspect-square p-0 m-0 flex items-center justify-center transition-colors cursor-pointer ${
+                config.simPaused
+                  ? 'bg-[var(--obs-accent-soft)] text-[var(--obs-accent-bright)]'
+                  : 'text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)]'
+              }`}
+            >
+              {config.simPaused ? (
+                <FullArtUiIcon
+                  id="ui_play_sim"
+                  fallback={<Play className="w-3.5 h-3.5" />}
+                  className="w-full h-full"
+                />
+              ) : (
+                <FullArtUiIcon
+                  id="ui_pause_sim"
+                  fallback={<Pause className="w-3.5 h-3.5" />}
+                  className="w-full h-full"
+                />
+              )}
+            </button>
+            {onToggleMaps && (
+              <button
+                type="button"
+                onClick={onToggleMaps}
+                title="世界地图投影"
+                aria-label="世界地图投影"
+                className="w-full aspect-square p-0 m-0 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-accent-bright)] transition-colors cursor-pointer"
+              >
+                <FullArtUiIcon
+                  id="ui_world_map"
+                  fallback={<MapIcon className="w-3.5 h-3.5" />}
+                  className="w-full h-full"
+                />
+              </button>
+            )}
+            {onToggleDirector && (
+              <button
+                type="button"
+                data-testid="observatory-left-director-btn"
+                onClick={onToggleDirector}
+                title="打开多轨视频导演工作室 [F9]"
+                aria-label="打开多轨视频导演工作室"
+                className="w-full aspect-square p-0 m-0 flex items-center justify-center text-[var(--obs-accent-bright)] bg-[var(--obs-accent-soft)] hover:bg-[var(--obs-accent)] hover:text-[var(--obs-accent-ink)] transition-colors cursor-pointer"
+              >
+                <FullArtUiIcon
+                  id="ui_director_clap"
+                  fallback={<Clapperboard className="w-3.5 h-3.5" />}
+                  className="w-full h-full"
+                />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="撤销"
+              aria-label="撤销"
+              className="w-full aspect-square p-0 m-0 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)] disabled:opacity-30 transition-colors cursor-pointer"
+            >
+              <FullArtUiIcon
+                id="ui_undo_arrow"
+                fallback={<Undo2 className="w-3.5 h-3.5" />}
+                className="w-full h-full"
+              />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="重做"
+              aria-label="重做"
+              className="w-full aspect-square p-0 m-0 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)] disabled:opacity-30 transition-colors cursor-pointer"
+            >
+              <FullArtUiIcon
+                id="ui_redo_arrow"
+                fallback={<Redo2 className="w-3.5 h-3.5" />}
+                className="w-full h-full"
+              />
+            </button>
+            <button
+              type="button"
+              onClick={onClearWater}
+              title="清空地表流体"
+              aria-label="清空地表流体"
+              className="w-full aspect-square p-0 m-0 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-accent-bright)] transition-colors cursor-pointer"
+            >
+              <FullArtUiIcon
+                id="ui_clear_water"
+                fallback={<Droplets className="w-3.5 h-3.5" />}
+                className="w-full h-full"
+              />
+            </button>
+          </div>
+        )}
+      </PagedScrollContainer>
+
+      {/* Brush Vernier Sliders & Material Swatches (visible when expanded; capped & scrollable on short viewports) */}
       {expanded && (
+        <div
+          data-radial-scroll-host="true"
+          data-drag-scroll="true"
+          data-drag-scroll-axis="vertical"
+          data-allow-edge-scroll="true"
+          className="shrink-0 max-h-[45%] overflow-y-auto no-scrollbar"
+        >
         <div className="px-3 py-2.5 border-t border-[var(--obs-border-subtle)] space-y-2.5 shrink-0">
           <div className="space-y-0.5">
             <div className="flex items-baseline justify-between text-[11px]">
@@ -284,44 +521,175 @@ export const ObservatoryLeftRail: React.FC<{
             />
           </div>
         </div>
+
+      {/* Material Swatches & Quick Toggles (Expanded Mode) */}
+        <div className="px-3 py-2 border-t border-[var(--obs-border-subtle)] space-y-2 shrink-0">
+          <div data-testid="observatory-left-materials">
+            <div className="flex items-baseline justify-between text-[10.5px] mb-1">
+              <span className="text-[var(--obs-text-secondary)]">地表材质</span>
+              <span className="font-obs-mono text-[var(--obs-accent-bright)]">
+                {activeMaterial.label}
+              </span>
+            </div>
+            <div className="grid grid-cols-7 gap-1">
+              {EDITOR_MATERIALS.map((mat) => {
+                const isActive = config.material === mat.id;
+                return (
+                  <button
+                    key={mat.id}
+                    type="button"
+                    title={`材质：${mat.label}`}
+                    aria-label={`材质：${mat.label}`}
+                    aria-pressed={isActive}
+                    onClick={() => onUpdateConfig({ material: mat.id })}
+                    className={`h-5 border flex items-center justify-center cursor-pointer transition-colors ${
+                      isActive
+                        ? 'border-[var(--obs-accent-bright)] bg-[var(--obs-accent-soft)]'
+                        : 'border-[var(--obs-border-subtle)] hover:border-[var(--obs-border)]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-[1px]"
+                      style={{ backgroundColor: mat.swatch }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1 text-[10px]">
+            <button
+              type="button"
+              onClick={() => onUpdateConfig({ simPaused: !config.simPaused })}
+              aria-pressed={config.simPaused}
+              className={`h-6 border flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                config.simPaused
+                  ? 'border-[var(--obs-accent)] bg-[var(--obs-accent-soft)] text-[var(--obs-accent-bright)]'
+                  : 'border-[var(--obs-border-subtle)] text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)]'
+              }`}
+            >
+              {config.simPaused ? <Play className="w-2.5 h-2.5" /> : <Pause className="w-2.5 h-2.5" />}
+              <span>{config.simPaused ? '运行' : '暂停'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateConfig({ wireframe: !config.wireframe })}
+              aria-pressed={config.wireframe}
+              className={`h-6 border flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                config.wireframe
+                  ? 'border-[var(--obs-accent)] bg-[var(--obs-accent-soft)] text-[var(--obs-accent-bright)]'
+                  : 'border-[var(--obs-border-subtle)] text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)]'
+              }`}
+            >
+              <Grid className="w-2.5 h-2.5" />
+              <span>线框</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateConfig({ showCoordGrid: !config.showCoordGrid })}
+              aria-pressed={config.showCoordGrid}
+              className={`h-6 border flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                config.showCoordGrid
+                  ? 'border-[var(--obs-accent)] bg-[var(--obs-accent-soft)] text-[var(--obs-accent-bright)]'
+                  : 'border-[var(--obs-border-subtle)] text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)]'
+              }`}
+            >
+              <Globe2 className="w-2.5 h-2.5" />
+              <span>经纬</span>
+            </button>
+            {onToggleCutaway && (
+              <button
+                type="button"
+                onClick={onToggleCutaway}
+                aria-pressed={cutawayEnabled}
+                className={`h-6 border flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                  cutawayEnabled
+                    ? 'border-[var(--obs-accent)] bg-[var(--obs-accent-soft)] text-[var(--obs-accent-bright)]'
+                    : 'border-[var(--obs-border-subtle)] text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)]'
+                }`}
+              >
+                <Scissors className="w-2.5 h-2.5" />
+                <span>剖切</span>
+              </button>
+            )}
+          </div>
+
+          {(onToggleMaps || onToggleDirector) && (
+            <div className="grid grid-cols-2 gap-1 text-[10.5px]">
+              {onToggleMaps && (
+                <button
+                  type="button"
+                  onClick={onToggleMaps}
+                  className="h-7 border border-[var(--obs-border-subtle)] hover:border-[var(--obs-border)] text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)] flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  <MapIcon className="w-3 h-3" />
+                  <span>世界地图</span>
+                </button>
+              )}
+              {onToggleDirector && (
+                <button
+                  type="button"
+                  data-testid="observatory-left-director-btn"
+                  onClick={onToggleDirector}
+                  className="h-7 border border-[var(--obs-border-accent)] bg-[var(--obs-accent-soft)] text-[var(--obs-accent-bright)] hover:bg-[var(--obs-accent)] hover:text-[var(--obs-accent-ink)] flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  <Clapperboard className="w-3 h-3" />
+                  <span>视频导演</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        </div>
       )}
 
-      {/* Rail Bottom Actions */}
-      <div
-        className={`shrink-0 border-t border-[var(--obs-border-subtle)] p-1.5 flex ${
-          expanded ? 'flex-row gap-1.5' : 'flex-col gap-1'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={onUndo}
-          disabled={!canUndo}
-          title="撤销"
-          aria-label="撤销"
-          className="flex-1 h-7 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)] disabled:opacity-30 transition-colors cursor-pointer"
-        >
-          <Undo2 className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onRedo}
-          disabled={!canRedo}
-          title="重做"
-          aria-label="重做"
-          className="flex-1 h-7 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)] disabled:opacity-30 transition-colors cursor-pointer"
-        >
-          <Redo2 className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onClearWater}
-          title="清空地表流体"
-          aria-label="清空地表流体"
-          className="flex-1 h-7 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-accent-bright)] transition-colors cursor-pointer"
-        >
-          <Droplets className="w-3.5 h-3.5" />
-        </button>
-      </div>
+      {/* Rail Bottom Actions (Expanded Mode) */}
+      {expanded && (
+        <div className="shrink-0 border-t border-[var(--obs-border-subtle)] flex flex-row gap-1.5 p-1.5">
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            title="撤销"
+            aria-label="撤销"
+            className="flex-1 h-7 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)] disabled:opacity-30 transition-colors cursor-pointer"
+          >
+            <FullArtUiIcon
+              id="ui_undo_arrow"
+              fallback={<Undo2 className="w-3.5 h-3.5" />}
+              className="w-5 h-5"
+            />
+          </button>
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            title="重做"
+            aria-label="重做"
+            className="flex-1 h-7 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-text)] disabled:opacity-30 transition-colors cursor-pointer"
+          >
+            <FullArtUiIcon
+              id="ui_redo_arrow"
+              fallback={<Redo2 className="w-3.5 h-3.5" />}
+              className="w-5 h-5"
+            />
+          </button>
+          <button
+            type="button"
+            onClick={onClearWater}
+            title="清空地表流体"
+            aria-label="清空地表流体"
+            className="flex-1 h-7 flex items-center justify-center text-[var(--obs-text-secondary)] hover:text-[var(--obs-accent-bright)] transition-colors cursor-pointer"
+          >
+            <FullArtUiIcon
+              id="ui_clear_water"
+              fallback={<Droplets className="w-3.5 h-3.5" />}
+              className="w-5 h-5"
+            />
+          </button>
+        </div>
+      )}
     </aside>
   );
 };

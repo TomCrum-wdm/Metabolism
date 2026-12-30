@@ -164,6 +164,7 @@ import {
   SmoothMeshAlgorithm,
 } from './renderStyle';
 import {
+  clampPanePanOffset,
   clampPanePitchDeg,
   clampPaneYawDeg,
   computeMultiViewportPaneRects,
@@ -811,8 +812,17 @@ export class PlanetarySandboxEngine {
   private pointerDownPaneId: string | null = null;
   private multiViewportOrthoZoomOverrides = new Map<string, number>();
   private multiViewportAngleOverrides = new Map<string, { yawDeg: number; pitchDeg: number }>();
+  private multiViewportPanOverrides = new Map<string, [number, number, number]>();
   private onPaneAdjustedCb:
-    | ((paneId: string, patch: { yawOffsetDeg?: number; pitchOffsetDeg?: number; orthoZoom?: number }) => void)
+    | ((
+        paneId: string,
+        patch: {
+          yawOffsetDeg?: number;
+          pitchOffsetDeg?: number;
+          orthoZoom?: number;
+          panOffset?: [number, number, number];
+        },
+      ) => void)
     | null = null;
   private paneOrthoCamera: THREE.OrthographicCamera | null = null;
   private panePerspCamera: THREE.PerspectiveCamera | null = null;
@@ -1126,6 +1136,7 @@ export class PlanetarySandboxEngine {
     Math.cos(0.46) * Math.sin(0.52),
   ).normalize();
   private orbitUpVec = new THREE.Vector3(0, 1, 0);
+  private orbitPanOffset = new THREE.Vector3(0, 0, 0);
   private fpsPos = new THREE.Vector3(0, 18, 22);
   private fpsYaw = 0;
   private fpsPitch = -0.35;
@@ -10603,7 +10614,12 @@ export class PlanetarySandboxEngine {
     activePaneId?: string,
     onPaneAdjusted?: (
       paneId: string,
-      patch: { yawOffsetDeg?: number; pitchOffsetDeg?: number; orthoZoom?: number },
+      patch: {
+        yawOffsetDeg?: number;
+        pitchOffsetDeg?: number;
+        orthoZoom?: number;
+        panOffset?: [number, number, number];
+      },
     ) => void,
   ): void {
     if (onPaneAdjusted !== undefined) {
@@ -10612,6 +10628,7 @@ export class PlanetarySandboxEngine {
     const prevById = new Map(this.multiViewportPanes.map((p) => [p.id, p]));
     const nextPanes = panes.map((p) => {
       const prev = prevById.get(p.id);
+      const nextPan = clampPanePanOffset(p.panOffset);
       if (prev) {
         // Explicit UI updates overwrite live pointer overrides
         if (Math.abs((prev.orthoZoom ?? 1) - (p.orthoZoom ?? 1)) > 1e-4) {
@@ -10626,20 +10643,31 @@ export class PlanetarySandboxEngine {
             pitchDeg: clampPanePitchDeg(p.pitchOffsetDeg),
           });
         }
+        const prevPan = clampPanePanOffset(prev.panOffset);
+        if (
+          Math.abs(prevPan[0] - nextPan[0]) > 1e-4 ||
+          Math.abs(prevPan[1] - nextPan[1]) > 1e-4 ||
+          Math.abs(prevPan[2] - nextPan[2]) > 1e-4
+        ) {
+          this.multiViewportPanOverrides.set(p.id, nextPan);
+        }
       } else {
         this.multiViewportOrthoZoomOverrides.set(p.id, p.orthoZoom ?? 1);
         this.multiViewportAngleOverrides.set(p.id, {
           yawDeg: clampPaneYawDeg(p.yawOffsetDeg),
           pitchDeg: clampPanePitchDeg(p.pitchOffsetDeg),
         });
+        this.multiViewportPanOverrides.set(p.id, nextPan);
       }
       const zoomOv = this.multiViewportOrthoZoomOverrides.get(p.id) ?? p.orthoZoom ?? 1.0;
       const angOv = this.multiViewportAngleOverrides.get(p.id);
+      const panOv = this.multiViewportPanOverrides.get(p.id) ?? nextPan;
       return {
         ...p,
         orthoZoom: zoomOv,
         yawOffsetDeg: angOv?.yawDeg ?? clampPaneYawDeg(p.yawOffsetDeg),
         pitchOffsetDeg: angOv?.pitchDeg ?? clampPanePitchDeg(p.pitchOffsetDeg),
+        panOffset: panOv,
       };
     });
     const validIds = new Set(nextPanes.map((p) => p.id));
@@ -10651,6 +10679,11 @@ export class PlanetarySandboxEngine {
     for (const k of Array.from(this.multiViewportAngleOverrides.keys())) {
       if (!validIds.has(k)) {
         this.multiViewportAngleOverrides.delete(k);
+      }
+    }
+    for (const k of Array.from(this.multiViewportPanOverrides.keys())) {
+      if (!validIds.has(k)) {
+        this.multiViewportPanOverrides.delete(k);
       }
     }
     const prevCount = this.multiViewportPanes.length;
@@ -11079,37 +11112,14 @@ export class PlanetarySandboxEngine {
     return out.set(0, 0, 0);
   }
 
-  private configureSubPaneCamera(
+  private resolveSubPaneBasis(
     pane: ViewportPaneConfig,
-    aspect: number,
-  ): THREE.Camera {
-    const angOv = this.multiViewportAngleOverrides.get(pane.id);
-    const yawDeg = angOv?.yawDeg ?? pane.yawOffsetDeg ?? 0;
-    const pitchDeg = angOv?.pitchDeg ?? pane.pitchOffsetDeg ?? 0;
-    const zoom = Math.max(
-      0.15,
-      Math.min(24, this.multiViewportOrthoZoomOverrides.get(pane.id) ?? pane.orthoZoom ?? 1.0),
-    );
-    const hasCustomAngle = Math.abs(yawDeg) > 1e-4 || Math.abs(pitchDeg) > 1e-4;
-
-    if (
-      pane.viewPreset === 'active' &&
-      pane.projection === 'perspective' &&
-      !hasCustomAngle &&
-      Math.abs(zoom - 1.0) < 1e-4
-    ) {
-      this.camera.aspect = Math.max(0.05, aspect);
-      this.camera.updateProjectionMatrix();
-      return this.camera;
-    }
-
-    const scale = this.getPlanetScale();
-    const radius = Math.max(0.5, this.planet.baseRadius);
-    const target = this.getPaneLookTarget(this._v1);
-    const standOff = Math.max(radius * 2.5, this.perspDist || radius * 2.2);
-
-    const dir = this._v2;
-    const up = this._v3;
+    target: THREE.Vector3,
+    yawDeg: number,
+    pitchDeg: number,
+    dir: THREE.Vector3,
+    up: THREE.Vector3,
+  ): void {
     if (pane.viewPreset === 'active') {
       this.camera.getWorldDirection(dir).negate();
       up.copy(this.camera.up);
@@ -11142,7 +11152,7 @@ export class PlanetarySandboxEngine {
       up.set(0, 1, 0);
     }
 
-    if (hasCustomAngle) {
+    if (Math.abs(yawDeg) > 1e-4 || Math.abs(pitchDeg) > 1e-4) {
       const rotated = computeSubPaneDirectionVectors(
         [dir.x, dir.y, dir.z],
         [up.x, up.y, up.z],
@@ -11151,6 +11161,97 @@ export class PlanetarySandboxEngine {
       );
       dir.set(rotated.dir[0], rotated.dir[1], rotated.dir[2]);
       up.set(rotated.up[0], rotated.up[1], rotated.up[2]);
+    }
+  }
+
+  public nudgeSubPanePan(
+    paneId: string,
+    dxPx: number,
+    dyPx: number,
+  ): [number, number, number] | null {
+    if (Math.abs(dxPx) < 1e-5 && Math.abs(dyPx) < 1e-5) return null;
+    const pane = this.multiViewportPanes.find((p) => p.id === paneId);
+    if (!pane) return null;
+    const radius = Math.max(0.5, this.planet.baseRadius);
+    const standOff = Math.max(radius * 2.5, this.perspDist || radius * 2.2);
+    const angOv = this.multiViewportAngleOverrides.get(pane.id);
+    const yawDeg = angOv?.yawDeg ?? pane.yawOffsetDeg ?? 0;
+    const pitchDeg = angOv?.pitchDeg ?? pane.pitchOffsetDeg ?? 0;
+    const zoom = Math.max(
+      0.15,
+      Math.min(24, this.multiViewportOrthoZoomOverrides.get(pane.id) ?? pane.orthoZoom ?? 1.0),
+    );
+    const baseTarget = this.getPaneLookTarget(this._v1);
+    const dir = this._v2;
+    const up = this._v3;
+    this.resolveSubPaneBasis(pane, baseTarget, yawDeg, pitchDeg, dir, up);
+    // dir points target -> camera, so camera right = up × dir, camera up = dir × right
+    const right = this._v4.crossVectors(up, dir);
+    if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+    else right.normalize();
+    const camUp = new THREE.Vector3().crossVectors(dir, right).normalize();
+
+    const speed =
+      pane.projection === 'orthographic'
+        ? (2.96 / zoom) * 0.0022
+        : ((standOff / Math.sqrt(zoom)) / radius) * 0.0018;
+    const cur = this.multiViewportPanOverrides.get(pane.id) ?? clampPanePanOffset(pane.panOffset);
+    const next = clampPanePanOffset([
+      cur[0] + (-right.x * dxPx + camUp.x * dyPx) * speed,
+      cur[1] + (-right.y * dxPx + camUp.y * dyPx) * speed,
+      cur[2] + (-right.z * dxPx + camUp.z * dyPx) * speed,
+    ]);
+    this.multiViewportPanOverrides.set(pane.id, next);
+    return next;
+  }
+
+  public commitSubPanePan(paneId: string): void {
+    const panOv = this.multiViewportPanOverrides.get(paneId);
+    if (panOv && this.onPaneAdjustedCb) {
+      this.onPaneAdjustedCb(paneId, { panOffset: panOv });
+    }
+  }
+
+  private configureSubPaneCamera(
+    pane: ViewportPaneConfig,
+    aspect: number,
+  ): THREE.Camera {
+    const angOv = this.multiViewportAngleOverrides.get(pane.id);
+    const yawDeg = angOv?.yawDeg ?? pane.yawOffsetDeg ?? 0;
+    const pitchDeg = angOv?.pitchDeg ?? pane.pitchOffsetDeg ?? 0;
+    const zoom = Math.max(
+      0.15,
+      Math.min(24, this.multiViewportOrthoZoomOverrides.get(pane.id) ?? pane.orthoZoom ?? 1.0),
+    );
+    const panOv = this.multiViewportPanOverrides.get(pane.id) ?? clampPanePanOffset(pane.panOffset);
+    const hasCustomAngle = Math.abs(yawDeg) > 1e-4 || Math.abs(pitchDeg) > 1e-4;
+    const hasCustomPan = Math.hypot(panOv[0], panOv[1], panOv[2]) > 1e-4;
+
+    if (
+      pane.viewPreset === 'active' &&
+      pane.projection === 'perspective' &&
+      !hasCustomAngle &&
+      !hasCustomPan &&
+      Math.abs(zoom - 1.0) < 1e-4
+    ) {
+      this.camera.aspect = Math.max(0.05, aspect);
+      this.camera.updateProjectionMatrix();
+      return this.camera;
+    }
+
+    const scale = this.getPlanetScale();
+    const radius = Math.max(0.5, this.planet.baseRadius);
+    const target = this.getPaneLookTarget(this._v1);
+    const standOff = Math.max(radius * 2.5, this.perspDist || radius * 2.2);
+
+    const dir = this._v2;
+    const up = this._v3;
+    this.resolveSubPaneBasis(pane, target, yawDeg, pitchDeg, dir, up);
+
+    if (hasCustomPan) {
+      target.x += panOv[0] * radius;
+      target.y += panOv[1] * radius;
+      target.z += panOv[2] * radius;
     }
 
     if (pane.projection === 'orthographic') {
@@ -15722,8 +15823,16 @@ export class PlanetarySandboxEngine {
       this.orbitDir.set(oBasis.radial[0], oBasis.radial[1], oBasis.radial[2]);
       this.orbitUpVec.set(oBasis.up[0], oBasis.up[1], oBasis.up[2]);
     }
+    this.orbitPanOffset.set(0, 0, 0);
     if (this.hasWorld && this.renderer) {
       this.emitTelemetrySnapshot();
+    }
+  }
+
+  public resetCameraPan(): void {
+    this.orbitPanOffset.set(0, 0, 0);
+    if (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') {
+      this.perspTarget.set(0, 0, 0);
     }
   }
 
@@ -15885,6 +15994,133 @@ export class PlanetarySandboxEngine {
     this.applyCameraAngularRotation(ang.yawRightRad, ang.pitchUpRad);
   }
 
+  public nudgeCameraPan(dxPx: number, dyPx: number): void {
+    if (this.phase !== 'playing' || !this.camera) return;
+    if (Math.abs(dxPx) < 1e-5 && Math.abs(dyPx) < 1e-5) return;
+    const scale = this.getPlanetScale();
+    if (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') {
+      const panSpeed = this.perspDist * 0.0018;
+      this.camera.getWorldDirection(this._v1);
+      this._v2.crossVectors(this._v1, this.camera.up).normalize();
+      this._v3.crossVectors(this._v2, this._v1).normalize();
+      this.perspTarget.addScaledVector(this._v2, -dxPx * panSpeed);
+      this.perspTarget.addScaledVector(this._v3, dyPx * panSpeed);
+      return;
+    }
+    if (this.config.cameraMode === 'detail') {
+      const panSpeed = Math.max(1e-4 * scale, this.detailViewDist * 0.0022);
+      this.camera.getWorldDirection(this._v1);
+      this._v2.crossVectors(this._v1, this.camera.up).normalize();
+      this._v3.crossVectors(this._v2, this._v1).normalize();
+      this.detailTarget.addScaledVector(this._v2, -dxPx * panSpeed);
+      this.detailTarget.addScaledVector(this._v3, dyPx * panSpeed);
+      const len = this.detailTarget.length();
+      if (len > 1e-4) {
+        this.detailNormal.copy(this.detailTarget).divideScalar(len);
+        const surfR = Math.max(
+          this.planet.baseRadius * 0.5,
+          this.planet.findSurfaceRadiusAlongRay(
+            this.detailNormal.x,
+            this.detailNormal.y,
+            this.detailNormal.z,
+          ),
+        );
+        this.detailTarget.copy(this.detailNormal).multiplyScalar(surfR);
+      }
+      return;
+    }
+    if (this.config.cameraMode === 'fps') {
+      const panSpeed = Math.max(0.18 * scale, this.planet.baseRadius * 0.0025);
+      this.camera.getWorldDirection(this._v1);
+      this._v2.crossVectors(this._v1, this.camera.up).normalize();
+      this._v3.crossVectors(this._v2, this._v1).normalize();
+      this.fpsPos.addScaledVector(this._v2, -dxPx * panSpeed);
+      this.fpsPos.addScaledVector(this._v3, dyPx * panSpeed);
+      return;
+    }
+    if (
+      this.config.cameraMode === 'orbit' ||
+      (this.config.cameraMode === 'landing' && this.landingStage === 'selecting')
+    ) {
+      const dist =
+        this.config.cameraMode === 'landing'
+          ? Math.max(this.planet.baseRadius, this.landingOrbitDist)
+          : Math.max(this.planet.baseRadius * 0.5, this.orbitDistance);
+      const panSpeed = dist * 0.0018;
+      this.camera.getWorldDirection(this._v1);
+      this._v2.crossVectors(this._v1, this.camera.up);
+      if (this._v2.lengthSq() < 1e-6) this._v2.set(1, 0, 0);
+      else this._v2.normalize();
+      this._v3.crossVectors(this._v2, this._v1).normalize();
+      this.orbitPanOffset.addScaledVector(this._v2, -dxPx * panSpeed);
+      this.orbitPanOffset.addScaledVector(this._v3, dyPx * panSpeed);
+      const maxPan = Math.max(1, this.planet.baseRadius * 4.0);
+      if (this.orbitPanOffset.length() > maxPan) {
+        this.orbitPanOffset.setLength(maxPan);
+      }
+      return;
+    }
+    if (this.config.cameraMode === 'explorer' || this.config.cameraMode === 'firstPerson') {
+      const up = this._v4.copy(this.playerUp);
+      if (up.lengthSq() < 1e-6) up.set(0, 1, 0);
+      else up.normalize();
+      this.camera.getWorldDirection(this._v1);
+      const right = this._v2.crossVectors(this._v1, up);
+      if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+      else right.normalize();
+      // Tangent-plane forward = up × right
+      const fwd = this._v3.crossVectors(up, right).normalize();
+      const baseDist =
+        this.config.cameraMode === 'explorer'
+          ? Math.max(this.camDistance, 2.5 * scale)
+          : Math.max(this.planet.baseRadius * 0.14, 2.5 * scale);
+      const panSpeed = baseDist * 0.0032;
+      this.playerPos.addScaledVector(right, -dxPx * panSpeed);
+      this.playerPos.addScaledVector(fwd, dyPx * panSpeed);
+      const rLen = this.playerPos.length();
+      if (rLen > 1e-4) {
+        this.playerUp.copy(this.playerPos).divideScalar(rLen);
+        const surfR = this.planet.findSurfaceRadiusAlongRay(
+          this.playerUp.x,
+          this.playerUp.y,
+          this.playerUp.z,
+        );
+        const minR = surfR + this.getPlayerMetrics().footRadius;
+        if (rLen < minR) {
+          this.playerPos.copy(this.playerUp).multiplyScalar(minR);
+        }
+      }
+      this.explorerCamAnchor.copy(this.playerPos);
+      return;
+    }
+    if (this.config.cameraMode === 'landing' && this.landingStage === 'landed') {
+      const up = this._v4.copy(this.landingUp);
+      if (up.lengthSq() < 1e-6) up.set(0, 1, 0);
+      else up.normalize();
+      this.camera.getWorldDirection(this._v1);
+      const right = this._v2.crossVectors(this._v1, up);
+      if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+      else right.normalize();
+      const fwd = this._v3.crossVectors(up, right).normalize();
+      const panSpeed = Math.max(this.planet.baseRadius * 0.002, 0.05 * scale);
+      this.landingPos.addScaledVector(right, -dxPx * panSpeed);
+      this.landingPos.addScaledVector(fwd, dyPx * panSpeed);
+      const rLen = this.landingPos.length();
+      if (rLen > 1e-4) {
+        this.landingUp.copy(this.landingPos).divideScalar(rLen);
+        const surfR = this.planet.findSurfaceRadiusAlongRay(
+          this.landingUp.x,
+          this.landingUp.y,
+          this.landingUp.z,
+        );
+        const minR = surfR + 1.2 * scale;
+        if (rLen < minR) {
+          this.landingPos.copy(this.landingUp).multiplyScalar(minR);
+        }
+      }
+    }
+  }
+
   private handlePointerDown = (e: PointerEvent): void => {
     if (this.phase !== 'playing') return;
     const blockedUi = this.isDomViewportBlocked();
@@ -15914,16 +16150,19 @@ export class PlanetarySandboxEngine {
       const targetPane = this.multiViewportPanes.find((p) => p.id === this.pointerDownPaneId);
       if (targetPane && targetPane.viewPreset !== 'active') {
         this.activeViewportPaneId = targetPane.id;
-        this.isDraggingOrbit = true;
+        if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+          e.preventDefault();
+          this.isPanningCamera = true;
+        } else {
+          this.isDraggingOrbit = true;
+        }
         return;
       }
     }
 
     if (ptrRole === 'camera') {
-      if (
-        (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') &&
-        (e.button === 1 || (e.button === 0 && e.shiftKey))
-      ) {
+      if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+        e.preventDefault();
         this.isPanningCamera = true;
       } else {
         this.isDraggingOrbit = true;
@@ -16046,10 +16285,8 @@ export class PlanetarySandboxEngine {
       return;
     }
 
-    if (
-      (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') &&
-      (e.button === 1 || (e.button === 0 && e.shiftKey))
-    ) {
+    if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+      e.preventDefault();
       this.isPanningCamera = true;
       return;
     }
@@ -16201,17 +16438,15 @@ export class PlanetarySandboxEngine {
       }
     }
 
-    if (
-      this.isPanningCamera &&
-      (this.config.cameraMode === 'perspective' || this.config.cameraMode === 'compoundEye') &&
-      this.camera
-    ) {
-      const panSpeed = this.perspDist * 0.0018;
-      this.camera.getWorldDirection(this._v1);
-      this._v2.crossVectors(this._v1, this.camera.up).normalize(); // right
-      this._v3.crossVectors(this._v2, this._v1).normalize(); // cam up
-      this.perspTarget.addScaledVector(this._v2, -dx * panSpeed);
-      this.perspTarget.addScaledVector(this._v3, dy * panSpeed);
+    if (this.isPanningCamera) {
+      if (this.multiViewportPanes.length > 1 && this.pointerDownPaneId) {
+        const panPane = this.multiViewportPanes.find((p) => p.id === this.pointerDownPaneId);
+        if (panPane && panPane.viewPreset !== 'active') {
+          this.nudgeSubPanePan(panPane.id, dx, dy);
+          return;
+        }
+      }
+      this.nudgeCameraPan(dx, dy);
       return;
     }
 
@@ -16267,6 +16502,10 @@ export class PlanetarySandboxEngine {
       this.isDraggingOrbit &&
       this.multiViewportPanes.length > 1 &&
       Boolean(this.pointerDownPaneId);
+    const wasPanningSubPane =
+      this.isPanningCamera &&
+      this.multiViewportPanes.length > 1 &&
+      Boolean(this.pointerDownPaneId);
     const endedPaneId = this.pointerDownPaneId;
     this.pointerDownPaneId = null;
 
@@ -16277,6 +16516,12 @@ export class PlanetarySandboxEngine {
           yawOffsetDeg: ov.yawDeg,
           pitchOffsetDeg: ov.pitchDeg,
         });
+      }
+    }
+    if (wasPanningSubPane && endedPaneId && this.onPaneAdjustedCb) {
+      const panOv = this.multiViewportPanOverrides.get(endedPaneId);
+      if (panOv) {
+        this.onPaneAdjustedCb(endedPaneId, { panOffset: panOv });
       }
     }
 
@@ -18462,13 +18707,13 @@ export class PlanetarySandboxEngine {
       const rz = orbNext.radial[2];
 
       const desired = this._v1.set(
-        this.landingOrbitDist * rx,
-        this.landingOrbitDist * ry,
-        this.landingOrbitDist * rz,
+        this.landingOrbitDist * rx + this.orbitPanOffset.x,
+        this.landingOrbitDist * ry + this.orbitPanOffset.y,
+        this.landingOrbitDist * rz + this.orbitPanOffset.z,
       );
       const damp = 1 - Math.exp(-10 * dt);
       this.camPosSmooth.lerp(desired, damp);
-      this.camLookSmooth.lerp(this._v2.set(0, 0, 0), damp);
+      this.camLookSmooth.lerp(this.orbitPanOffset, damp);
       this.camera.position.copy(this.camPosSmooth);
       this.lerpCameraUpSafe(this.landingOrbitUpVec, 1 - Math.exp(-12 * dt));
       this.camera.lookAt(this.camLookSmooth);
@@ -18897,12 +19142,16 @@ export class PlanetarySandboxEngine {
         if (this.orbitDistance < minOrbitR) {
           this.orbitDistance = minOrbitR;
         }
-        this._v2.set(0, 0, 0);
+        this._v2.copy(this.orbitPanOffset);
         this._v1.set(
-          this.orbitDistance * rx,
-          this.orbitDistance * ry,
-          this.orbitDistance * rz,
+          this.orbitDistance * rx + this.orbitPanOffset.x,
+          this.orbitDistance * ry + this.orbitPanOffset.y,
+          this.orbitDistance * rz + this.orbitPanOffset.z,
         );
+      }
+      if (hasVirtualLock || focusBody) {
+        this._v2.add(this.orbitPanOffset);
+        this._v1.add(this.orbitPanOffset);
       }
       const damp = 1 - Math.exp(-9 * dt);
       this.camPosSmooth.lerp(this._v1, damp);

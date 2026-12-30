@@ -175,11 +175,17 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
     : 1;
 
   const gridStyle: React.CSSProperties = useMemo(
-    () => ({
-      gridTemplateColumns: `repeat(${cols}, ${TILE_SIZE_PX}px)`,
-      gap: `${TILE_GAP_PX}px`,
-    }),
-    [cols],
+    () =>
+      expanded
+        ? {
+            gridTemplateColumns: `repeat(${cols}, ${TILE_SIZE_PX}px)`,
+            gap: `${TILE_GAP_PX}px`,
+          }
+        : {
+            gridTemplateColumns: 'minmax(0, 1fr)',
+            gap: '0px',
+          },
+    [cols, expanded],
   );
 
   const activeMat =
@@ -277,6 +283,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
     <aside
       data-testid="left-tool-palette"
       data-palette-cols={cols}
+      data-allow-edge-scroll="true"
       style={{ width: `${effectiveWidth}px` }}
       className={`relative h-full shrink-0 border-r border-slate-800 bg-[#080c15] flex flex-col overflow-visible select-none ${
         resizing ? '' : 'transition-[width] duration-150'
@@ -285,7 +292,9 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
       {/* Palette Header */}
       <div
         data-radial-group="tools"
-        className="h-7 px-0 border-b border-slate-800 bg-[#0b101d] flex items-center justify-between gap-0 shrink-0 overflow-hidden"
+        className={`border-b border-slate-800 bg-[#0b101d] flex items-center justify-between gap-0 shrink-0 overflow-hidden p-0 m-0 ${
+          expanded ? 'h-7 px-0' : 'w-full aspect-square'
+        }`}
       >
         {showLabelsInHeader && (
           <span className="font-display text-[10px] font-semibold tracking-wide text-slate-200 pl-1 whitespace-nowrap truncate">
@@ -294,7 +303,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
         )}
         <div
           className={`flex items-center gap-0 ${
-            showLabelsInHeader ? 'ml-auto' : 'w-full justify-between'
+            showLabelsInHeader ? 'ml-auto' : expanded ? 'w-full justify-between' : 'w-full h-full'
           }`}
         >
           {expanded && (
@@ -331,8 +340,8 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
               e.currentTarget.blur();
               onToggleExpanded();
             }}
-            className={`h-5 rounded-xs hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 ${
-              expanded ? 'w-6' : 'w-full'
+            className={`rounded-none hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 p-0 m-0 ${
+              expanded ? 'h-5 w-6 rounded-xs' : 'w-full h-full'
             }`}
           >
             {expanded ? (
@@ -349,6 +358,10 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
         axis="vertical"
         outwardSide="right"
         pagerPlacement={expanded ? 'footer' : 'ends'}
+        scrollStrategy="continuous_px"
+        stepPx={96}
+        dragToScroll
+        dataRadialScrollHost
         dataRadialGroup="tools"
         testId="left-tool-palette-scroller"
         className="flex-1 min-h-0"
@@ -373,7 +386,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                 </span>
               </div>
             )}
-            <div className={expanded ? 'grid grid-cols-3 gap-0' : 'flex flex-col items-center gap-0'}>
+            <div className={expanded ? 'grid grid-cols-3 gap-0' : 'flex flex-col items-stretch gap-0 p-0 m-0'}>
               {QUICK_POINTER_IDS.map((pid) => {
                 const preset = POINTER_PRESET_MAP[pid];
                 const active = pointerPrefs.presetId === pid;
@@ -403,10 +416,10 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                     className={`${
                       expanded
                         ? pid === 'browser_native'
-                          ? 'col-span-3 h-5'
-                          : 'h-5'
-                        : 'w-7 h-6'
-                    } rounded-xs flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                          ? 'col-span-3 h-5 rounded-xs gap-0.5'
+                          : 'h-5 rounded-xs gap-0.5'
+                        : 'w-full aspect-square p-0 m-0 gap-0 rounded-none'
+                    } flex items-center justify-center cursor-pointer transition-colors ${
                       active
                         ? 'text-white font-semibold'
                         : 'bg-[#0c1220] text-slate-400 hover:text-white'
@@ -582,7 +595,9 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                         ...markerProps.style,
                         backgroundColor: active ? `${tool.attributes.colorHex}26` : undefined,
                       }}
-                      className={`relative w-7 h-7 rounded-xs transition-colors cursor-pointer flex items-center justify-center shrink-0 overflow-hidden ${
+                      className={`relative ${
+                        expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'
+                      } transition-colors cursor-pointer flex items-center justify-center shrink-0 overflow-hidden ${
                         active
                           ? 'text-white shadow-[0_0_8px_rgba(56,189,248,0.22)]'
                           : 'bg-[#0c1220] hover:bg-[#11192b] text-slate-300'
@@ -638,7 +653,9 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                     e.currentTarget.blur();
                     onUpdateConfig({ material: mat.id });
                   }}
-                  className={`w-7 h-7 rounded-xs flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                  className={`${
+                    expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'
+                  } flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
                     active
                       ? 'bg-emerald-950/60 shadow-[0_0_6px_rgba(52,211,153,0.25)]'
                       : 'bg-[#0c1220]'
@@ -679,7 +696,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                   e.currentTarget.blur();
                   onUndo();
                 }}
-                className="w-7 h-7 rounded-xs bg-[#0c1220] text-slate-200 disabled:opacity-30 flex items-center justify-center cursor-pointer shrink-0"
+                className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} bg-[#0c1220] text-slate-200 disabled:opacity-30 flex items-center justify-center cursor-pointer shrink-0`}
               >
                 <Undo2 className="w-3.5 h-3.5" />
               </button>
@@ -697,7 +714,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                   e.currentTarget.blur();
                   onRedo();
                 }}
-                className="w-7 h-7 rounded-xs bg-[#0c1220] text-slate-200 disabled:opacity-30 flex items-center justify-center cursor-pointer shrink-0"
+                className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} bg-[#0c1220] text-slate-200 disabled:opacity-30 flex items-center justify-center cursor-pointer shrink-0`}
               >
                 <Redo2 className="w-3.5 h-3.5" />
               </button>
@@ -713,7 +730,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                 e.currentTarget.blur();
                 stepBrushRadius(0.8);
               }}
-              className="w-7 h-7 rounded-xs bg-[#0c1220] text-amber-300 flex items-center justify-center cursor-pointer shrink-0"
+              className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} bg-[#0c1220] text-amber-300 flex items-center justify-center cursor-pointer shrink-0`}
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
@@ -728,7 +745,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                 e.currentTarget.blur();
                 stepBrushRadius(1.25);
               }}
-              className="w-7 h-7 rounded-xs bg-[#0c1220] text-amber-300 flex items-center justify-center cursor-pointer shrink-0"
+              className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} bg-[#0c1220] text-amber-300 flex items-center justify-center cursor-pointer shrink-0`}
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -745,7 +762,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                 e.currentTarget.blur();
                 onUpdateConfig({ simPaused: !config.simPaused });
               }}
-              className={`w-7 h-7 rounded-xs flex items-center justify-center cursor-pointer shrink-0 ${
+              className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} flex items-center justify-center cursor-pointer shrink-0 ${
                 config.simPaused
                   ? 'bg-amber-950/75 text-amber-200'
                   : 'bg-[#0c1220] text-slate-200'
@@ -770,7 +787,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                 e.currentTarget.blur();
                 onUpdateConfig({ voxelEdges: !config.voxelEdges });
               }}
-              className={`w-7 h-7 rounded-xs flex items-center justify-center cursor-pointer shrink-0 ${
+              className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} flex items-center justify-center cursor-pointer shrink-0 ${
                 config.voxelEdges
                   ? 'bg-cyan-950/70 text-cyan-200'
                   : 'bg-[#0c1220] text-slate-400'
@@ -791,7 +808,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                 e.currentTarget.blur();
                 onUpdateConfig({ wireframe: !config.wireframe });
               }}
-              className={`w-7 h-7 rounded-xs flex items-center justify-center cursor-pointer shrink-0 ${
+              className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} flex items-center justify-center cursor-pointer shrink-0 ${
                 config.wireframe
                   ? 'bg-sky-950/70 text-sky-200'
                   : 'bg-[#0c1220] text-slate-400'
@@ -812,7 +829,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                 e.currentTarget.blur();
                 onUpdateConfig({ showCoordGrid: !config.showCoordGrid });
               }}
-              className={`w-7 h-7 rounded-xs flex items-center justify-center cursor-pointer shrink-0 ${
+              className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} flex items-center justify-center cursor-pointer shrink-0 ${
                 config.showCoordGrid
                   ? 'bg-emerald-950/70 text-emerald-200'
                   : 'bg-[#0c1220] text-slate-400'
@@ -832,7 +849,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                 e.currentTarget.blur();
                 onToggleStudio();
               }}
-              className={`w-7 h-7 rounded-xs flex items-center justify-center cursor-pointer shrink-0 ${
+              className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} flex items-center justify-center cursor-pointer shrink-0 ${
                 studioOpen
                   ? 'bg-sky-950/75 text-sky-200'
                   : 'bg-[#0c1220] text-emerald-300'
@@ -868,7 +885,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                   });
                 }
               }}
-              className="w-7 h-7 rounded-xs bg-[#0c1220] text-emerald-300 flex items-center justify-center cursor-pointer shrink-0"
+              className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} bg-[#0c1220] text-emerald-300 flex items-center justify-center cursor-pointer shrink-0`}
             >
               <Layers className="w-3.5 h-3.5" />
             </button>
@@ -888,7 +905,7 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
                   ),
                 });
               }}
-              className="w-7 h-7 rounded-xs bg-[#0c1220] text-cyan-300 flex items-center justify-center cursor-pointer shrink-0"
+              className={`${expanded ? 'w-7 h-7 rounded-xs' : 'w-full aspect-square p-0 m-0 rounded-none'} bg-[#0c1220] text-cyan-300 flex items-center justify-center cursor-pointer shrink-0`}
             >
               <Droplets className="w-3.5 h-3.5" />
             </button>
@@ -947,7 +964,11 @@ export const LeftToolPalette: React.FC<LeftToolPaletteProps> = ({
       </PagedScrollContainer>
 
       {/* Compact Active Tool + Material + Radius Footer */}
-      <div className="px-1.5 py-1 border-t border-slate-800 bg-[#0b101d] shrink-0 overflow-hidden">
+      <div
+        className={`border-t border-slate-800 bg-[#0b101d] shrink-0 overflow-hidden m-0 ${
+          expanded ? 'px-1.5 py-1' : 'p-0 py-0.5'
+        }`}
+      >
         {expanded ? (
           <div className="flex items-center justify-between gap-1 text-[9.5px] font-mono-tabular text-slate-300 whitespace-nowrap">
             <span className="flex items-center gap-1 min-w-0">

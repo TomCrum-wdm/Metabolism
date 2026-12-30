@@ -1680,6 +1680,8 @@ export interface PagedScrollContainerProps {
   scrollRefExternal?: React.RefObject<HTMLDivElement | null>;
   dataRadialGroup?: string;
   dataRadialScrollHost?: boolean;
+  /** Allow dragging anywhere inside the scrollport (even over buttons) to scroll without triggering fluid radial drag */
+  dragToScroll?: boolean;
   /** Append serene extra bottom overscroll art space so the final item can always scroll to the top */
   bottomOverscroll?: boolean;
 }
@@ -1705,10 +1707,22 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
   scrollRefExternal,
   dataRadialGroup,
   dataRadialScrollHost,
+  dragToScroll = false,
   bottomOverscroll = false,
 }) => {
   const internalRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = scrollRefExternal ?? internalRef;
+  const dragScrollStateRef = useRef<{
+    pointerId: number;
+    startCoord: number;
+    startCross: number;
+    startScrollPos: number;
+    maxScroll: number;
+    engaged: boolean;
+  } | null>(null);
+  const suppressDragClickUntilRef = useRef<number>(0);
+  const [dragArmed, setDragArmed] = useState(false);
+  const [isDragScrolling, setIsDragScrolling] = useState(false);
 
   const [snapshot, setSnapshot] = useState({
     scrollPos: 0,
@@ -2133,6 +2147,92 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
     };
   }, [onMetricsBridgeChange]);
 
+  useEffect(() => {
+    if (!dragArmed || !dragToScroll) return;
+    const handleMove = (ev: PointerEvent) => {
+      const ds = dragScrollStateRef.current;
+      const el = scrollRef.current;
+      if (!ds || !el || ev.pointerId !== ds.pointerId) return;
+      const coord = isVertical ? ev.clientY : ev.clientX;
+      const cross = isVertical ? ev.clientX : ev.clientY;
+      const delta = coord - ds.startCoord;
+      const crossDelta = cross - ds.startCross;
+      if (!ds.engaged) {
+        if (Math.abs(delta) >= 5 && Math.abs(delta) >= Math.abs(crossDelta) * 0.8) {
+          ds.engaged = true;
+          setIsDragScrolling(true);
+          simScroll.cancelMomentum();
+        }
+      }
+      if (ds.engaged) {
+        const nextPos = Math.max(0, Math.min(ds.maxScroll, ds.startScrollPos - delta));
+        if (isVertical) el.scrollTop = nextPos;
+        else el.scrollLeft = nextPos;
+        measure();
+      }
+    };
+    const handleEnd = (ev: PointerEvent) => {
+      const ds = dragScrollStateRef.current;
+      if (!ds || ev.pointerId !== ds.pointerId) return;
+      if (ds.engaged) {
+        suppressDragClickUntilRef.current = performance.now() + 260;
+      }
+      dragScrollStateRef.current = null;
+      setDragArmed(false);
+      setIsDragScrolling(false);
+    };
+    window.addEventListener('pointermove', handleMove, { passive: true });
+    window.addEventListener('pointerup', handleEnd);
+    window.addEventListener('pointercancel', handleEnd);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleEnd);
+      window.removeEventListener('pointercancel', handleEnd);
+    };
+  }, [dragArmed, dragToScroll, isVertical, measure, scrollRef, simScroll]);
+
+  const handleViewportPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!dragToScroll) return;
+      // Native touch pan handles touch scrolling seamlessly via touch-action; handle mouse/pen drag here
+      if (e.pointerType === 'touch' || e.button !== 0) return;
+      const target = e.target as Element | null;
+      if (
+        target &&
+        target.closest(
+          'input, textarea, select, [contenteditable="true"], [role="slider"], [data-slider-workbench-host="true"], [data-radial-pull="true"], [data-testid="custom-paged-scrollbar"]',
+        )
+      ) {
+        return;
+      }
+      const el = scrollRef.current;
+      if (!el) return;
+      const maxScroll = Math.max(
+        0,
+        isVertical ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth,
+      );
+      if (maxScroll <= 1) return;
+      dragScrollStateRef.current = {
+        pointerId: e.pointerId,
+        startCoord: isVertical ? e.clientY : e.clientX,
+        startCross: isVertical ? e.clientX : e.clientY,
+        startScrollPos: isVertical ? el.scrollTop : el.scrollLeft,
+        maxScroll,
+        engaged: false,
+      };
+      setDragArmed(true);
+    },
+    [dragToScroll, isVertical, scrollRef],
+  );
+
+  const handleViewportClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (performance.now() < suppressDragClickUntilRef.current) {
+      suppressDragClickUntilRef.current = 0;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, []);
+
   const showEnds = pagerPlacement === 'ends' && metrics.hasOverflow;
   const showFooter = pagerPlacement === 'footer' && metrics.hasOverflow;
   const showFloatingAlways = pagerPlacement === 'floating_scrubber' && metrics.hasOverflow;
@@ -2145,6 +2245,9 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
   return (
     <div
       data-testid={testId}
+      data-drag-scroll={dragToScroll ? 'true' : undefined}
+      data-drag-scroll-axis={dragToScroll ? axis : undefined}
+      data-allow-edge-scroll={dragToScroll ? 'true' : undefined}
       className={`relative flex ${isVertical ? 'flex-col' : 'flex-row items-center'} min-h-0 min-w-0 ${className}`}
     >
       {/* Top / Left Quick Page-Back Button (for narrow tool rails & strips) */}
@@ -2158,9 +2261,9 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
           title={`上一页 (${metrics.currentPage}/${metrics.totalPages})`}
           aria-label="上一页"
           onClick={() => stepPage(-1)}
-          className={`shrink-0 flex items-center justify-center bg-[#0b111f] text-sky-300 hover:bg-sky-950/80 hover:text-white disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${
+          className={`shrink-0 p-0 m-0 flex items-center justify-center bg-[#0b111f] text-sky-300 hover:bg-sky-950/80 hover:text-white disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer ${
             isVertical
-              ? 'w-full h-4 border-b border-slate-800/90'
+              ? 'w-full h-4 px-0 py-0 border-b border-slate-800/90'
               : 'h-full w-4 border-r border-slate-800/90'
           }`}
         >
@@ -2176,11 +2279,16 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
           onScroll={() => {
             measure();
           }}
+          onPointerDown={handleViewportPointerDown}
+          onClickCapture={handleViewportClickCapture}
           data-radial-group={dataRadialGroup}
-          data-radial-scroll-host={dataRadialScrollHost ? 'true' : undefined}
+          data-radial-scroll-host={dataRadialScrollHost || dragToScroll ? 'true' : undefined}
+          data-drag-scroll={dragToScroll ? 'true' : undefined}
+          data-drag-scroll-axis={dragToScroll ? axis : undefined}
+          data-allow-edge-scroll={dragToScroll ? 'true' : undefined}
           className={`flex-1 min-h-0 min-w-0 no-scrollbar ${
             isVertical ? 'overflow-y-auto overflow-x-hidden' : 'overflow-x-auto overflow-y-hidden'
-          } ${viewportClassName}`}
+          } ${isDragScrolling ? 'cursor-grabbing' : ''} ${viewportClassName}`}
         >
           {children}
           {isVertical && bottomOverscroll && (
@@ -2223,9 +2331,9 @@ export const PagedScrollContainer: React.FC<PagedScrollContainerProps> = ({
               stepPage(1);
             }
           }}
-          className={`shrink-0 flex items-center justify-center gap-0.5 bg-[#0b111f] text-sky-300 hover:bg-sky-950/80 hover:text-white transition-colors cursor-pointer font-mono-tabular text-[8.5px] ${
+          className={`shrink-0 p-0 m-0 flex items-center justify-center gap-0.5 bg-[#0b111f] text-sky-300 hover:bg-sky-950/80 hover:text-white transition-colors cursor-pointer font-mono-tabular text-[8.5px] ${
             isVertical
-              ? 'w-full h-4.5 border-t border-slate-800/90'
+              ? 'w-full h-4.5 px-0 py-0 border-t border-slate-800/90'
               : 'h-full px-1 border-l border-slate-800/90'
           }`}
         >

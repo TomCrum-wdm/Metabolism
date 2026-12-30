@@ -8,6 +8,21 @@ import { useBrowserPrecisionAdapt } from './hooks/useBrowserPrecisionAdapt';
 import { useGamepadNavigation } from './hooks/useGamepadNavigation';
 import { SmartShareModal } from './components/SmartShareModal';
 import { CustomContextMenu } from './components/CustomContextMenu';
+import { SemanticMeshOverlay } from './components/SemanticMeshOverlay';
+import {
+  clearLegendHighlight,
+  getActiveLegendIds,
+  setActiveLegendIds,
+  subscribeLegendHighlight,
+} from './engine/buttonColorMarkers';
+import { toggleSemanticMesh } from './engine/semanticMesh';
+import {
+  applyAreaMaximizeAttributes,
+  clearAreaMaximizeAttributes,
+  MaximizableAreaMeta,
+  resolveAreaUnderPointer,
+} from './engine/areaMaximize';
+import { StudioWorkspaceId } from './engine/studioWorkspace';
 import { RadialMarkingMenu } from './components/RadialMarkingMenu';
 import { NativeBrowserMenuPanel } from './components/NativeBrowserMenuPanel';
 import {
@@ -51,6 +66,8 @@ import {
   DEFAULT_MOUSE_CONFIG,
   DEFAULT_REMOTE_CONFIG,
   DEFAULT_TOUCH_CONFIG,
+  formatKeyCodeShort,
+  matchesKeyBindingEvent,
   matchesSingleKeyEvent,
   resolveGamepadConfig,
   resolveKeyBindings,
@@ -59,6 +76,10 @@ import {
   resolveTouchConfig,
 } from './engine/inputDevices';
 import {
+  ADAPTIVE_ICON_DENSITIES,
+  ADAPTIVE_ICON_SHAPE_PREFS,
+  AdaptiveIconDensity,
+  AdaptiveIconShapePref,
   AUTOSAVE_SLOT_ID,
   buildNewTabLaunchUrl,
   clearStoredPrefs,
@@ -71,10 +92,14 @@ import {
   loadStoredPrefs,
   nextUiButtonDisplayMode,
   PlanetSaveSummary,
+  resolveAdaptiveIconDensity,
+  resolveAdaptiveIconShapePref,
   resolveUiButtonDisplayMode,
   resolveUiIconStyle,
   savePlanetToDb,
   saveStoredPrefs,
+  setCurrentAdaptiveIconDensity,
+  setCurrentAdaptiveIconShapePref,
   setCurrentUiIconStyle,
   UI_BUTTON_DISPLAY_MODES,
   UI_ICON_STYLES,
@@ -212,7 +237,6 @@ import {
   clampLeftPaletteWidth,
   clampMobileLeftPaneWidth,
   computeResponsiveWorkspaceLayout,
-  computeSquareStageSize,
   LEFT_PALETTE_MIN_W,
 } from './engine/viewportLayout';
 import {
@@ -596,14 +620,164 @@ export default function App() {
     const stored = loadStoredPrefs();
     return resolveUiButtonDisplayMode(stored.buttonDisplayMode, stored.iconOnlyMode);
   });
-  const [iconStyle, setIconStyle] = useState<UiIconStyle>(() =>
-    resolveUiIconStyle(loadStoredPrefs().iconStyle),
+  const [iconStyle, setIconStyle] = useState<UiIconStyle>(() => {
+    try {
+      const migrationKey = 'metabolism_icon_style_cad_eng_v1';
+      if (typeof localStorage !== 'undefined' && !localStorage.getItem(migrationKey)) {
+        localStorage.setItem(migrationKey, '1');
+        return 'cad_eng';
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return resolveUiIconStyle(loadStoredPrefs().iconStyle);
+  });
+  const [adaptiveIconShape, setAdaptiveIconShape] = useState<AdaptiveIconShapePref>(() =>
+    resolveAdaptiveIconShapePref(loadStoredPrefs().adaptiveIconShape),
+  );
+  const [adaptiveIconDensity, setAdaptiveIconDensity] = useState<AdaptiveIconDensity>(() =>
+    resolveAdaptiveIconDensity(loadStoredPrefs().adaptiveIconDensity),
   );
   const iconOnlyMode = buttonDisplayMode === 'icon_only';
 
   useLayoutEffect(() => {
+    document.documentElement.dataset.tsPhase = phase;
+  }, [phase]);
+  useLayoutEffect(() => {
     setCurrentUiIconStyle(iconStyle);
   }, [iconStyle]);
+  useLayoutEffect(() => {
+    setCurrentAdaptiveIconShapePref(adaptiveIconShape);
+  }, [adaptiveIconShape]);
+  useLayoutEffect(() => {
+    setCurrentAdaptiveIconDensity(adaptiveIconDensity);
+  }, [adaptiveIconDensity]);
+  useEffect(() => {
+    const savedLegends = loadStoredPrefs().activeLegendIds;
+    if (savedLegends && savedLegends.length > 0) {
+      setActiveLegendIds(savedLegends);
+    }
+    const unsub = subscribeLegendHighlight(() => {
+      saveStoredPrefs({
+        ...loadStoredPrefs(),
+        activeLegendIds: [...getActiveLegendIds()],
+      });
+    });
+    return unsub;
+  }, []);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.documentElement.dataset.tsBindingKeyActive === 'true') return;
+      if (
+        matchesKeyBindingEvent(e, configRef.current.keyBindings, 'toggleSemanticMesh') ||
+        (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyG')
+      ) {
+        e.preventDefault();
+        toggleSemanticMesh();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const [maximizedArea, setMaximizedArea] = useState<MaximizableAreaMeta | null>(null);
+  const maximizedAreaElRef = useRef<HTMLElement | null>(null);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
+  const applyWorkspacePresetRef = useRef<((presetId: StudioWorkspaceId) => void) | null>(null);
+
+  const dispatchAreaResize = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    window.setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 60);
+  }, []);
+
+  const restoreMaximizedArea = useCallback(() => {
+    clearAreaMaximizeAttributes(document);
+    maximizedAreaElRef.current = null;
+    setMaximizedArea(null);
+    dispatchAreaResize();
+  }, [dispatchAreaResize]);
+
+  useEffect(() => {
+    if (phase !== 'playing' && maximizedArea) {
+      restoreMaximizedArea();
+    }
+  }, [maximizedArea, phase, restoreMaximizedArea]);
+
+  useEffect(() => {
+    const updatePointer = (e: PointerEvent | MouseEvent) => {
+      lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.documentElement.dataset.tsBindingKeyActive === 'true') return;
+      if (
+        !e.isComposing &&
+        matchesKeyBindingEvent(e, configRef.current.keyBindings, 'maximizeArea')
+      ) {
+        if (phaseRef.current !== 'playing') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+
+        if (maximizedAreaElRef.current && maximizedAreaElRef.current.isConnected) {
+          restoreMaximizedArea();
+          return;
+        }
+        if (maximizedAreaElRef.current) {
+          restoreMaximizedArea();
+        }
+
+        const pt = lastPointerPosRef.current;
+        const resolved = resolveAreaUnderPointer({
+          pointerX: pt?.x ?? null,
+          pointerY: pt?.y ?? null,
+          eventTarget: e.target,
+          doc: document,
+        });
+        if (!resolved) return;
+
+        applyAreaMaximizeAttributes(document, resolved.element, resolved.meta);
+        maximizedAreaElRef.current = resolved.element;
+        setMaximizedArea(resolved.meta);
+        dispatchAreaResize();
+        return;
+      }
+
+      if (e.key === 'Escape' && maximizedAreaElRef.current) {
+        if (document.querySelector('[data-testid="radial-marking-menu"]')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        restoreMaximizedArea();
+      }
+    };
+
+    window.addEventListener('pointermove', updatePointer, { passive: true, capture: true });
+    window.addEventListener('pointerdown', updatePointer, { passive: true, capture: true });
+    window.addEventListener('mousemove', updatePointer, { passive: true, capture: true });
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('pointermove', updatePointer, { capture: true });
+      window.removeEventListener('pointerdown', updatePointer, { capture: true });
+      window.removeEventListener('mousemove', updatePointer, { capture: true });
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
+      clearAreaMaximizeAttributes(document);
+    };
+  }, [dispatchAreaResize, restoreMaximizedArea]);
+
+  useEffect(() => {
+    if (!maximizedArea) return;
+    const observer = new MutationObserver(() => {
+      const el = maximizedAreaElRef.current;
+      if (el && !el.isConnected) {
+        restoreMaximizedArea();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [maximizedArea, restoreMaximizedArea]);
   const [gyroMinimalMode, setGyroMinimalMode] = useState<boolean>(
     () => loadStoredPrefs().gyroMinimalMode ?? false,
   );
@@ -812,11 +986,6 @@ export default function App() {
       setMobileSheet(null);
     }
   }, [isMobileUi, mobileSheet]);
-
-  const stageSquarePx = useMemo(
-    () => computeSquareStageSize(stageBoxSize.width, stageBoxSize.height),
-    [stageBoxSize.width, stageBoxSize.height],
-  );
 
   const companionProgressRef = useRef<CompanionProgress>(companionProgress);
   companionProgressRef.current = companionProgress;
@@ -1075,6 +1244,8 @@ export default function App() {
       iconOnlyMode,
       buttonDisplayMode,
       iconStyle,
+      adaptiveIconShape,
+      adaptiveIconDensity,
       orbitCameraUnlocked: config.orbitCameraUnlocked ?? false,
       smartCameraEnabled: config.smartCameraEnabled ?? true,
       showGyroscopeHud: config.showGyroscopeHud ?? true,
@@ -1101,7 +1272,10 @@ export default function App() {
       keyBindings: resolveKeyBindings(config.keyBindings),
       gamepadConfig: resolveGamepadConfig(config.gamepadConfig),
       mouseConfig: resolveMouseConfig(config.mouseConfig),
-      touchOverlayConfig: resolveTouchConfig(config.touchOverlayConfig),
+      touchOverlayConfig: {
+        ...resolveTouchConfig(config.touchOverlayConfig),
+        showVirtualPad: true,
+      },
       stylusConfig: config.stylusConfig,
       remoteConfig: resolveRemoteConfig(config.remoteConfig),
     });
@@ -1117,6 +1291,8 @@ export default function App() {
     iconOnlyMode,
     buttonDisplayMode,
     iconStyle,
+    adaptiveIconShape,
+    adaptiveIconDensity,
     gyroMinimalMode,
     gyroHudOffset,
     config.gravityScale,
@@ -1625,8 +1801,13 @@ export default function App() {
     setWorkspaceDensity('standard');
     setUiLayoutMode('workstation');
     setButtonDisplayMode('both');
-    setIconStyle('outline');
-    setCurrentUiIconStyle('outline');
+    setIconStyle('cad_eng');
+    setCurrentUiIconStyle('cad_eng');
+    clearLegendHighlight();
+    setAdaptiveIconShape('auto');
+    setCurrentAdaptiveIconShapePref('auto');
+    setAdaptiveIconDensity('standard');
+    setCurrentAdaptiveIconDensity('standard');
     setMobileIconOnlyOverride(null);
     setMobileWidgetRackOpen(true);
     const defaultPtr = loadPointerPrefs();
@@ -1660,6 +1841,24 @@ export default function App() {
     const meta = UI_ICON_STYLES.find((s) => s.id === nextStyle) ?? UI_ICON_STYLES[0];
     setShotToast(`图标风格：${meta.label}`);
     window.setTimeout(() => setShotToast(null), 1900);
+  }, []);
+
+  const handleChangeAdaptiveIconShape = useCallback((nextPref: AdaptiveIconShapePref) => {
+    setAdaptiveIconShape(nextPref);
+    setCurrentAdaptiveIconShapePref(nextPref);
+    const meta =
+      ADAPTIVE_ICON_SHAPE_PREFS.find((s) => s.id === nextPref) ?? ADAPTIVE_ICON_SHAPE_PREFS[0];
+    setShotToast(`图标形态倾向：${meta.label}`);
+    window.setTimeout(() => setShotToast(null), 1800);
+  }, []);
+
+  const handleChangeAdaptiveIconDensity = useCallback((nextDensity: AdaptiveIconDensity) => {
+    setAdaptiveIconDensity(nextDensity);
+    setCurrentAdaptiveIconDensity(nextDensity);
+    const meta =
+      ADAPTIVE_ICON_DENSITIES.find((d) => d.id === nextDensity) ?? ADAPTIVE_ICON_DENSITIES[1];
+    setShotToast(`图标信息密度：${meta.label}`);
+    window.setTimeout(() => setShotToast(null), 1800);
   }, []);
 
   const handleChangeButtonDisplayMode = useCallback((nextMode: UiButtonDisplayMode) => {
@@ -2161,17 +2360,36 @@ export default function App() {
     setBoreholeReport(bh);
   }, [boreholeDepthRatio, telemetry.planetRadius, telemetry.playerLatDeg, telemetry.playerLonDeg]);
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (fully driven by configurable keyBindings)
   useEffect(() => {
+    const showToast = (msg: string, ms = 1900) => {
+      setShotToast(msg);
+      window.setTimeout(() => setShotToast(null), ms);
+    };
+
+    const switchLayout = (mode: UiLayoutMode, actionId: string) => {
+      handleChangeUiLayoutMode(mode);
+      const label = formatKeyCodeShort(configRef.current.keyBindings?.[actionId] ?? '');
+      showToast(`已切换至${getUiLayoutLabel(mode)}${label ? ` [${label}]` : ''}`);
+    };
+
+    const switchStudioWorkspace = (presetId: StudioWorkspaceId, label: string, actionId: string) => {
+      handleChangeUiLayoutMode('studio_pro');
+      applyWorkspacePresetRef.current?.(presetId);
+      const keyLabel = formatKeyCodeShort(configRef.current.keyBindings?.[actionId] ?? '');
+      showToast(`已切换工作台：${label}${keyLabel ? ` [${keyLabel}]` : ''}`);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.documentElement.dataset.tsBindingKeyActive === 'true') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (phaseRef.current === 'title') return;
 
-      if (phaseRef.current === 'title') {
-        return;
-      }
+      const bindings = configRef.current.keyBindings;
+      const match = (id: string) => matchesKeyBindingEvent(e, bindings, id);
 
-      if (e.code === 'F9') {
+      if (match('modalDirector')) {
         if (e.defaultPrevented) return;
         e.preventDefault();
         setDirectorOpen((prev) => {
@@ -2182,11 +2400,7 @@ export default function App() {
         return;
       }
 
-      const isCustomPauseKey = matchesSingleKeyEvent(
-        e.code,
-        configRef.current.keyBindings,
-        'pause',
-      );
+      const isCustomPauseKey = match('pause') || matchesSingleKeyEvent(e.code, bindings, 'pause');
       if (e.code === 'Escape' || isCustomPauseKey) {
         if (directorOpen && e.code !== 'Escape') return;
         e.preventDefault();
@@ -2223,50 +2437,118 @@ export default function App() {
 
       if (phaseRef.current !== 'playing' || directorOpen) return;
 
-      if (e.ctrlKey || e.metaKey) {
-        if (e.code === 'KeyZ' && !e.shiftKey) {
-          e.preventDefault();
-          handleUndo();
-          return;
-        }
-        if (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)) {
-          e.preventDefault();
-          handleRedo();
-          return;
-        }
+      // Undo / Redo (configurable + Ctrl+Shift+Z fallback)
+      if (match('undo')) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if (
+        match('redo') ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyZ')
+      ) {
+        e.preventDefault();
+        handleRedo();
+        return;
       }
 
-      if (e.code === 'KeyU') {
+      // UI Layout & Studio Pro Workspace Switching
+      if (match('layoutCycle')) {
+        e.preventDefault();
+        setUiLayoutMode((prev) => {
+          const next = NEXT_UI_LAYOUT_MODE[prev];
+          const keyLabel = formatKeyCodeShort(bindings?.layoutCycle ?? 'F4');
+          showToast(`已切换至${getUiLayoutLabel(next)} [${keyLabel}]`);
+          return next;
+        });
+      } else if (match('layoutObservatory')) {
+        e.preventDefault();
+        switchLayout('observatory', 'layoutObservatory');
+      } else if (match('layoutWorkstation')) {
+        e.preventDefault();
+        switchLayout('workstation', 'layoutWorkstation');
+      } else if (match('layoutSpore')) {
+        e.preventDefault();
+        switchLayout('spore', 'layoutSpore');
+      } else if (match('layoutStudioPro')) {
+        e.preventDefault();
+        switchLayout('studio_pro', 'layoutStudioPro');
+      } else if (match('wsGame')) {
+        e.preventDefault();
+        switchStudioWorkspace('game', '游戏探索', 'wsGame');
+      } else if (match('wsModeling')) {
+        e.preventDefault();
+        switchStudioWorkspace('modeling', '体素建模', 'wsModeling');
+      } else if (match('wsRendering')) {
+        e.preventDefault();
+        switchStudioWorkspace('rendering', '渲染着色', 'wsRendering');
+      } else if (match('wsVideo')) {
+        e.preventDefault();
+        switchStudioWorkspace('video', '导演剪辑', 'wsVideo');
+      } else if (match('wsGeology')) {
+        e.preventDefault();
+        switchStudioWorkspace('geology', '地质勘测', 'wsGeology');
+      } else if (match('wsMetabolism')) {
+        e.preventDefault();
+        switchStudioWorkspace('metabolism', '生态代谢', 'wsMetabolism');
+      } else if (match('wsCosmos')) {
+        e.preventDefault();
+        switchStudioWorkspace('cosmos', '宇宙引力', 'wsCosmos');
+      } else if (match('panelSurvey')) {
         e.preventDefault();
         selectRightTab('survey');
-      } else if (e.code === 'F2') {
+      } else if (match('panelSystem')) {
         e.preventDefault();
         selectRightTab('system');
-      } else if (e.code === 'F10') {
-        e.preventDefault();
-        void handleQuickScreenshot();
-      } else if (e.code === 'F3' || e.code === 'Backquote') {
+      } else if (match('panelDebug') || (!e.ctrlKey && !e.altKey && !e.metaKey && e.code === 'Backquote')) {
         e.preventDefault();
         handleToggleDebug();
-      } else if (e.code === 'F8') {
+      } else if (match('panelArchitecture')) {
         e.preventDefault();
         setArchitectureOpen((prev) => !prev);
-      } else if (e.code === 'KeyB') {
+      } else if (match('panelCompanion')) {
         e.preventDefault();
-        setSeedModalOpen((prev) => !prev);
-      } else if (e.code === 'KeyN') {
+        selectRightTab('companion');
+      } else if (match('panelGravity')) {
         e.preventDefault();
-        setMapsOpen((prev) => !prev);
-      } else if (e.code === 'KeyC') {
+        selectRightTab('gravity');
+      } else if (match('panelAtmos')) {
         e.preventDefault();
         selectRightTab('atmos');
-      } else if (e.code === 'KeyJ') {
+      } else if (match('panelMetabolism')) {
         e.preventDefault();
         selectRightTab('metabolism');
-      } else if (e.code === 'KeyL') {
+      } else if (match('panelStudio')) {
+        e.preventDefault();
+        selectRightTab('studio');
+      } else if (match('panelObservatory')) {
+        e.preventDefault();
+        selectRightTab('observatory');
+      } else if (match('modalSeed')) {
+        e.preventDefault();
+        setSeedModalOpen((prev) => !prev);
+      } else if (match('modalMaps')) {
+        e.preventDefault();
+        setMapsOpen((prev) => !prev);
+      } else if (match('toggleLeftDock')) {
+        e.preventDefault();
+        setLeftDockOpen((v) => !v);
+      } else if (match('toggleBottomDock')) {
+        e.preventDefault();
+        setDockOpen((v) => !v);
+      } else if (match('screenshot')) {
+        e.preventDefault();
+        void handleQuickScreenshot();
+      } else if (match('toggleFullscreen')) {
+        e.preventDefault();
+        void browserAdapt.toggleFullscreen();
+      } else if (match('toggleIconOnly')) {
+        e.preventDefault();
+        handleToggleIconOnlyMode();
+      } else if (match('toggleMetabolismLock')) {
         e.preventDefault();
         engineRef.current?.toggleMetabolismVoxLock();
-      } else if (e.code === 'KeyV') {
+      } else if (match('toggleRenderMode')) {
         e.preventDefault();
         handleUpdateConfig({
           terrainRenderMode:
@@ -2274,7 +2556,7 @@ export default function App() {
               ? 'smooth'
               : 'blocky',
         });
-      } else if (e.code === 'KeyT') {
+      } else if (match('cycleOverlay')) {
         e.preventDefault();
         const cur = configRef.current.terrainOverlay;
         handleUpdateConfig({
@@ -2289,45 +2571,41 @@ export default function App() {
                     ? 'metabolism'
                     : 'material',
         });
-      } else if (e.code === 'KeyK') {
+      } else if (match('toggleSimPause')) {
         e.preventDefault();
         handleUpdateConfig({ simPaused: !configRef.current.simPaused });
-      } else if (e.code === 'KeyI') {
+      } else if (match('toolProbe')) {
         handleSelectToolById('probe');
-      } else if (e.code === 'Digit1') {
+      } else if (match('toolCarve')) {
         handleSelectToolById('carve');
-      } else if (e.code === 'Digit2') {
+      } else if (match('toolTunnel')) {
         handleSelectToolById('tunnel');
-      } else if (e.code === 'Digit3') {
+      } else if (match('toolLaser')) {
         handleSelectToolById('laser');
-      } else if (e.code === 'Digit4') {
+      } else if (match('toolContinuousLaser')) {
         handleSelectToolById('continuousLaser');
-      } else if (e.code === 'Digit5') {
+      } else if (match('toolMegaLaser')) {
         handleSelectToolById('megaLaser');
-      } else if (e.code === 'Digit6') {
+      } else if (match('toolExplosion')) {
         handleSelectToolById('explosion');
-      } else if (e.code === 'Digit7') {
+      } else if (match('toolNuke')) {
         handleSelectToolById('nuke');
-      } else if (e.code === 'Digit8') {
+      } else if (match('toolBurn')) {
         handleSelectToolById('burn');
-      } else if (e.code === 'Digit9') {
+      } else if (match('toolMagma')) {
         handleSelectToolById('magma');
-      } else if (e.code === 'Digit0') {
+      } else if (match('toolWater')) {
         handleSelectToolById('water');
-      } else if (e.code === 'KeyX') {
+      } else if (match('toolDrain')) {
         handleSelectToolById('drain');
-      } else if (e.code === 'KeyY') {
+      } else if (match('toolTractorBeam')) {
         handleSelectToolById('tractorBeam');
-      } else if (
-        matchesSingleKeyEvent(e.code, configRef.current.keyBindings, 'cameraMode')
-      ) {
+      } else if (match('cameraMode')) {
         e.preventDefault();
         handleUpdateConfig({
           cameraMode: NEXT_CAMERA[configRef.current.cameraMode],
         });
-      } else if (
-        matchesSingleKeyEvent(e.code, configRef.current.keyBindings, 'focus')
-      ) {
+      } else if (match('focus')) {
         if (
           configRef.current.cameraMode === 'detail' ||
           configRef.current.cameraMode === 'perspective' ||
@@ -2336,62 +2614,39 @@ export default function App() {
           e.preventDefault();
           engineRef.current?.focusCameraAtPointer();
         }
-      } else if (e.code === 'KeyR') {
+      } else if (match('reselectLanding')) {
         if (configRef.current.cameraMode === 'landing') {
           e.preventDefault();
           engineRef.current?.reselectLandingSite();
         }
-      } else if (e.code === 'KeyG') {
+      } else if (match('toggleGravityVectors')) {
         handleUpdateConfig({
           showGravityVectors: !configRef.current.showGravityVectors,
         });
-      } else if (e.code === 'KeyM') {
+      } else if (match('toggleMute')) {
         handleUpdateConfig({ muted: !configRef.current.muted });
-      } else if (e.code === 'KeyH' && !e.ctrlKey && !e.metaKey) {
+      } else if (match('locomotionCycle')) {
         e.preventDefault();
         handleChangeLocomotionMode(NEXT_LOCOMOTION_MODE[configRef.current.locomotionMode]);
-      } else if (e.code === 'F4') {
-        e.preventDefault();
-        setUiLayoutMode((prev) => {
-          const next = NEXT_UI_LAYOUT_MODE[prev];
-          setShotToast(`已切换至${getUiLayoutLabel(next)} [F4]`);
-          window.setTimeout(() => setShotToast(null), 1900);
-          return next;
-        });
-      } else if (e.code === 'F6') {
-        e.preventDefault();
-        selectRightTab('companion');
-      } else if (e.code === 'F8') {
-        e.preventDefault();
-        handleToggleIconOnlyMode();
-      } else if (e.code === 'KeyO' && !e.ctrlKey && !e.metaKey) {
+      } else if (match('orbitUnlock')) {
         e.preventDefault();
         const next = !configRef.current.orbitCameraUnlocked;
         handleUpdateConfig({ orbitCameraUnlocked: next });
-        setShotToast(
+        showToast(
           next
-            ? '已解锁环绕极点限制：可 360° 无限环绕星球 [O]'
-            : '已恢复常规极点俯仰限位 [O]',
+            ? '已解锁环绕极点限制：可 360° 无限环绕星球'
+            : '已恢复常规极点俯仰限位',
+          2100,
         );
-        window.setTimeout(() => setShotToast(null), 2100);
-      } else if (
-        matchesSingleKeyEvent(e.code, configRef.current.keyBindings, 'levelHorizon') &&
-        !e.ctrlKey &&
-        !e.metaKey
-      ) {
+      } else if (match('levelHorizon')) {
         e.preventDefault();
         engineRef.current?.levelCameraHorizon();
-        setShotToast('已一键平视归正地平线');
-        window.setTimeout(() => setShotToast(null), 1700);
-      } else if (e.code === 'F7') {
+        showToast('已一键平视归正地平线', 1700);
+      } else if (match('toggleGyro')) {
         e.preventDefault();
         const next = !(configRef.current.showGyroscopeHud ?? true);
         handleUpdateConfig({ showGyroscopeHud: next });
-        setShotToast(next ? '已显示三维陀螺仪姿态仪 [F7]' : '已隐藏三维陀螺仪姿态仪 [F7]');
-        window.setTimeout(() => setShotToast(null), 1700);
-      } else if (e.code === 'F11') {
-        e.preventDefault();
-        void browserAdapt.toggleFullscreen();
+        showToast(next ? '已显示三维陀螺仪姿态仪' : '已隐藏三维陀螺仪姿态仪', 1700);
       }
     };
 
@@ -2402,6 +2657,7 @@ export default function App() {
     directorOpen,
     directorPreviewing,
     handleChangeLocomotionMode,
+    handleChangeUiLayoutMode,
     handleQuickScreenshot,
     handleRedo,
     handleSelectToolById,
@@ -2524,6 +2780,10 @@ export default function App() {
       onChangeButtonDisplayMode={handleChangeButtonDisplayMode}
       iconStyle={iconStyle}
       onChangeIconStyle={handleChangeIconStyle}
+      adaptiveIconShape={adaptiveIconShape}
+      onChangeAdaptiveIconShape={handleChangeAdaptiveIconShape}
+      adaptiveIconDensity={adaptiveIconDensity}
+      onChangeAdaptiveIconDensity={handleChangeAdaptiveIconDensity}
       newTabUrl={newTabUrl}
       browserCaps={browserAdapt.capabilities}
       fullscreenMode={browserAdapt.fullscreenMode}
@@ -2910,8 +3170,15 @@ export default function App() {
     onClearWater: handleClearWater,
     onResetPlanet: () => void handleResetPlanet(),
     onPauseModal: () => setPhase('paused'),
+    onReturnTitle: handleReturnTitle,
     onFocusCamera: () => engineRef.current?.focusCameraAtPointer(),
     onLevelHorizon: () => engineRef.current?.levelCameraHorizon(),
+    onLookDelta: (dx, dy) => engineRef.current?.nudgeCameraLook(dx, dy),
+    onPanDelta: (dx, dy) => engineRef.current?.nudgeCameraPan(dx, dy),
+    onResetPan: () => engineRef.current?.resetCameraPan(),
+    onSubPanePan: (paneId, dx, dy) => engineRef.current?.nudgeSubPanePan(paneId, dx, dy),
+    onSubPanePanCommit: (paneId) => engineRef.current?.commitSubPanePan(paneId),
+    onZoomDelta: (delta) => engineRef.current?.nudgeCameraZoom(delta),
     onToggleCutaway: () => engineRef.current?.togglePlanetInteriorCutaway(),
     onDropBenchmarkAtPlayer: handleDropBenchmarkAtPlayer,
     onDrillBoreholeAtPlayer: handleDrillBoreholeAtPlayer,
@@ -2946,10 +3213,11 @@ export default function App() {
     iconStyle,
     onChangeIconStyle: handleChangeIconStyle,
   });
+  applyWorkspacePresetRef.current = studioCtrl.applyWorkspacePreset;
 
   const startViewportFrameDrag = useCallback(
     (axis: 'x' | 'y' | 'xy', e: React.PointerEvent<HTMLDivElement>) => {
-      if (!showStudioProChrome || isMobileUi) return;
+      if (isMobileUi) return;
       e.preventDefault();
       e.stopPropagation();
 
@@ -2999,8 +3267,21 @@ export default function App() {
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [isMobileLandscape, isMobileUi, showStudioProChrome, stageBoxSize.height, stageBoxSize.width, studioCtrl],
+    [isMobileLandscape, isMobileUi, stageBoxSize.height, stageBoxSize.width, studioCtrl],
   );
+
+  // Always notify WebGPU/WebGL canvas when viewport frame mode or size changes across any layout
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [
+    studioCtrl.studioPrefs.viewportFrameMode,
+    studioCtrl.viewportFrameRect.width,
+    studioCtrl.viewportFrameRect.height,
+    uiLayoutMode,
+  ]);
 
   const resetViewportFrameFill = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -3165,6 +3446,7 @@ export default function App() {
                     ...(patch.yawOffsetDeg !== undefined ? { yawOffsetDeg: patch.yawOffsetDeg } : {}),
                     ...(patch.pitchOffsetDeg !== undefined ? { pitchOffsetDeg: patch.pitchOffsetDeg } : {}),
                     ...(patch.orthoZoom !== undefined ? { orthoZoom: patch.orthoZoom } : {}),
+                    ...(patch.panOffset !== undefined ? { panOffset: patch.panOffset } : {}),
                   }
                 : p,
             ),
@@ -3325,12 +3607,16 @@ export default function App() {
             config={config}
             canUndo={telemetry.canUndo}
             canRedo={telemetry.canRedo}
+            cutawayEnabled={telemetry.interiorCutawayEnabled}
             onSelectTool={handleSelectTool}
             onUpdateConfig={handleUpdateConfig}
             onUndo={handleUndo}
             onRedo={handleRedo}
             onClearWater={handleClearWater}
             onOpenStudio={() => selectRightTab('studio')}
+            onToggleCutaway={() => engineRef.current?.togglePlanetInteriorCutaway()}
+            onToggleMaps={() => setMapsOpen((v) => !v)}
+            onToggleDirector={() => setDirectorOpen((v) => !v)}
           />
         )}
 
@@ -3437,6 +3723,24 @@ export default function App() {
               onToggleObservatory={() => selectRightTab('observatory')}
               onJumpLifecycleEpoch={(epoch) => engineRef.current?.jumpToPlanetaryEpoch(epoch)}
               onSetLifecycleParams={(p) => engineRef.current?.setLifecycleParams(p)}
+              viewportFrameMode={studioCtrl.studioPrefs.viewportFrameMode}
+              onChangeViewportFrameMode={(mode) =>
+                studioCtrl.setStudioPrefs((prev) => ({
+                  ...prev,
+                  viewportFrameMode: mode,
+                  ...(mode === 'fill'
+                    ? { viewportCustomWidthPx: null, viewportCustomHeightPx: null }
+                    : mode === 'free' &&
+                        (!prev.viewportCustomWidthPx || !prev.viewportCustomHeightPx)
+                      ? {
+                          viewportCustomWidthPx:
+                            studioCtrl.viewportFrameRect.width || stageBoxSize.width || null,
+                          viewportCustomHeightPx:
+                            studioCtrl.viewportFrameRect.height || stageBoxSize.height || null,
+                        }
+                      : {}),
+                }))
+              }
             />
           )}
 
@@ -3488,31 +3792,22 @@ export default function App() {
                   isDirectorProgramPinned && directorProgramRect
                     ? 'contents'
                     : `relative shrink-0 bg-[#03050a] ${
-                        showObservatoryChrome
-                          ? 'w-full h-full'
-                          : showStudioProChrome && !studioCtrl.viewportFrameRect.isFill
-                            ? 'border border-sky-500/45 shadow-[0_0_0_1px_rgba(56,189,248,0.16)]'
-                            : 'border border-slate-800/60'
+                        studioCtrl.viewportFrameRect.isFill
+                          ? 'w-full h-full border border-slate-800/60'
+                          : 'border border-sky-500/45 shadow-[0_0_0_1px_rgba(56,189,248,0.16)]'
                       }`
                 }
                 style={
                   isDirectorProgramPinned && directorProgramRect
                     ? undefined
-                    : showObservatoryChrome || uiLayoutMode === 'observatory'
+                    : studioCtrl.viewportFrameRect.isFill
                       ? { width: '100%', height: '100%' }
-                      : showStudioProChrome && !isMobileUi
-                        ? studioCtrl.viewportFrameRect.width > 0
-                          ? {
-                              width: `${studioCtrl.viewportFrameRect.width}px`,
-                              height: `${studioCtrl.viewportFrameRect.height}px`,
-                            }
-                          : { width: '100%', height: '100%' }
-                        : stageSquarePx > 0
-                          ? {
-                              width: `${stageSquarePx}px`,
-                              height: `${stageSquarePx}px`,
-                            }
-                          : { width: '100%', height: '100%' }
+                      : studioCtrl.viewportFrameRect.width > 0
+                        ? {
+                            width: `${studioCtrl.viewportFrameRect.width}px`,
+                            height: `${studioCtrl.viewportFrameRect.height}px`,
+                          }
+                        : { width: '100%', height: '100%' }
                 }
               >
                 <div
@@ -3537,7 +3832,7 @@ export default function App() {
                   }
                 />
 
-                {!isDirectorProgramPinned && showStudioProChrome && !isMobileUi && (
+                {!isDirectorProgramPinned && !isMobileUi && (
                     <>
                       <div
                         data-testid="studio-viewport-resize-right"
@@ -3589,17 +3884,11 @@ export default function App() {
                       className={`absolute z-[24] pointer-events-none ${
                         gyroHudOffset
                           ? ''
-                          : isMobileUi
-                            ? isMobileLandscape || showSporeHud
-                              ? 'top-2 right-2'
-                              : 'top-2 left-2'
-                            : showSporeHud
-                              ? rightTab
-                                ? 'top-3 right-[405px]'
-                                : 'top-14 right-2.5'
-                              : showStudioProChrome && studioCtrl.studioPrefs.viewportPanes.length > 1
-                                ? 'top-7 right-2.5'
-                                : 'top-2.5 right-2.5'
+                          : showSporeHud && rightTab && !isMobileUi
+                            ? 'top-2 right-[405px]'
+                            : showStudioProChrome && studioCtrl.studioPrefs.viewportPanes.length > 1
+                              ? 'top-7 right-2.5'
+                              : 'top-2 right-2'
                       }`}
                     >
                       <GyroscopeAttitudeIndicator
@@ -4128,50 +4417,201 @@ export default function App() {
         activeToolId={activeTool.id}
         simPaused={config.simPaused}
         isFullscreen={browserAdapt.fullscreenMode !== 'off'}
+        zenViewport={browserAdapt.zenViewport}
         iconOnlyMode={effectiveIconOnlyMode}
+        buttonDisplayMode={effectiveButtonDisplayMode}
+        uiLayoutMode={uiLayoutMode}
+        iconStyle={iconStyle}
         fluidRadialDrag={browserAdapt.adaptConfig.fluidRadialDrag}
+        radialMenuMode={browserAdapt.adaptConfig.radialMenuMode}
+        radialLayerCount={browserAdapt.adaptConfig.radialLayerCount}
+        radialLayerSlotCounts={browserAdapt.adaptConfig.radialLayerSlotCounts}
+        touchEnabled={touchEnabled}
+        muted={config.muted}
+        leftDockOpen={leftDockOpen}
+        bottomDockOpen={dockOpen}
+        activeRightTab={rightTab}
+        showCoordGrid={config.showCoordGrid}
+        showGravityVectors={config.showGravityVectors}
+        wireframe={config.wireframe}
+        cutawayActive={Boolean(telemetry.interiorCutawayEnabled)}
+        orbitUnlocked={Boolean(config.orbitCameraUnlocked)}
+        pointerLocked={telemetry.pointerLocked}
+        mapsOpen={mapsOpen}
+        directorOpen={directorOpen}
+        seedModalOpen={seedModalOpen}
+        architectureOpen={architectureOpen}
+        debugInspectorOpen={debugInspectorOpen}
+        qualityPreset={config.renderQuality.preset}
+        customTools={customTools}
+        terrainRenderMode={config.terrainRenderMode}
+        smoothMeshAlgorithm={config.smoothMeshAlgorithm}
+        blockyRenderAlgorithm={config.blockyRenderAlgorithm}
+        fluidRenderStyle={config.fluidRenderStyle}
         onSelectCameraMode={(mode) => handleUpdateConfig({ cameraMode: mode })}
         onSelectLocomotionMode={handleChangeLocomotionMode}
         onSelectTerrainOverlay={(mode) => handleUpdateConfig({ terrainOverlay: mode })}
         onSelectToolId={handleSelectToolById}
+        onSelectRightTab={(tab) => {
+          if (tab !== null && phaseRef.current === 'paused') {
+            setPhase('playing');
+          }
+          setRightTab(tab);
+          handleUpdateConfig({ debugProbeEnabled: tab === 'debug' });
+        }}
+        onOpenSeedModal={() => setSeedModalOpen(true)}
+        onToggleMaps={() => setMapsOpen((v) => !v)}
+        onToggleDirector={() => setDirectorOpen((v) => !v)}
+        onOpenSemanticMesh={() => toggleSemanticMesh()}
+        onToggleArchitecture={() => setArchitectureOpen((v) => !v)}
+        onOpenPauseModal={() => setPhase('paused')}
+        onOpenDebugInspector={() => {
+          setDebugPickModeActive(true);
+          setDebugInspectorOpen(true);
+        }}
+        onReturnTitle={handleReturnTitle}
+        onChangeUiLayoutMode={handleChangeUiLayoutMode}
+        onCycleUiLayoutMode={() =>
+          handleChangeUiLayoutMode(NEXT_UI_LAYOUT_MODE[uiLayoutMode])
+        }
+        onChangeButtonDisplayMode={handleChangeButtonDisplayMode}
+        onCycleButtonDisplayMode={() =>
+          handleChangeButtonDisplayMode(
+            nextUiButtonDisplayMode(effectiveButtonDisplayMode),
+          )
+        }
+        onChangeIconStyle={handleChangeIconStyle}
+        onCycleIconStyle={() => {
+          const idx = UI_ICON_STYLES.findIndex((s) => s.id === iconStyle);
+          const next =
+            UI_ICON_STYLES[(idx + 1) % UI_ICON_STYLES.length] ??
+            UI_ICON_STYLES[0];
+          handleChangeIconStyle(next.id);
+        }}
+        onQuickSave={() => {
+          void handleQuickSave();
+          notifyPrecisionToast('已快速保存当前星球状态');
+        }}
+        onQuickScreenshot={() => void handleQuickScreenshot()}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onStepOnce={() => engineRef.current?.stepSimulationOnce()}
+        onClearWater={handleClearWater}
+        onResetPlanet={() => void handleResetPlanet()}
+        onFocusCamera={() => engineRef.current?.focusCameraAtPointer()}
+        onTogglePointerLock={() => engineRef.current?.togglePointerLock()}
+        onToggleCutaway={() => engineRef.current?.togglePlanetInteriorCutaway()}
+        onToggleCoordGrid={() =>
+          handleUpdateConfig({ showCoordGrid: !configRef.current.showCoordGrid })
+        }
+        onToggleWireframe={() =>
+          handleUpdateConfig({ wireframe: !configRef.current.wireframe })
+        }
+        onToggleGravityVectors={() =>
+          handleUpdateConfig({
+            showGravityVectors: !configRef.current.showGravityVectors,
+          })
+        }
+        onToggleMuted={() =>
+          handleUpdateConfig({ muted: !configRef.current.muted })
+        }
+        onToggleTouch={handleToggleTouch}
+        onToggleLeftDock={() => setLeftDockOpen((v) => !v)}
+        onToggleBottomDock={() => setDockOpen((v) => !v)}
+        onToggleZenViewport={() => void browserAdapt.toggleZenViewport()}
         onLevelHorizon={() => engineRef.current?.levelCameraHorizon()}
         onToggleOrbitUnlock={() =>
-          handleUpdateConfig({ orbitCameraUnlocked: !configRef.current.orbitCameraUnlocked })
+          handleUpdateConfig({
+            orbitCameraUnlocked: !configRef.current.orbitCameraUnlocked,
+          })
         }
         onOpenSmartShare={() => setShareModalOpen(true)}
         onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
         onToggleSimPause={() =>
           handleUpdateConfig({ simPaused: !configRef.current.simPaused })
         }
-        onShowNativeBrowserMenu={(x, y) => browserAdapt.openNativeBrowserMenuPanel(x, y)}
+        onShowNativeBrowserMenu={(x, y) =>
+          browserAdapt.openNativeBrowserMenuPanel(x, y)
+        }
         onToggleFluidRadialDrag={() => {
-          const current = resolveBrowserAdaptConfig(configRef.current.browserAdapt);
+          const current = resolveBrowserAdaptConfig(
+            configRef.current.browserAdapt,
+          );
           const nextVal = !current.fluidRadialDrag;
-          handleUpdateConfig({ browserAdapt: { ...current, fluidRadialDrag: nextVal } });
+          handleUpdateConfig({
+            browserAdapt: { ...current, fluidRadialDrag: nextVal },
+          });
           notifyPrecisionToast(
             nextVal
               ? '已开启流畅模式径向菜单：从按钮直接拉出并松手即可触发'
               : '已切换为经典长按/右键圆环模式',
           );
         }}
-        onSwitchGroup={browserAdapt.switchRadialGroup}
-        onRegisterGestureCallbacks={browserAdapt.registerRadialGestureCallbacks}
-        onRegisterGamepadConfirm={handleRegisterRadialGamepadConfirm}
-        onReleaseGesturePin={browserAdapt.releaseRadialGesturePin}
-        terrainRenderMode={config.terrainRenderMode}
-        smoothMeshAlgorithm={config.smoothMeshAlgorithm}
-        blockyRenderAlgorithm={config.blockyRenderAlgorithm}
-        fluidRenderStyle={config.fluidRenderStyle}
+        onChangeRadialMenuMode={(mode) => {
+          const current = resolveBrowserAdaptConfig(
+            configRef.current.browserAdapt,
+          );
+          const nextCfg = resolveBrowserAdaptConfig({
+            ...current,
+            radialMenuMode: mode,
+          });
+          handleUpdateConfig({ browserAdapt: nextCfg });
+          notifyPrecisionToast(
+            mode === 'fisheye_cluster'
+              ? '环形菜单模式 2：无缝六边形蜂窝纯图标 + 独立六边放大框（仅显示临近一圈，互不重叠）'
+              : '环形菜单模式 1：经典多层扇环分层模式',
+          );
+        }}
+        onUpdateRadialLayoutConfig={(layerCount, slotCounts) => {
+          const current = resolveBrowserAdaptConfig(
+            configRef.current.browserAdapt,
+          );
+          const nextCfg = resolveBrowserAdaptConfig({
+            ...current,
+            radialLayerCount: layerCount,
+            radialLayerSlotCounts: slotCounts,
+          });
+          handleUpdateConfig({ browserAdapt: nextCfg });
+          notifyPrecisionToast(
+            `环形菜单布局：${nextCfg.radialLayerCount} 层 (${nextCfg.radialLayerSlotCounts.slice(0, nextCfg.radialLayerCount).join('/')}格)`,
+          );
+        }}
         onCycleSmoothMeshAlgorithm={() => {
-          const next = getNextSmoothMeshAlgorithm(configRef.current.smoothMeshAlgorithm);
-          handleUpdateConfig({ terrainRenderMode: 'smooth', smoothMeshAlgorithm: next });
+          const next = getNextSmoothMeshAlgorithm(
+            configRef.current.smoothMeshAlgorithm,
+          );
+          handleUpdateConfig({
+            terrainRenderMode: 'smooth',
+            smoothMeshAlgorithm: next,
+          });
           const meta = getSmoothMeshMeta(next);
           notifyPrecisionToast(`平滑等值面算法：${meta.label}`);
         }}
+        onSelectSmoothMeshAlgorithm={(algo) => {
+          handleUpdateConfig({
+            terrainRenderMode: 'smooth',
+            smoothMeshAlgorithm: algo,
+          });
+          const meta = getSmoothMeshMeta(algo);
+          notifyPrecisionToast(`平滑等值面算法：${meta.label}`);
+        }}
         onCycleBlockyRenderAlgorithm={() => {
-          const next = getNextBlockyRenderAlgorithm(configRef.current.blockyRenderAlgorithm);
-          handleUpdateConfig({ terrainRenderMode: 'blocky', blockyRenderAlgorithm: next });
+          const next = getNextBlockyRenderAlgorithm(
+            configRef.current.blockyRenderAlgorithm,
+          );
+          handleUpdateConfig({
+            terrainRenderMode: 'blocky',
+            blockyRenderAlgorithm: next,
+          });
           const meta = getBlockyRenderMeta(next);
+          notifyPrecisionToast(`方块渲染算法：${meta.label}`);
+        }}
+        onSelectBlockyRenderAlgorithm={(algo) => {
+          handleUpdateConfig({
+            terrainRenderMode: 'blocky',
+            blockyRenderAlgorithm: algo,
+          });
+          const meta = getBlockyRenderMeta(algo);
           notifyPrecisionToast(`方块渲染算法：${meta.label}`);
         }}
         onSelectFluidRenderStyle={(style) => {
@@ -4179,6 +4619,20 @@ export default function App() {
           const meta = getFluidRenderMeta(style);
           notifyPrecisionToast(`流体渲染模式：${meta.label}`);
         }}
+        onSelectQualityPreset={(preset) => {
+          handleUpdateConfig({
+            renderQuality: buildRenderQualityConfig(
+              preset,
+              telemetry.backendInfo.isSoftwareRenderer,
+            ),
+          });
+          notifyPrecisionToast(`画质档位：${preset}`);
+        }}
+        onSwitchGroup={browserAdapt.switchRadialGroup}
+        onRegisterGestureCallbacks={browserAdapt.registerRadialGestureCallbacks}
+        onRegisterGamepadConfirm={handleRegisterRadialGamepadConfirm}
+        onReleaseGesturePin={browserAdapt.releaseRadialGesturePin}
+        onSetRadialLocked={browserAdapt.setRadialMenuLocked}
         onClose={browserAdapt.closeRadialMenu}
       />
 
@@ -4271,6 +4725,46 @@ export default function App() {
         }}
         onClose={() => setDebugInspectorOpen(false)}
       />
+
+      <SemanticMeshOverlay
+        tools={allTools}
+        onSelectToolById={(toolId) => {
+          const found = allTools.find((t) => t.id === toolId);
+          if (found) handleSelectTool(found);
+        }}
+        onExecuteCommand={(cmdId) => studioCtrl.executeCommand(cmdId)}
+      />
+
+      {maximizedArea && (
+        <div
+          data-testid="area-maximize-bar"
+          data-area-max-chrome="true"
+          data-ui-viewport-shield="true"
+          className="fixed top-2 right-2 z-[72] flex items-center gap-2 px-2.5 py-1 rounded-xs border border-sky-400/75 bg-[#070b14]/95 text-[11px] font-mono-tabular text-sky-100 shadow-xl backdrop-blur-sm select-none"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" aria-hidden="true" />
+          <span className="whitespace-nowrap">
+            全屏模块：<strong className="text-white font-semibold">{maximizedArea.label}</strong>
+          </span>
+          <span className="hidden sm:inline text-slate-400 whitespace-nowrap">
+            Ctrl+空格 还原
+          </span>
+          <button
+            type="button"
+            tabIndex={-1}
+            data-btn-raw="true"
+            data-testid="area-maximize-restore-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              restoreMaximizedArea();
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs border border-sky-400/60 bg-sky-500/20 hover:bg-sky-500/35 text-sky-100 text-[10px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          >
+            <Minimize2 className="w-3 h-3" />
+            <span>还原</span>
+          </button>
+        </div>
+      )}
 
       {gamepadNav.uiFocusActive && (
         <div

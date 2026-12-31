@@ -12,6 +12,7 @@ interface AtmosphereThermalPanelProps {
   telemetry: SandboxTelemetry;
   config: SandboxConfig;
   onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
+  onToggleClosedLoopClimate?: (enabled: boolean) => void;
   onClose: () => void;
 }
 
@@ -19,6 +20,7 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
   telemetry,
   config,
   onUpdateConfig,
+  onToggleClosedLoopClimate,
   onClose,
 }) => {
   const patchAtmos = (partial: Partial<AtmosphereConfig>) => {
@@ -118,6 +120,75 @@ export const AtmosphereThermalPanel: React.FC<AtmosphereThermalPanelProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Batch 2 Closed-Loop Planetary Volatile & Climate Reservoir */}
+        {telemetry.climateReservoir && (
+          <div className="rounded-xs border border-sky-900/70 bg-[#060a14] p-2 space-y-1.5 font-mono-tabular">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="font-display font-semibold text-sky-300">
+                闭环挥发分与气候储库
+              </span>
+              {onToggleClosedLoopClimate ? (
+                <button
+                  type="button"
+                  data-testid="toggle-closed-loop-climate-btn"
+                  onClick={() =>
+                    onToggleClosedLoopClimate(!telemetry.climateReservoir?.closedLoopEnabled)
+                  }
+                  className={`px-1.5 py-0.5 border rounded-xs cursor-pointer text-[9.5px] ${
+                    telemetry.climateReservoir.closedLoopEnabled
+                      ? 'border-emerald-500/70 bg-emerald-950/50 text-emerald-300'
+                      : 'border-slate-700 bg-[#0B0E17] text-slate-300'
+                  }`}
+                >
+                  {telemetry.climateReservoir.closedLoopEnabled ? '闭环接管中' : '手动强迫'}
+                </button>
+              ) : (
+                <span className={telemetry.climateReservoir.closedLoopEnabled ? 'text-emerald-300' : 'text-slate-400'}>
+                  {telemetry.climateReservoir.closedLoopEnabled ? '闭环接管中' : '手动强迫'}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1 text-[9.5px]">
+              <div className="rounded-xs border border-slate-800/80 bg-[#050810] px-1.5 py-0.5">
+                <div className="text-[8.5px] text-slate-500">H₂O(g) / 液水</div>
+                <div className="text-sky-300">
+                  {(telemetry.climateReservoir.waterVaporKg / 1e15).toFixed(1)} / {(telemetry.climateReservoir.surfaceLiquidWaterKg / 1e15).toFixed(0)} Pg
+                </div>
+              </div>
+              <div className="rounded-xs border border-slate-800/80 bg-[#050810] px-1.5 py-0.5">
+                <div className="text-[8.5px] text-slate-500">CO₂ / 气溶胶τ</div>
+                <div className="text-amber-300">
+                  {(telemetry.climateReservoir.co2Kg / 1e15).toFixed(2)} Pg · {telemetry.climateReservoir.aerosolOpticalDepth.toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded-xs border border-slate-800/80 bg-[#050810] px-1.5 py-0.5">
+                <div className="text-[8.5px] text-slate-500">冰盖 · 反照α</div>
+                <div className="text-slate-100">
+                  {Math.round(telemetry.climateReservoir.iceCoverageFrac * 100)}% · {telemetry.climateReservoir.albedo.toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded-xs border border-slate-800/80 bg-[#050810] px-1.5 py-0.5">
+                <div className="text-[8.5px] text-slate-500">相对湿度 RH</div>
+                <div className="text-cyan-300">
+                  {Math.round(telemetry.climateReservoir.relativeHumidity * 100)}%
+                </div>
+              </div>
+              <div className="rounded-xs border border-slate-800/80 bg-[#050810] px-1.5 py-0.5">
+                <div className="text-[8.5px] text-slate-500">温室 ΔT</div>
+                <div className="text-rose-300">
+                  +{telemetry.climateReservoir.greenhouseBoostC.toFixed(1)}°C
+                </div>
+              </div>
+              <div className="rounded-xs border border-slate-800/80 bg-[#050810] px-1.5 py-0.5">
+                <div className="text-[8.5px] text-slate-500">净辐射 W/m²</div>
+                <div className="text-emerald-300">
+                  {telemetry.climateReservoir.netRadiativeFluxWm2.toFixed(1)}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Planetary Lifecycle Bidirectional Volatile & Radiative Coupling */}
         {telemetry.lifecycle && (

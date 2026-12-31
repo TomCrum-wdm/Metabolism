@@ -221,6 +221,8 @@ export interface TopCommandBarProps {
   onToggleDebug: () => void;
   architectureOpen?: boolean;
   onToggleArchitecture?: () => void;
+  scienceTimelineOpen?: boolean;
+  onToggleScienceTimeline?: () => void;
   onToggleTouch: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -269,6 +271,8 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onToggleDebug,
   architectureOpen = false,
   onToggleArchitecture,
+  scienceTimelineOpen = false,
+  onToggleScienceTimeline,
   onToggleTouch,
   onUndo,
   onRedo,
@@ -1327,6 +1331,46 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             {showBtnText && <span>系统架构</span>}
           </button>
         )}
+
+        {onToggleScienceTimeline && (() => {
+          const sci = telemetry.systemScience;
+          const statusColor =
+            sci?.overallStatus === 'violated'
+              ? 'bg-[#F43F5E]'
+              : sci?.overallStatus === 'warning'
+                ? 'bg-[#F59E0B]'
+                : sci?.overallStatus === 'open_boundary'
+                  ? 'bg-[#38BDF8]'
+                  : 'bg-[#10B981]';
+          return (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-science-timeline-btn"
+              aria-pressed={scienceTimelineOpen}
+              aria-label="科学时间轴"
+              title="打开/收起多轨科学时间轴（熵增 · 因果链 · 守恒账本 · 事件表）"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleScienceTimeline();
+              }}
+              className={`h-7 rounded-xs border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 font-mono tabular-nums ${
+                isIconOnly ? 'w-7 px-0' : 'px-2'
+              } ${
+                scienceTimelineOpen
+                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100'
+                  : 'border-slate-700 bg-[#0d1526] text-slate-200 hover:border-cyan-400'
+              }`}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusColor}`} aria-hidden="true" />
+              {showBtnText && (
+                <span>
+                  时间轴{sci && sci.eventCount > 0 ? ` ${sci.eventCount}` : ''}
+                </span>
+              )}
+            </button>
+          );
+        })()}
 
         <button
           type="button"

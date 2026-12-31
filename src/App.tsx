@@ -54,6 +54,7 @@ import {
 import {
   CameraMode,
   clampCompoundEyeConfig,
+  CosmosPlacementHudState,
   GamePhase,
   GenerationProgress,
   PlanetarySandboxEngine,
@@ -141,6 +142,11 @@ import {
 } from './engine/perfMonitor';
 import { buildSelfArchitectureSnapshot } from './engine/selfArchitectureModel';
 import { ArchitectureObservatoryModal } from './components/ArchitectureObservatoryModal';
+import { SystemScienceTimeline } from './components/SystemScienceTimeline';
+import {
+  createEmptySystemScienceSnapshot,
+  SystemScienceSnapshot,
+} from './engine/systemScience';
 import { TitleOverlay } from './components/TitleOverlay';
 import {
   BottomParameterBench,
@@ -588,6 +594,10 @@ export default function App() {
   } | null>(null);
   const [seedModalOpen, setSeedModalOpen] = useState(false);
   const [architectureOpen, setArchitectureOpen] = useState(false);
+  const [scienceTimelineOpen, setScienceTimelineOpen] = useState(false);
+  const [scienceSnapshot, setScienceSnapshot] = useState<SystemScienceSnapshot>(() =>
+    createEmptySystemScienceSnapshot(),
+  );
   const [leftDockOpen, setLeftDockOpen] = useState<boolean>(
     () => loadStoredPrefs().leftDockOpen ?? true,
   );
@@ -808,6 +818,7 @@ export default function App() {
   const [directorProgramRect, setDirectorProgramRect] = useState<ProgramRect | null>(null);
   const [shotToast, setShotToast] = useState<string | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [cosmosPlacement, setCosmosPlacement] = useState<CosmosPlacementHudState | null>(null);
   const [seedVersion, setSeedVersion] = useState(0);
   const [genProgress, setGenProgress] = useState<GenerationProgress | null>(null);
   const [surveyTab, setSurveyTab] = useState<SurveyPanelTab>('pins');
@@ -1099,6 +1110,9 @@ export default function App() {
     engine.setTouchEnabled(touchEnabledRef.current);
     engine.setOnMaterialPicked((picked) => {
       setConfig((prev) => ({ ...prev, material: picked }));
+    });
+    engine.setOnCosmosPlacementChange((state) => {
+      setCosmosPlacement(state);
     });
     engine.setOnSurveyAction((action) => {
       setRightTab('survey');
@@ -2404,8 +2418,16 @@ export default function App() {
       if (e.code === 'Escape' || isCustomPauseKey) {
         if (directorOpen && e.code !== 'Escape') return;
         e.preventDefault();
+        if (e.code === 'Escape' && engineRef.current?.getCosmosPlacementState()?.active) {
+          engineRef.current.cancelCosmosSnapshotDrag();
+          return;
+        }
         if (directorPreviewing && e.code === 'Escape') {
           handleStopDirectorPreview();
+          return;
+        }
+        if (scienceTimelineOpen) {
+          setScienceTimelineOpen(false);
           return;
         }
         if (architectureOpen) {
@@ -2759,6 +2781,17 @@ export default function App() {
     });
   }, [architectureOpen, config, currentSeedConfig, phase, telemetry]);
 
+  useEffect(() => {
+    if (phase !== 'playing' || !scienceTimelineOpen) return;
+    const refresh = () => {
+      const next = engineRef.current?.getSystemScienceSnapshot();
+      if (next) setScienceSnapshot(next);
+    };
+    refresh();
+    const id = window.setInterval(refresh, 250);
+    return () => window.clearInterval(id);
+  }, [phase, scienceTimelineOpen]);
+
   const renderSystemSettingsContent = (
     onCloseCallback: () => void,
     fusedBridge?: {
@@ -2929,6 +2962,9 @@ export default function App() {
           telemetry={telemetry}
           config={config}
           onUpdateConfig={handleUpdateConfig}
+          onToggleClosedLoopClimate={(enabled) =>
+            engineRef.current?.setClosedLoopClimateEnabled(enabled)
+          }
           onClose={() => setRightTab(null)}
         />
       );
@@ -3201,6 +3237,19 @@ export default function App() {
     onCircularizeGravityBody: (id) => engineRef.current?.circularizeGravityBody(id),
     onTriggerGravityBodyShatter: (id, intensity, yieldCount) =>
       engineRef.current?.triggerGravityBodyShatter(id, intensity, yieldCount),
+    onBeginCosmosSnapshotDrag: (presetId, clientX, clientY) => {
+      engineRef.current?.beginCosmosSnapshotDrag(presetId, clientX, clientY);
+    },
+    onSetPrimaryOriginLocked: (locked, resetToOrigin) =>
+      engineRef.current?.setPrimaryOriginLocked(locked, resetToOrigin),
+    onSpawnCosmosFormation: (kind, hostBodyId, params) =>
+      engineRef.current?.spawnCosmosFormation(kind, hostBodyId, params),
+    onRemoveCosmosDebrisBelt: (id) => engineRef.current?.removeCosmosDebrisBelt(id),
+    onSetGravityBodyParent: (id, parentId) => engineRef.current?.setGravityBodyParent(id, parentId),
+    onDuplicateGravityBody: (id) => engineRef.current?.duplicateGravityBody(id),
+    onToggleGravityBodyFrozen: (id) => engineRef.current?.toggleGravityBodyFrozen(id),
+    onToggleGravityBodyOrbit: (id) => engineRef.current?.toggleGravityBodyOrbitVisibility(id),
+    onRemoveGravityBody: (id) => engineRef.current?.removeGravityBody(id),
     pointerPrefs,
     onUpdatePointerPrefs: handleUpdatePointerPrefs,
     onSelectPointerPreset: handleSelectPointerPreset,
@@ -3212,6 +3261,8 @@ export default function App() {
     onChangeButtonDisplayMode: handleChangeButtonDisplayMode,
     iconStyle,
     onChangeIconStyle: handleChangeIconStyle,
+    scienceTimelineOpen,
+    onToggleScienceTimeline: () => setScienceTimelineOpen((v) => !v),
   });
   applyWorkspacePresetRef.current = studioCtrl.applyWorkspacePreset;
 
@@ -3358,6 +3409,10 @@ export default function App() {
       setSeedModalOpen(false);
       return true;
     }
+    if (scienceTimelineOpen) {
+      setScienceTimelineOpen(false);
+      return true;
+    }
     if (architectureOpen) {
       setArchitectureOpen(false);
       return true;
@@ -3393,6 +3448,7 @@ export default function App() {
     mapsOpen,
     mobileSheet,
     rightTab,
+    scienceTimelineOpen,
     seedModalOpen,
     shareModalOpen,
     studioCtrl,
@@ -3515,6 +3571,8 @@ export default function App() {
           onToggleDebug={handleToggleDebug}
           architectureOpen={architectureOpen}
           onToggleArchitecture={() => setArchitectureOpen((v) => !v)}
+          scienceTimelineOpen={scienceTimelineOpen}
+          onToggleScienceTimeline={() => setScienceTimelineOpen((v) => !v)}
           onToggleTouch={handleToggleTouch}
           onUndo={handleUndo}
           onRedo={handleRedo}
@@ -3867,6 +3925,73 @@ export default function App() {
                     aria-hidden="true"
                   >
                     <div className="w-1.5 h-1.5 rounded-full border border-white/70 bg-sky-400/50" />
+                  </div>
+                )}
+
+                {cosmosPlacement?.active && (
+                  <div
+                    data-testid="cosmos-placement-hud"
+                    data-ui-viewport-shield="true"
+                    data-radial-ignore="true"
+                    data-no-context-menu="true"
+                    className="absolute bottom-3 left-1/2 -translate-x-1/2 z-[45] flex flex-wrap items-center gap-2 px-2.5 py-1.5 border border-[#06B6D4]/80 bg-[#07090E]/95 text-[#F8FAFC] text-[10px] font-mono tabular-nums shadow-lg max-w-[92vw]"
+                  >
+                    <span className="font-semibold text-[#06B6D4] whitespace-nowrap">
+                      {cosmosPlacement.label}
+                    </span>
+                    <span className="text-[#94A3B8] whitespace-nowrap">
+                      {cosmosPlacement.radiusMult.toFixed(2)}×R₀ · {cosmosPlacement.massScale.toFixed(2)}×M
+                    </span>
+                    <span className="whitespace-nowrap">
+                      v={cosmosPlacement.speed.toFixed(2)}
+                      <span className="text-[#94A3B8]">
+                        /{cosmosPlacement.vCirc > 1e-3 ? cosmosPlacement.vCirc.toFixed(2) : '—'}
+                      </span>
+                    </span>
+                    {cosmosPlacement.willImpact ? (
+                      <span className="px-1 py-0.5 border border-[#F43F5E]/80 bg-rose-950/70 text-[#F43F5E] font-semibold whitespace-nowrap">
+                        撞星预警
+                      </span>
+                    ) : cosmosPlacement.willEscape ? (
+                      <span className="px-1 py-0.5 border border-[#F59E0B]/80 bg-amber-950/70 text-[#F59E0B] font-semibold whitespace-nowrap">
+                        逃逸预警
+                      </span>
+                    ) : cosmosPlacement.snappedCircular ? (
+                      <span className="px-1 py-0.5 border border-[#10B981]/80 bg-emerald-950/70 text-[#10B981] font-semibold whitespace-nowrap">
+                        圆轨磁吸
+                      </span>
+                    ) : null}
+                    <span className="text-slate-300 hidden sm:inline whitespace-nowrap">
+                      {cosmosPlacement.phase === 'place'
+                        ? '滚轮/边缘环调大小 · 点击进入拉速'
+                        : `拖动拉箭定速 (${cosmosPlacement.parentName}) · 点击发射`}
+                    </span>
+                    <div className="flex items-center gap-1 ml-0.5">
+                      {cosmosPlacement.phase === 'place' ? (
+                        <button
+                          type="button"
+                          onClick={() => engineRef.current?.confirmCosmosSnapshotPlacement()}
+                          className="h-5 px-2 border border-[#06B6D4] bg-cyan-950/70 hover:bg-cyan-900/80 text-cyan-100 cursor-pointer whitespace-nowrap"
+                        >
+                          确定位置
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => engineRef.current?.commitCosmosSnapshotLaunch()}
+                          className="h-5 px-2 border border-[#10B981] bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-100 cursor-pointer whitespace-nowrap"
+                        >
+                          立即发射
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.cancelCosmosSnapshotDrag()}
+                        className="h-5 px-2 border border-[#1E293B] bg-[#0B0E17] hover:border-[#F43F5E] text-[#F43F5E] cursor-pointer whitespace-nowrap"
+                      >
+                        取消 ESC
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -4666,6 +4791,25 @@ export default function App() {
             handleUpdateConfig({ simPaused: !configRef.current.simPaused })
           }
           onClose={() => setArchitectureOpen(false)}
+        />
+      )}
+
+      {phase === 'playing' && scienceTimelineOpen && (
+        <SystemScienceTimeline
+          open={scienceTimelineOpen}
+          snapshot={scienceSnapshot}
+          onRefreshSnapshot={() => {
+            const next = engineRef.current?.getSystemScienceSnapshot();
+            if (next) setScienceSnapshot(next);
+          }}
+          onClearLedger={() => {
+            engineRef.current?.clearSystemScience();
+            setScienceSnapshot(
+              engineRef.current?.getSystemScienceSnapshot() ??
+                createEmptySystemScienceSnapshot(),
+            );
+          }}
+          onClose={() => setScienceTimelineOpen(false)}
         />
       )}
 

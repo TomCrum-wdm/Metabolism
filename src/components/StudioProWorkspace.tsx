@@ -190,7 +190,12 @@ import {
 } from './StudioQuickFavoritesDialog';
 import { ToolIcon } from './ToolIcon';
 import { CompoundEyeControls } from './CompoundEyeControls';
-import { CosmosFrameOutliner, CosmosLeftToolbar } from './CosmosStudioRail';
+import {
+  CosmosFormationKind,
+  CosmosFormationParams,
+  CosmosFrameOutliner,
+  CosmosLeftToolbar,
+} from './CosmosStudioRail';
 import { BodyStatePatch, GravitySandboxSnapshot } from '../engine/gravitySandbox';
 import {
   POINTER_CATEGORY_TAG_MAP,
@@ -296,6 +301,19 @@ export interface StudioProControllerInput {
   onApplyGravityRTNImpulse?: (id: string, dvT: number, dvN: number, dvR: number) => void;
   onCircularizeGravityBody?: (id: string) => void;
   onTriggerGravityBodyShatter?: (id: string, intensityMult?: number, yieldCount?: number) => void;
+  onBeginCosmosSnapshotDrag?: (presetId: string, clientX: number, clientY: number) => void;
+  onSetPrimaryOriginLocked?: (locked: boolean, resetToOrigin?: boolean) => void;
+  onSpawnCosmosFormation?: (
+    kind: CosmosFormationKind,
+    hostBodyId: string | null,
+    params?: CosmosFormationParams,
+  ) => void;
+  onRemoveCosmosDebrisBelt?: (id: string) => void;
+  onSetGravityBodyParent?: (id: string, parentId: string | null) => void;
+  onDuplicateGravityBody?: (id: string) => void;
+  onToggleGravityBodyFrozen?: (id: string) => void;
+  onToggleGravityBodyOrbit?: (id: string) => void;
+  onRemoveGravityBody?: (id: string) => void;
   pointerPrefs?: PointerPrefs;
   onUpdatePointerPrefs?: (partial: Partial<PointerPrefs>) => void;
   onSelectPointerPreset?: (preset: PointerPresetDef) => void;
@@ -304,6 +322,8 @@ export interface StudioProControllerInput {
   onChangeButtonDisplayMode?: (mode: UiButtonDisplayMode) => void;
   iconStyle?: import('../engine/persistence').UiIconStyle;
   onChangeIconStyle?: (style: import('../engine/persistence').UiIconStyle) => void;
+  scienceTimelineOpen?: boolean;
+  onToggleScienceTimeline?: () => void;
 }
 
 export type MenuId =
@@ -2563,14 +2583,17 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
     const metSec = latestHist?.simTimeSec ?? telemetry.simTimeSec;
 
     const COSMOS_SCENARIOS = [
-      { id: 'solar_system', label: '完整行星系' },
-      { id: 'binary_stars', label: '双星系统' },
+      { id: 'solar_system', label: '经典恒星系' },
+      { id: 'binary_stars', label: '双星共振' },
+      { id: 'ringed_giant_showcase', label: '带环巨星' },
+      { id: 'protoplanetary_disk', label: '星云盘' },
+      { id: 'black_hole_accretion', label: '黑洞吸积' },
       { id: 'planetary_collision', label: '行星巨撞' },
       { id: 'stellar_endgame', label: '恒星演灭' },
       { id: 'roche_ring', label: '洛希撕裂' },
     ] as const;
     const visibleScenarioCount = computeOverflowSplitIndex(
-      [68, 56, 56, 56, 56],
+      [68, 56, 56, 48, 56, 56, 56, 56],
       cosmosScenarioWidth,
       58,
       4,
@@ -2756,6 +2779,47 @@ export const StudioProTopChrome: React.FC<{ ctrl: StudioProController }> = ({ ct
                 </>
               )}
             </div>
+
+            {input.onToggleScienceTimeline && (() => {
+              const sci = input.telemetry.systemScience;
+              const statusColor =
+                sci?.overallStatus === 'violated'
+                  ? 'bg-[#F43F5E]'
+                  : sci?.overallStatus === 'warning'
+                    ? 'bg-[#F59E0B]'
+                    : sci?.overallStatus === 'open_boundary'
+                      ? 'bg-[#38BDF8]'
+                      : 'bg-[#10B981]';
+              return (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="cosmos-science-timeline-btn"
+                  aria-pressed={Boolean(input.scienceTimelineOpen)}
+                  aria-label="科学时间轴"
+                  title="打开/收起多轨科学时间轴（熵增 · 因果链 · 守恒账本 · 事件表）"
+                  onClick={() => input.onToggleScienceTimeline?.()}
+                  className={`h-6 border text-[10px] font-mono tabular-nums flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors shrink-0 ${
+                    isIconOnly ? 'w-6 px-0' : 'px-2'
+                  } ${
+                    input.scienceTimelineOpen
+                      ? 'border-[#06B6D4] bg-cyan-950/75 text-cyan-100 font-semibold'
+                      : 'border-[#1E293B] bg-[#0B0E17] text-slate-200 hover:border-[#06B6D4]'
+                  }`}
+                >
+                  {showBtnIcon && <Activity className="w-3 h-3 text-[#06B6D4] shrink-0" />}
+                  {showBtnText && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className={`w-1.5 h-1.5 rounded-full ${statusColor}`} aria-hidden="true" />
+                      <span>时间轴</span>
+                      {sci && sci.eventCount > 0 && (
+                        <span className="text-slate-400">{sci.eventCount}</span>
+                      )}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
 
             {/* Zero-Loss Legacy Workshop & System Settings Drawer Toggle */}
             <button
@@ -5396,6 +5460,11 @@ export const StudioProLeftRail: React.FC<{ ctrl: StudioProController }> = ({ ctr
         }}
         pointerPrefs={input.pointerPrefs}
         onSelectPointerPreset={input.onSelectPointerPreset}
+        onBeginSnapshotDrag={input.onBeginCosmosSnapshotDrag}
+        onLoadScenario={input.onLoadGravityScenario}
+        onSetPrimaryOriginLocked={input.onSetPrimaryOriginLocked}
+        onSpawnFormation={input.onSpawnCosmosFormation}
+        onRemoveDebrisBelt={input.onRemoveCosmosDebrisBelt}
       />
     );
   }
@@ -8726,6 +8795,13 @@ export const StudioProRightDock: React.FC<{
             onSelectGravityTab={() => selectPropertyTab('gravity')}
             onCollapseOutliner={() => setStudioPrefs((prev) => ({ ...prev, outlinerOpen: false }))}
             onCloseMobileDrawer={() => setMobileRightDrawerOpen(false)}
+            onSetPrimaryOriginLocked={input.onSetPrimaryOriginLocked}
+            onSetBodyParent={input.onSetGravityBodyParent}
+            onDuplicateBody={input.onDuplicateGravityBody}
+            onToggleBodyFrozen={input.onToggleGravityBodyFrozen}
+            onToggleBodyOrbit={input.onToggleGravityBodyOrbit}
+            onRemoveBody={input.onRemoveGravityBody}
+            onRemoveDebrisBelt={input.onRemoveCosmosDebrisBelt}
           />
         ) : (
           <div
@@ -9358,6 +9434,41 @@ export const StudioProBottomTimeline: React.FC<{ ctrl: StudioProController }> = 
           >
             {telemetry.waterParticles + telemetry.magmaParticles} 流体
           </button>
+          {input.onToggleScienceTimeline && (() => {
+            const sci = telemetry.systemScience;
+            const statusColor =
+              sci?.overallStatus === 'violated'
+                ? 'bg-[#F43F5E]'
+                : sci?.overallStatus === 'warning'
+                  ? 'bg-[#F59E0B]'
+                  : sci?.overallStatus === 'open_boundary'
+                    ? 'bg-[#38BDF8]'
+                    : 'bg-[#10B981]';
+            return (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="toggle-science-timeline-btn"
+                  aria-pressed={Boolean(input.scienceTimelineOpen)}
+                  title="打开/收起多轨科学时间轴（熵增 · 因果链 · 守恒账本 · 事件表）"
+                  onClick={() => input.onToggleScienceTimeline?.()}
+                  className={`h-5 px-1.5 border rounded-xs inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    input.scienceTimelineOpen
+                      ? 'border-[#06B6D4] bg-cyan-950/70 text-cyan-100'
+                      : 'border-transparent hover:border-[#06B6D4]/70 hover:text-cyan-200 text-slate-300'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${statusColor}`} aria-hidden="true" />
+                  <span>时间轴</span>
+                  {sci && sci.eventCount > 0 && (
+                    <span className="text-slate-400">{sci.eventCount}</span>
+                  )}
+                </button>
+              </>
+            );
+          })()}
           <button
             type="button"
             tabIndex={-1}

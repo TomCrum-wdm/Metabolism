@@ -986,6 +986,12 @@ export function useBrowserPrecisionAdapt(
           if (longPressRef.current.pointerId !== pointerId) return;
           longPressRef.current.timerId = null;
           if (
+            typeof document !== 'undefined' &&
+            document.documentElement.dataset.tsToolActive === 'true'
+          ) {
+            return;
+          }
+          if (
             adaptRef.current.blockContextMenuOnSwipe &&
             lastSwipeOrScrollAtRef.current > 0 &&
             performance.now() - lastSwipeOrScrollAtRef.current < 450
@@ -1070,6 +1076,13 @@ export function useBrowserPrecisionAdapt(
       }
 
       if (lp.timerId !== null && lp.pointerId === e.pointerId) {
+        if (
+          typeof document !== 'undefined' &&
+          document.documentElement.dataset.tsToolActive === 'true'
+        ) {
+          clearPendingLongPress();
+          return;
+        }
         const moved = Math.hypot(e.clientX - lp.startX, e.clientY - lp.startY);
         if (lp.fluidEligible && cfg.fluidRadialDrag) {
           if (moved >= FLUID_PULL_THRESHOLD_PX) {

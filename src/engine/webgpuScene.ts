@@ -240,6 +240,10 @@ import {
   BodyKind,
   BodyStatePatch,
   computeCircularSpeed,
+  COSMOS_SNAPSHOT_PRESET_MAP,
+  CosmosSnapshotPresetMeta,
+  DebrisBelt,
+  DebrisBeltStyle,
   EulerianAblationOp,
   EulerianImpactOp,
   GalaxyGenerationOptions,
@@ -252,9 +256,38 @@ import {
   KeplerianElements,
   LagrangianBody,
   LaunchBodyOptions,
+  MAX_GRAVITY_BODIES,
   PlanetArchetype,
   SpectralClass,
 } from './gravitySandbox';
+import {
+  RecordScienceEventInput,
+  ScienceEventCode,
+  SystemScienceCompactTelemetry,
+  SystemScienceHub,
+  SystemScienceSnapshot,
+} from './systemScience';
+import {
+  CrossScaleCoupler,
+  FLUID_PARTICLE_MASS_KG,
+  PlanetaryClimateReservoir,
+} from './crossScaleCoupler';
+
+export interface CosmosPlacementHudState {
+  active: boolean;
+  phase: 'place' | 'velocity';
+  presetId: string;
+  label: string;
+  radius: number;
+  radiusMult: number;
+  massScale: number;
+  speed: number;
+  vCirc: number;
+  parentName: string;
+  snappedCircular: boolean;
+  willEscape: boolean;
+  willImpact: boolean;
+}
 import { dirToLonLat, lonLatToDir } from './cartography';
 import {
   CardinalAxisId,
@@ -568,6 +601,8 @@ export interface SandboxTelemetry {
   };
   explorerEnv: ExplorerEnvironmentTelemetry;
   gravitySandbox: GravitySandboxSnapshot;
+  systemScience?: SystemScienceCompactTelemetry;
+  climateReservoir?: Readonly<PlanetaryClimateReservoir>;
 }
 
 export interface SandboxConfig {
@@ -648,6 +683,10 @@ export interface SandboxConfig {
   showLagrangePoints?: boolean;
   showOrbitTrails?: boolean;
   showKeplerOrbits?: boolean;
+  showOrbitApsides?: boolean;
+  cosmosNebulaIntensity?: number;
+  cosmosShowDust?: boolean;
+  cosmosMoveWithChildren?: boolean;
   gravityTimeScale?: number;
   gravitySubsteps?: number;
   gravityLaunchSpeedMult?: number;
@@ -1067,11 +1106,62 @@ export class PlanetarySandboxEngine {
   private gravityRigidRocheLine!: THREE.LineSegments;
   private gravityLagrangeLines!: THREE.LineSegments;
   private gravityOrbitTrailsLine!: THREE.LineSegments;
+  private gravityTrailRibbonMesh!: THREE.Mesh;
   private gravityKeplerOrbitLines!: THREE.LineSegments;
+  private gravityApsisLines!: THREE.LineSegments;
+  private gravityOriginAnchorLine!: THREE.LineSegments;
+  private gravityDebrisBeltMesh!: THREE.InstancedMesh;
+  private gravityAccretionDiscsMesh!: THREE.InstancedMesh;
+  private gravityPulsarJetsMesh!: THREE.InstancedMesh;
   private gravityELPulseLines!: THREE.LineSegments;
   private gravityAimLine!: THREE.LineSegments;
   private gravityFrameTriadLines!: THREE.LineSegments;
   private gravityFrameRefCircle!: THREE.LineSegments;
+  private cosmosDustPoints!: THREE.Points;
+  private nebulaIntensityNode = uniform(1.0);
+  private cosmosGhostGroup!: THREE.Group;
+  private cosmosGhostSphere!: THREE.Mesh;
+  private cosmosGhostHandleRing!: THREE.LineSegments;
+  private cosmosGhostInfluenceRing!: THREE.LineSegments;
+  private cosmosGhostArrowLines!: THREE.LineSegments;
+  private cosmosGhostDropLine!: THREE.LineSegments;
+  private cosmosPlacement: {
+    phase: 'place' | 'velocity';
+    preset: CosmosSnapshotPresetMeta;
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    radius: number;
+    massScale: number;
+    planeY: number;
+    parentId: string | null;
+    parentName: string;
+    vCirc: number;
+    snappedCircular: boolean;
+    willEscape: boolean;
+    willImpact: boolean;
+    isResizingEdge: boolean;
+    edgeDragStartDist: number;
+    edgeDragStartRadius: number;
+    pointerDownX: number;
+    pointerDownY: number;
+  } | null = null;
+  private onCosmosPlacementChange?: (state: CosmosPlacementHudState | null) => void;
+  private beltAnimTimeSec = 0;
+  private readonly systemScience = new SystemScienceHub();
+  private readonly crossScaleCoupler = new CrossScaleCoupler();
+  private lastSeenGeoEventCount = 0;
+  private lastSeenFeedbackLogCount = 0;
+  private lastSeenGeoEventKey = '';
+  private lastSeenFeedbackKey = '';
+  private lastCosmosCauseId: number | null = null;
+  private lastVolcanoCauseId: number | null = null;
+  private lastAtmosCauseId: number | null = null;
+  private lastCouplerSampleSimSec = 0;
+  private lastTerrainDeltaMassKg = 0;
   private prevCorotFrameId: string | null = null;
   private prevCorotAxisAngle = 0;
   private gravityVoxelGroup!: THREE.Group;
@@ -1090,13 +1180,18 @@ export class PlanetarySandboxEngine {
     }
   >();
   private gravityManipState: {
-    bodyId: string;
+    bodyId: string; // '__terrasphere__' when dragging primary planet
     mode: 'move' | 'velocity';
     planeNormal: THREE.Vector3;
     planeOrigin: THREE.Vector3;
     grabOffset: THREE.Vector3;
   } | null = null;
-  private readonly _orbitProjBuf = new Float32Array(48 * 56 * 6);
+  private readonly _orbitProjBuf = new Float32Array(MAX_GRAVITY_BODIES * 64 * 6);
+  private readonly _ribbonTempVecA = new THREE.Vector3();
+  private readonly _ribbonTempVecB = new THREE.Vector3();
+  private readonly _ribbonTempCam = new THREE.Vector3();
+  private readonly _ribbonTempSide = new THREE.Vector3();
+  private readonly _ribbonTempDir = new THREE.Vector3();
   private lastGravityEventIdSeen = 0;
   private gravityMassGridDirty = false;
   private gravityMassGridCooldown = 0;
@@ -2171,11 +2266,12 @@ export class PlanetarySandboxEngine {
       const warmCore = color(0x3a2033);
       return mix(baseDeep, mix(blueDust, warmCore, cloudB.mul(0.45)), tslClamp(dustMask, 0.0, 1.0));
     })();
+    const nebIntNode = this.nebulaIntensityNode;
     skyNebMat.opacityNode = Fn(() => {
       const pDir = positionLocal.normalize();
       const galLat = pDir.x.mul(0.28).add(pDir.y.mul(0.88)).add(pDir.z.mul(-0.38));
-      const band = pow(float(1.0).sub(tslClamp(abs(galLat), 0.0, 1.0)), float(3.8));
-      return band.mul(0.32).add(0.04);
+      const band = pow(float(1.0).sub(tslClamp(abs(galLat), 0.0, 1.0)), float(3.4));
+      return band.mul(0.42).add(0.05).mul(nebIntNode);
     })();
     skyNebMat.side = THREE.BackSide;
     skyNebMat.transparent = true;
@@ -2253,6 +2349,49 @@ export class PlanetarySandboxEngine {
     this.starPoints.renderOrder = -25;
     this.starPoints.frustumCulled = false;
     this.scene.add(this.starPoints);
+
+    // Mid-depth 3D parallax deep-space star dust layer for lush cosmos depth
+    const dustCount = 1600;
+    const dPos = new Float32Array(dustCount * 3);
+    const dCol = new Float32Array(dustCount * 3);
+    for (let i = 0; i < dustCount; i++) {
+      const u = Math.random() * Math.PI * 2;
+      const rad = 120 + Math.pow(Math.random(), 0.72) * 1150;
+      const spreadY = (Math.random() + Math.random() - 1) * (120 + rad * 0.24);
+      dPos[i * 3] = Math.cos(u) * rad;
+      dPos[i * 3 + 1] = spreadY;
+      dPos[i * 3 + 2] = Math.sin(u) * rad;
+      const tint = Math.random();
+      const br = 0.22 + Math.random() * 0.45;
+      if (tint < 0.4) {
+        dCol[i * 3] = br * 0.55;
+        dCol[i * 3 + 1] = br * 0.85;
+        dCol[i * 3 + 2] = br * 1.15;
+      } else if (tint < 0.75) {
+        dCol[i * 3] = br * 0.72;
+        dCol[i * 3 + 1] = br * 0.65;
+        dCol[i * 3 + 2] = br * 1.05;
+      } else {
+        dCol[i * 3] = br * 1.1;
+        dCol[i * 3 + 1] = br * 0.82;
+        dCol[i * 3 + 2] = br * 0.52;
+      }
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+    dustGeo.setAttribute('color', new THREE.BufferAttribute(dCol, 3));
+    const dustMat = new THREE.PointsNodeMaterial();
+    dustMat.vertexColors = true;
+    dustMat.sizeNode = float(1.7);
+    dustMat.colorNode = vertexColor();
+    dustMat.transparent = true;
+    dustMat.opacityNode = float(0.55);
+    dustMat.depthWrite = false;
+    dustMat.blending = THREE.AdditiveBlending;
+    this.cosmosDustPoints = new THREE.Points(dustGeo, dustMat);
+    this.cosmosDustPoints.frustumCulled = false;
+    this.cosmosDustPoints.renderOrder = -12;
+    this.scene.add(this.cosmosDustPoints);
 
     const sunOrbGeo = new THREE.SphereGeometry(2.4, 24, 24);
     const sunOrbMat = new THREE.MeshBasicNodeMaterial();
@@ -3597,7 +3736,14 @@ export class PlanetarySandboxEngine {
     const gpuFluidOn = this.isGpuMultiphaseFluidActive();
     if (fop.kind === 'spawn_rain') {
       const len = Math.hypot(fop.wx, fop.wy, fop.wz) || 1;
-      const count = clamp(Math.round(fop.count), 1, 32);
+      const requestedCount = clamp(Math.round(fop.count), 1, 32);
+      const rainRes = this.crossScaleCoupler.transferPrecipitation({
+        simTimeSec: this.simTimeSec,
+        requestedMassKg: requestedCount * FLUID_PARTICLE_MASS_KG,
+        causeEventId: this.lastAtmosCauseId ?? this.lastVolcanoCauseId,
+      });
+      const count = Math.max(rainRes.transferredMassKg > 0 ? 1 : 0, Math.min(requestedCount, rainRes.spawnedParticles));
+      if (count <= 0) return;
       const nx = -fop.wx / len;
       const ny = -fop.wy / len;
       const nz = -fop.wz / len;
@@ -3619,11 +3765,44 @@ export class PlanetarySandboxEngine {
         this.fluid.emitStream(fop.wx, fop.wy, fop.wz, nx, ny, nz, count, fop.radius, scale);
         this.waterMeshDirty = true;
       }
-    } else if (gpuFluidOn) {
-      this.gpuMultiphaseFluid?.drainWithinRadius(fop.wx, fop.wy, fop.wz, fop.radius);
+      const ev = this.systemScience.recordEvent({
+        simTimeSec: this.simTimeSec,
+        ageGa: this.lifecycleState.ageGa,
+        domain: 'fluid',
+        severity: 'info',
+        code: ScienceEventCode.FLUID_BURST,
+        label: `凝结降雨入海 (×${count})`,
+        causeIds: this.lastAtmosCauseId ? [this.lastAtmosCauseId] : [],
+        magnitude: rainRes.transferredMassKg / 1e15,
+      });
+      this.lastAtmosCauseId = ev.id;
     } else {
-      const drained = this.fluid.drainWithinRadius(fop.wx, fop.wy, fop.wz, fop.radius);
-      if (drained > 0) this.waterMeshDirty = true;
+      let drained = 0;
+      if (gpuFluidOn) {
+        this.gpuMultiphaseFluid?.drainWithinRadius(fop.wx, fop.wy, fop.wz, fop.radius);
+        drained = 4;
+      } else {
+        drained = this.fluid.drainWithinRadius(fop.wx, fop.wy, fop.wz, fop.radius);
+        if (drained > 0) this.waterMeshDirty = true;
+      }
+      if (drained > 0) {
+        this.crossScaleCoupler.transferEvaporation({
+          simTimeSec: this.simTimeSec,
+          requestedMassKg: drained * FLUID_PARTICLE_MASS_KG,
+          causeEventId: this.lastVolcanoCauseId,
+        });
+        const ev = this.systemScience.recordEvent({
+          simTimeSec: this.simTimeSec,
+          ageGa: this.lifecycleState.ageGa,
+          domain: 'atmosphere',
+          severity: 'info',
+          code: ScienceEventCode.EVAPORATION_PULSE,
+          label: `液态水蒸发入大气 (×${drained})`,
+          causeIds: this.lastVolcanoCauseId ? [this.lastVolcanoCauseId] : [],
+          magnitude: drained,
+        });
+        this.lastAtmosCauseId = ev.id;
+      }
     }
   }
 
@@ -3670,6 +3849,16 @@ export class PlanetarySandboxEngine {
     });
     this.updateChunksWithLod(48);
     this.syncMetabolismReadOnlyVisuals(true);
+    this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'astrophysics',
+      severity: 'phase',
+      code: ScienceEventCode.EPOCH_TRANSITION,
+      label: `深时地质演化 +${deltaMyr} Myr`,
+      magnitude: deltaMyr,
+      metrics: { deltaMyr, ageGa: this.lifecycleState.ageGa },
+    });
     this.emitTelemetrySnapshot();
   }
 
@@ -5440,7 +5629,7 @@ export class PlanetarySandboxEngine {
     bodyMat.color = new THREE.Color(0xffffff);
     bodyMat.roughnessNode = float(0.58);
     bodyMat.metalnessNode = float(0.14);
-    this.gravityBodiesMesh = new THREE.InstancedMesh(bodyGeo, bodyMat, 48);
+    this.gravityBodiesMesh = new THREE.InstancedMesh(bodyGeo, bodyMat, MAX_GRAVITY_BODIES);
     this.gravityBodiesMesh.frustumCulled = false;
     this.gravityBodiesMesh.castShadow = true;
     this.gravityBodiesMesh.receiveShadow = true;
@@ -5455,28 +5644,66 @@ export class PlanetarySandboxEngine {
     starGlowMat.transparent = true;
     starGlowMat.depthWrite = false;
     starGlowMat.blending = THREE.AdditiveBlending;
-    starGlowMat.opacityNode = pow(tslClamp(abs(normalView.z), 0.0, 1.0), float(2.2)).mul(0.68);
-    this.gravityStarGlowMesh = new THREE.InstancedMesh(starGlowGeo, starGlowMat, 16);
+    starGlowMat.opacityNode = pow(tslClamp(abs(normalView.z), 0.0, 1.0), float(2.2)).mul(0.76);
+    this.gravityStarGlowMesh = new THREE.InstancedMesh(starGlowGeo, starGlowMat, 32);
     this.gravityStarGlowMesh.frustumCulled = false;
     this.gravityStarGlowMesh.setColorAt(0, new THREE.Color(0xfde047));
     this.gravityStarGlowMesh.count = 0;
     this.gravitySandboxGroup.add(this.gravityStarGlowMesh);
 
     // 1c. Planetary Ring Systems (Gas & Ice Giants / Custom Ringed Planets)
-    const ringGeo = new THREE.RingGeometry(1.42, 2.35, 48);
+    const ringGeo = new THREE.RingGeometry(1.42, 2.35, 64);
     const ringMat = new THREE.MeshStandardNodeMaterial();
     ringMat.color = new THREE.Color(0xffffff);
     ringMat.side = THREE.DoubleSide;
     ringMat.transparent = true;
     ringMat.depthWrite = false;
-    ringMat.opacityNode = float(0.68);
-    ringMat.roughnessNode = float(0.72);
-    ringMat.metalnessNode = float(0.06);
-    this.gravityPlanetRingsMesh = new THREE.InstancedMesh(ringGeo, ringMat, 16);
+    ringMat.opacityNode = float(0.72);
+    ringMat.roughnessNode = float(0.68);
+    ringMat.metalnessNode = float(0.08);
+    this.gravityPlanetRingsMesh = new THREE.InstancedMesh(ringGeo, ringMat, 32);
     this.gravityPlanetRingsMesh.frustumCulled = false;
     this.gravityPlanetRingsMesh.setColorAt(0, new THREE.Color(0xfef3c7));
     this.gravityPlanetRingsMesh.count = 0;
     this.gravitySandboxGroup.add(this.gravityPlanetRingsMesh);
+
+    // 1d. Black Hole Relativistic Accretion Discs (Additive Luminous Banded Rings)
+    const accGeo = new THREE.RingGeometry(1.25, 3.6, 64);
+    const accMat = new THREE.MeshBasicNodeMaterial();
+    accMat.color = new THREE.Color(0xffffff);
+    accMat.side = THREE.DoubleSide;
+    accMat.transparent = true;
+    accMat.depthWrite = false;
+    accMat.blending = THREE.AdditiveBlending;
+    accMat.opacityNode = Fn(() => {
+      const r = length(positionLocal.xy);
+      const t = tslClamp(r.sub(1.25).div(2.35), 0.0, 1.0);
+      const bands = sin(r.mul(16.0)).mul(0.22).add(0.78);
+      return pow(float(1.0).sub(t), float(1.4)).mul(0.92).mul(bands);
+    })();
+    this.gravityAccretionDiscsMesh = new THREE.InstancedMesh(accGeo, accMat, 16);
+    this.gravityAccretionDiscsMesh.frustumCulled = false;
+    this.gravityAccretionDiscsMesh.setColorAt(0, new THREE.Color(0xf59e0b));
+    this.gravityAccretionDiscsMesh.count = 0;
+    this.gravitySandboxGroup.add(this.gravityAccretionDiscsMesh);
+
+    // 1e. Neutron Star Twin Relativistic Pulsar Jets
+    const jetGeo = new THREE.CylinderGeometry(0.06, 0.34, 8.5, 12, 1, true);
+    const jetMat = new THREE.MeshBasicNodeMaterial();
+    jetMat.color = new THREE.Color(0x67e8f9);
+    jetMat.side = THREE.DoubleSide;
+    jetMat.transparent = true;
+    jetMat.depthWrite = false;
+    jetMat.blending = THREE.AdditiveBlending;
+    jetMat.opacityNode = Fn(() => {
+      const v = abs(uv().y.mul(2.0).sub(1.0));
+      return pow(float(1.0).sub(tslClamp(v, 0.0, 1.0)), float(1.6)).mul(0.72);
+    })();
+    this.gravityPulsarJetsMesh = new THREE.InstancedMesh(jetGeo, jetMat, 24);
+    this.gravityPulsarJetsMesh.frustumCulled = false;
+    this.gravityPulsarJetsMesh.setColorAt(0, new THREE.Color(0x22d3ee));
+    this.gravityPulsarJetsMesh.count = 0;
+    this.gravitySandboxGroup.add(this.gravityPulsarJetsMesh);
 
     // 2. Roche Ring & Accretion Swarm Fragments (InstancedMesh)
     const fragGeo = new THREE.IcosahedronGeometry(1, 0);
@@ -5484,11 +5711,23 @@ export class PlanetarySandboxEngine {
     fragMat.color = new THREE.Color(0xffffff);
     fragMat.roughnessNode = float(0.75);
     fragMat.metalnessNode = float(0.12);
-    this.gravityFragmentsMesh = new THREE.InstancedMesh(fragGeo, fragMat, 512);
+    this.gravityFragmentsMesh = new THREE.InstancedMesh(fragGeo, fragMat, 768);
     this.gravityFragmentsMesh.frustumCulled = false;
     this.gravityFragmentsMesh.setColorAt(0, new THREE.Color(0x94d2ff));
     this.gravityFragmentsMesh.count = 0;
     this.gravitySandboxGroup.add(this.gravityFragmentsMesh);
+
+    // 2b. Lightweight Instanced Asteroid / Icy / Dust / Accretion Debris Belts (up to 2400)
+    const beltGeo = new THREE.DodecahedronGeometry(1, 0);
+    const beltMat = new THREE.MeshBasicNodeMaterial();
+    beltMat.color = new THREE.Color(0xffffff);
+    beltMat.transparent = true;
+    beltMat.opacityNode = float(0.82);
+    this.gravityDebrisBeltMesh = new THREE.InstancedMesh(beltGeo, beltMat, 2400);
+    this.gravityDebrisBeltMesh.frustumCulled = false;
+    this.gravityDebrisBeltMesh.setColorAt(0, new THREE.Color(0xa8a29e));
+    this.gravityDebrisBeltMesh.count = 0;
+    this.gravitySandboxGroup.add(this.gravityDebrisBeltMesh);
 
     const makeDynamicLines = (hex: number, opacityVal: number, maxSegments: number) => {
       const geo = new THREE.BufferGeometry();
@@ -5507,15 +5746,92 @@ export class PlanetarySandboxEngine {
       return lines;
     };
 
+    const makeColoredDynamicLines = (opacityVal: number, maxSegments: number, additive = false) => {
+      const geo = new THREE.BufferGeometry();
+      const posAttr = new THREE.BufferAttribute(new Float32Array(maxSegments * 2 * 3), 3);
+      posAttr.setUsage(THREE.DynamicDrawUsage);
+      const colAttr = new THREE.BufferAttribute(new Float32Array(maxSegments * 2 * 3), 3);
+      colAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('position', posAttr);
+      geo.setAttribute('color', colAttr);
+      geo.setDrawRange(0, 0);
+      const mat = new THREE.LineBasicNodeMaterial();
+      mat.vertexColors = true;
+      mat.colorNode = vertexColor();
+      mat.opacityNode = float(opacityVal);
+      mat.transparent = true;
+      mat.depthWrite = false;
+      if (additive) mat.blending = THREE.AdditiveBlending;
+      const lines = new THREE.LineSegments(geo, mat);
+      lines.frustumCulled = false;
+      return lines;
+    };
+
+    // Luminous Camera-Facing Comet-Tail Orbit Ribbon Mesh
+    const maxRibbonSegs = (MAX_GRAVITY_BODIES + 1) * 127;
+    const ribGeo = new THREE.BufferGeometry();
+    const ribPos = new THREE.BufferAttribute(new Float32Array(maxRibbonSegs * 6 * 3), 3);
+    ribPos.setUsage(THREE.DynamicDrawUsage);
+    const ribCol = new THREE.BufferAttribute(new Float32Array(maxRibbonSegs * 6 * 3), 3);
+    ribCol.setUsage(THREE.DynamicDrawUsage);
+    const ribUv = new THREE.BufferAttribute(new Float32Array(maxRibbonSegs * 6 * 2), 2);
+    ribUv.setUsage(THREE.DynamicDrawUsage);
+    ribGeo.setAttribute('position', ribPos);
+    ribGeo.setAttribute('color', ribCol);
+    ribGeo.setAttribute('uv', ribUv);
+    ribGeo.setDrawRange(0, 0);
+    const ribMat = new THREE.MeshBasicNodeMaterial();
+    ribMat.vertexColors = true;
+    ribMat.side = THREE.DoubleSide;
+    ribMat.transparent = true;
+    ribMat.depthWrite = false;
+    ribMat.blending = THREE.AdditiveBlending;
+    ribMat.colorNode = vertexColor();
+    ribMat.opacityNode = Fn(() => {
+      const along = tslClamp(uv().x, 0.0, 1.0);
+      const cross = float(1.0).sub(abs(uv().y.mul(2.0).sub(1.0)));
+      return pow(along, float(1.75)).mul(pow(tslClamp(cross, 0.0, 1.0), float(1.6))).mul(0.88);
+    })();
+    this.gravityTrailRibbonMesh = new THREE.Mesh(ribGeo, ribMat);
+    this.gravityTrailRibbonMesh.frustumCulled = false;
+    this.gravityTrailRibbonMesh.renderOrder = 3;
+    this.gravitySandboxGroup.add(this.gravityTrailRibbonMesh);
+
     this.gravityContourLines = makeDynamicLines(0x06b6d4, 0.55, 4096);
     this.gravityFluidRocheLine = makeDynamicLines(0x38bdf8, 0.72, 128);
     this.gravityRigidRocheLine = makeDynamicLines(0xf59e0b, 0.85, 128);
     this.gravityLagrangeLines = makeDynamicLines(0x10b981, 0.9, 64);
-    this.gravityOrbitTrailsLine = makeDynamicLines(0x94a3b8, 0.48, 48 * 128);
-    this.gravityKeplerOrbitLines = makeDynamicLines(0x38bdf8, 0.34, 48 * 56);
+    this.gravityOrbitTrailsLine = makeDynamicLines(0x94a3b8, 0.35, MAX_GRAVITY_BODIES * 128);
+    this.gravityKeplerOrbitLines = makeColoredDynamicLines(0.72, MAX_GRAVITY_BODIES * 64, true);
+    this.gravityApsisLines = makeColoredDynamicLines(0.95, MAX_GRAVITY_BODIES * 16 + 32, true);
+    this.gravityOriginAnchorLine = makeDynamicLines(0x10b981, 0.82, 128);
     this.gravityELPulseLines = makeDynamicLines(0xf43f5e, 0.88, 128);
-    this.gravityAimLine = makeDynamicLines(0x22d3ee, 0.92, 140);
+    this.gravityAimLine = makeColoredDynamicLines(0.95, 220, true);
     this.gravityFrameRefCircle = makeDynamicLines(0xf59e0b, 0.56, 72);
+
+    // Interactive Snapshot Drag Ghost Preview Group
+    this.cosmosGhostGroup = new THREE.Group();
+    const ghostGeo = new THREE.SphereGeometry(1, 24, 20);
+    const ghostMat = new THREE.MeshBasicNodeMaterial();
+    ghostMat.color = new THREE.Color(0x06b6d4);
+    ghostMat.transparent = true;
+    ghostMat.depthWrite = false;
+    ghostMat.opacityNode = float(0.46);
+    ghostMat.blending = THREE.AdditiveBlending;
+    this.cosmosGhostSphere = new THREE.Mesh(ghostGeo, ghostMat);
+    this.cosmosGhostHandleRing = makeDynamicLines(0x22d3ee, 0.95, 72);
+    this.cosmosGhostInfluenceRing = makeDynamicLines(0xf59e0b, 0.45, 72);
+    this.cosmosGhostArrowLines = makeColoredDynamicLines(0.98, 24, true);
+    this.cosmosGhostDropLine = makeDynamicLines(0x64748b, 0.65, 16);
+    this.cosmosGhostGroup.add(
+      this.cosmosGhostSphere,
+      this.cosmosGhostHandleRing,
+      this.cosmosGhostInfluenceRing,
+      this.cosmosGhostArrowLines,
+      this.cosmosGhostDropLine,
+    );
+    this.cosmosGhostGroup.visible = false;
+    this.gravitySandboxGroup.add(this.cosmosGhostGroup);
 
     const frameGeo = new THREE.BufferGeometry();
     const frameBuf = new Float32Array(24 * 2 * 3);
@@ -5565,6 +5881,8 @@ export class PlanetarySandboxEngine {
       this.gravityLagrangeLines,
       this.gravityOrbitTrailsLine,
       this.gravityKeplerOrbitLines,
+      this.gravityApsisLines,
+      this.gravityOriginAnchorLine,
       this.gravityELPulseLines,
       this.gravityAimLine,
       this.gravityFrameRefCircle,
@@ -5937,10 +6255,12 @@ export class PlanetarySandboxEngine {
       this.moonGroup.visible = bodies.length === 0;
     }
 
-    // 1. Update N-body instances + voxel celestial meshes + star coronas + planetary rings
-    const bodyCount = Math.min(bodies.length, 48);
+    // 1. Update N-body instances + voxel celestial meshes + star coronas + planetary rings + BH disks + Pulsar jets
+    const bodyCount = Math.min(bodies.length, MAX_GRAVITY_BODIES);
     let glowCount = 0;
     let ringCount = 0;
+    let accCount = 0;
+    let jetCount = 0;
     for (let i = 0; i < bodyCount; i++) {
       const b = bodies[i];
       activeIds.add(b.id);
@@ -5954,11 +6274,12 @@ export class PlanetarySandboxEngine {
       this._s1.set(b.radius * tidalStretch, b.radius / Math.sqrt(tidalStretch), b.radius);
 
       const wantVoxel =
-        voxelMode === 'all_voxels' ||
-        (voxelMode === 'solid_voxels' &&
-          b.kind !== 'star' &&
-          b.kind !== 'singularity' &&
-          b.kind !== 'repulsor');
+        (voxelMode === 'all_voxels' ||
+          (voxelMode === 'solid_voxels' &&
+            b.kind !== 'star' &&
+            b.kind !== 'singularity' &&
+            b.kind !== 'repulsor')) &&
+        b.kind !== 'singularity';
 
       if (wantVoxel && this.gravityVoxelGroup) {
         // Hide smooth instanced sphere for this body slot
@@ -6032,20 +6353,24 @@ export class PlanetarySandboxEngine {
       }
 
       const [cr, cg, cb] = this.gravitySandbox.getBodyColorRgb(b);
-      if (b.kind === 'star') {
+      if (b.kind === 'singularity') {
+        tmpColor.setRGB(0.02, 0.02, 0.04);
+      } else if (b.kind === 'star') {
         tmpColor.setRGB(cr * 1.45, cg * 1.45, cb * 1.45);
       } else {
         tmpColor.setRGB(cr, cg, cb);
       }
       this.gravityBodiesMesh.setColorAt(i, tmpColor);
 
-      if ((b.kind === 'star' || b.temperatureK > 1500) && glowCount < 16) {
+      if ((b.kind === 'star' || b.temperatureK > 1500 || b.kind === 'repulsor') && glowCount < 32) {
         const coronaMult =
           b.kind === 'star'
             ? b.evolutionStage === 'red_giant'
-              ? 2.25
-              : 1.95
-            : 1.38;
+              ? 2.45
+              : 2.08
+            : b.kind === 'repulsor'
+              ? 2.2
+              : 1.45;
         this._q1.identity();
         this._s1.setScalar(b.radius * coronaMult);
         this._m4.compose(this._v1, this._q1, this._s1);
@@ -6055,7 +6380,41 @@ export class PlanetarySandboxEngine {
         glowCount++;
       }
 
-      if (b.hasRing && !wantVoxel && ringCount < 16) {
+      // Black hole relativistic accretion disk (horizontal + vertical lensing halo ring)
+      if (b.kind === 'singularity' && accCount + 1 < 16) {
+        this._euler.set(Math.PI * 0.5 + 0.16, b.spinAngleRad * 0.35, 0.12);
+        this._q1.setFromEuler(this._euler);
+        this._s1.setScalar(b.radius * 1.25);
+        this._m4.compose(this._v1, this._q1, this._s1);
+        this.gravityAccretionDiscsMesh.setMatrixAt(accCount, this._m4);
+        tmpColor.setRGB(1.0, 0.68, 0.24);
+        this.gravityAccretionDiscsMesh.setColorAt(accCount, tmpColor);
+        accCount++;
+
+        // Secondary gravitationally lensed photon halo perpendicular to disk
+        this._euler.set(0.16, b.spinAngleRad * 0.2, 0.12);
+        this._q1.setFromEuler(this._euler);
+        this._s1.setScalar(b.radius * 0.92);
+        this._m4.compose(this._v1, this._q1, this._s1);
+        this.gravityAccretionDiscsMesh.setMatrixAt(accCount, this._m4);
+        tmpColor.setRGB(1.0, 0.85, 0.52);
+        this.gravityAccretionDiscsMesh.setColorAt(accCount, tmpColor);
+        accCount++;
+      }
+
+      // Neutron star twin polar relativistic pulsar jets
+      if (b.kind === 'star' && b.spectralClass === 'neutron' && jetCount < 24) {
+        this._euler.set(0.45, b.spinAngleRad * 2.2, 0.22);
+        this._q1.setFromEuler(this._euler);
+        this._s1.setScalar(Math.max(b.radius * 2.2, scale * 0.65));
+        this._m4.compose(this._v1, this._q1, this._s1);
+        this.gravityPulsarJetsMesh.setMatrixAt(jetCount, this._m4);
+        tmpColor.setRGB(0.2, 0.92, 1.0);
+        this.gravityPulsarJetsMesh.setColorAt(jetCount, tmpColor);
+        jetCount++;
+      }
+
+      if (b.hasRing && !wantVoxel && b.kind !== 'singularity' && ringCount < 32) {
         this._euler.set(Math.PI * 0.5 + 0.24, b.spinAngleRad * 0.25, 0.16);
         this._q1.setFromEuler(this._euler);
         const rScale = b.radius * (b.ringOuterMult / 2.35);
@@ -6118,6 +6477,116 @@ export class PlanetarySandboxEngine {
       }
     }
 
+    if (this.gravityAccretionDiscsMesh) {
+      this.gravityAccretionDiscsMesh.count = accCount;
+      this.gravityAccretionDiscsMesh.visible = accCount > 0;
+      if (accCount > 0) {
+        this.gravityAccretionDiscsMesh.instanceMatrix.needsUpdate = true;
+        if (this.gravityAccretionDiscsMesh.instanceColor) {
+          this.gravityAccretionDiscsMesh.instanceColor.needsUpdate = true;
+        }
+      }
+    }
+
+    if (this.gravityPulsarJetsMesh) {
+      this.gravityPulsarJetsMesh.count = jetCount;
+      this.gravityPulsarJetsMesh.visible = jetCount > 0;
+      if (jetCount > 0) {
+        this.gravityPulsarJetsMesh.instanceMatrix.needsUpdate = true;
+        if (this.gravityPulsarJetsMesh.instanceColor) {
+          this.gravityPulsarJetsMesh.instanceColor.needsUpdate = true;
+        }
+      }
+    }
+
+    // Update deep-space nebula band intensity & parallax star dust layer
+    this.nebulaIntensityNode.value = clamp(this.config.cosmosNebulaIntensity ?? 1.15, 0.0, 2.5);
+    if (this.cosmosDustPoints) {
+      this.cosmosDustPoints.visible = this.config.cosmosShowDust ?? true;
+    }
+
+    // 1f. Procedural Instanced Asteroid / Icy / Dust / Accretion Debris Belts
+    if (this.gravityDebrisBeltMesh) {
+      const belts = this.gravitySandbox.debrisBelts;
+      let dIdx = 0;
+      const tAnim = this.beltAnimTimeSec;
+      for (let bi = 0; bi < belts.length && dIdx < 2400; bi++) {
+        const belt = belts[bi];
+        const host = belt.hostBodyId
+          ? bodies.find((x) => x.id === belt.hostBodyId) ?? null
+          : null;
+        const hx = host ? host.x : 0;
+        const hy = host ? host.y : 0;
+        const hz = host ? host.z : 0;
+        const cosInc = Math.cos(belt.inclinationRad);
+        const sinInc = Math.sin(belt.inclinationRad);
+        const cosNode = Math.cos(belt.ascendingNodeRad);
+        const sinNode = Math.sin(belt.ascendingNodeRad);
+        const baseColor = tmpColor.set(belt.colorHex);
+        const br0 = baseColor.r;
+        const bg0 = baseColor.g;
+        const bb0 = baseColor.b;
+        const nPart = Math.min(belt.count, 2400 - dIdx);
+        let s = belt.seed >>> 0;
+        const rnd = () => {
+          s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+          return s / 4294967296;
+        };
+        const rSpan = Math.max(0.5, belt.outerRadius - belt.innerRadius);
+        const meanR = (belt.innerRadius + belt.outerRadius) * 0.5;
+        const baseSize =
+          belt.style === 'rocky'
+            ? clamp(rSpan * 0.014 + 0.22 * scale, 0.22 * scale, 0.95 * scale)
+            : belt.style === 'icy'
+              ? clamp(rSpan * 0.011 + 0.16 * scale, 0.16 * scale, 0.65 * scale)
+              : clamp(rSpan * 0.0085 + 0.12 * scale, 0.12 * scale, 0.45 * scale);
+        for (let k = 0; k < nPart; k++) {
+          const rf = Math.pow(rnd(), belt.style === 'accretion' ? 1.4 : 0.9);
+          const rad = belt.innerRadius + rf * rSpan;
+          const phase0 = rnd() * Math.PI * 2;
+          const thick = (rnd() - 0.5) * (belt.style === 'dust' ? rSpan * 0.12 : rSpan * 0.055);
+          const omega =
+            belt.speedMult * 0.34 * Math.pow(Math.max(1, meanR) / Math.max(1, rad), 1.35);
+          const ang = phase0 + tAnim * omega;
+          const lx = Math.cos(ang) * rad;
+          const ly0 = thick;
+          const lz0 = Math.sin(ang) * rad;
+          // Apply inclination & ascending node rotation
+          const ly1 = ly0 * cosInc - lz0 * sinInc;
+          const lz1 = ly0 * sinInc + lz0 * cosInc;
+          const wx = hx + lx * cosNode - lz1 * sinNode;
+          const wy = hy + ly1;
+          const wz = hz + lx * sinNode + lz1 * cosNode;
+
+          this._v1.set(wx, wy, wz);
+          const sz = baseSize * (0.42 + rnd() * 1.15);
+          this._euler.set(ang * 0.7 + k, ang * 1.3, k * 0.45);
+          this._q1.setFromEuler(this._euler);
+          this._s1.set(sz, sz * (0.65 + rnd() * 0.6), sz);
+          this._m4.compose(this._v1, this._q1, this._s1);
+          this.gravityDebrisBeltMesh.setMatrixAt(dIdx, this._m4);
+
+          const shade = 0.68 + rnd() * 0.62;
+          const hotInner = belt.style === 'accretion' ? (1 - rf) * 0.48 : 0;
+          tmpColor.setRGB(
+            clamp(br0 * shade + hotInner, 0, 1.4),
+            clamp(bg0 * shade + hotInner * 0.55, 0, 1.3),
+            clamp(bb0 * shade + hotInner * 0.1, 0, 1.2),
+          );
+          this.gravityDebrisBeltMesh.setColorAt(dIdx, tmpColor);
+          dIdx++;
+        }
+      }
+      this.gravityDebrisBeltMesh.count = dIdx;
+      this.gravityDebrisBeltMesh.visible = dIdx > 0;
+      if (dIdx > 0) {
+        this.gravityDebrisBeltMesh.instanceMatrix.needsUpdate = true;
+        if (this.gravityDebrisBeltMesh.instanceColor) {
+          this.gravityDebrisBeltMesh.instanceColor.needsUpdate = true;
+        }
+      }
+    }
+
     // 1d. Sync primary Star lighting with directional sunLight & atmosphere scattering
     const domStar = this.gravitySandbox.getDominantStar();
     if (domStar && this.sunLight) {
@@ -6156,7 +6625,7 @@ export class PlanetarySandboxEngine {
     }
 
     // 2. Update Fragment swarm instances
-    const fragCount = Math.min(frags.length, 512);
+    const fragCount = Math.min(frags.length, 768);
     for (let i = 0; i < fragCount; i++) {
       const f = frags[i];
       this._v1.set(f.x, f.y, f.z);
@@ -6256,48 +6725,317 @@ export class PlanetarySandboxEngine {
       this.gravityLagrangeLines.geometry.setDrawRange(0, segs * 2);
     }
 
-    // 6. Orbit trails
-    const wantTrails = (this.config.showOrbitTrails ?? true) && bodyCount > 0;
-    this.gravityOrbitTrailsLine.visible = wantTrails;
-    if (wantTrails) {
-      const posAttr = this.gravityOrbitTrailsLine.geometry.getAttribute('position') as THREE.BufferAttribute;
-      const arr = posAttr.array as Float32Array;
-      const maxSegs = Math.floor(arr.length / 6);
-      let ptr = 0;
-      let segs = 0;
-      for (let bi = 0; bi < bodyCount; bi++) {
-        const b = bodies[bi];
-        for (let k = 0; k + 1 < b.trailCount; k++) {
-          if (segs >= maxSegs) break;
-          const a3 = k * 3;
-          const b3 = (k + 1) * 3;
-          arr[ptr++] = b.trail[a3];
-          arr[ptr++] = b.trail[a3 + 1];
-          arr[ptr++] = b.trail[a3 + 2];
-          arr[ptr++] = b.trail[b3];
-          arr[ptr++] = b.trail[b3 + 1];
-          arr[ptr++] = b.trail[b3 + 2];
-          segs++;
+    // 6. Luminous Camera-Facing Comet-Tail Orbit Ribbons (with smooth gradient & tail decay!)
+    const wantTrails = (this.config.showOrbitTrails ?? true) && (bodyCount > 0 || this.gravitySandbox.primaryTrailCount > 1);
+    this.gravityOrbitTrailsLine.visible = false; // replaced by luminous ribbon mesh
+    if (this.gravityTrailRibbonMesh) {
+      this.gravityTrailRibbonMesh.visible = wantTrails;
+      if (wantTrails) {
+        const posAttr = this.gravityTrailRibbonMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const colAttr = this.gravityTrailRibbonMesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+        const uvAttr = this.gravityTrailRibbonMesh.geometry.getAttribute('uv') as THREE.BufferAttribute;
+        const pArr = posAttr.array as Float32Array;
+        const cArr = colAttr.array as Float32Array;
+        const uArr = uvAttr.array as Float32Array;
+        const maxVerts = posAttr.count;
+        let vIdx = 0;
+
+        const camPos = this._ribbonTempCam;
+        if (this.camera) {
+          this.camera.getWorldPosition(camPos);
+        } else {
+          camPos.set(0, 60, 120);
         }
+
+        const pushRibbon = (
+          trailBuf: Float32Array,
+          count: number,
+          cr: number,
+          cg: number,
+          cb: number,
+          baseWidth: number,
+          offsetX = 0,
+          offsetY = 0,
+          offsetZ = 0,
+        ) => {
+          if (count < 2) return;
+          const denom = Math.max(1, count - 1);
+          for (let k = 0; k + 1 < count; k++) {
+            if (vIdx + 6 > maxVerts) break;
+            const a3 = k * 3;
+            const b3 = (k + 1) * 3;
+            const u0 = k / denom;
+            const u1 = (k + 1) / denom;
+            const ax = trailBuf[a3] + offsetX;
+            const ay = trailBuf[a3 + 1] + offsetY;
+            const az = trailBuf[a3 + 2] + offsetZ;
+            const bx = trailBuf[b3] + offsetX;
+            const by = trailBuf[b3 + 1] + offsetY;
+            const bz = trailBuf[b3 + 2] + offsetZ;
+            const segLenSq = (bx - ax) ** 2 + (by - ay) ** 2 + (bz - az) ** 2;
+            if (segLenSq < 1e-6) continue;
+
+            this._ribbonTempDir.set(bx - ax, by - ay, bz - az).normalize();
+            this._ribbonTempVecA.set(camPos.x - ax, camPos.y - ay, camPos.z - az);
+            const camDist = Math.max(4, this._ribbonTempVecA.length());
+            this._ribbonTempVecA.divideScalar(camDist);
+            this._ribbonTempSide.crossVectors(this._ribbonTempDir, this._ribbonTempVecA);
+            if (this._ribbonTempSide.lengthSq() < 1e-6) {
+              this._ribbonTempSide.set(0, 1, 0);
+            } else {
+              this._ribbonTempSide.normalize();
+            }
+
+            const w0 = Math.max(baseWidth, camDist * 0.0026) * (0.18 + u0 * 0.92);
+            const w1 = Math.max(baseWidth, camDist * 0.0026) * (0.18 + u1 * 0.92);
+            const sx = this._ribbonTempSide.x;
+            const sy = this._ribbonTempSide.y;
+            const sz = this._ribbonTempSide.z;
+
+            const aL_x = ax - sx * w0, aL_y = ay - sy * w0, aL_z = az - sz * w0;
+            const aR_x = ax + sx * w0, aR_y = ay + sy * w0, aR_z = az + sz * w0;
+            const bL_x = bx - sx * w1, bL_y = by - sy * w1, bL_z = bz - sz * w1;
+            const bR_x = bx + sx * w1, bR_y = by + sy * w1, bR_z = bz + sz * w1;
+
+            // Boost color toward bright white near comet head
+            const h0 = 0.5 + u0 * 0.5;
+            const h1 = 0.5 + u1 * 0.5;
+            const r0 = cr * h0 + Math.pow(u0, 4) * 0.45;
+            const g0 = cg * h0 + Math.pow(u0, 4) * 0.45;
+            const bl0 = cb * h0 + Math.pow(u0, 4) * 0.45;
+            const r1 = cr * h1 + Math.pow(u1, 4) * 0.45;
+            const g1 = cg * h1 + Math.pow(u1, 4) * 0.45;
+            const bl1 = cb * h1 + Math.pow(u1, 4) * 0.45;
+
+            const vp = vIdx * 3;
+            const up = vIdx * 2;
+            // Tri 1: aL, bL, aR
+            pArr[vp] = aL_x; pArr[vp + 1] = aL_y; pArr[vp + 2] = aL_z;
+            pArr[vp + 3] = bL_x; pArr[vp + 4] = bL_y; pArr[vp + 5] = bL_z;
+            pArr[vp + 6] = aR_x; pArr[vp + 7] = aR_y; pArr[vp + 8] = aR_z;
+            // Tri 2: aR, bL, bR
+            pArr[vp + 9] = aR_x; pArr[vp + 10] = aR_y; pArr[vp + 11] = aR_z;
+            pArr[vp + 12] = bL_x; pArr[vp + 13] = bL_y; pArr[vp + 14] = bL_z;
+            pArr[vp + 15] = bR_x; pArr[vp + 16] = bR_y; pArr[vp + 17] = bR_z;
+
+            cArr[vp] = r0; cArr[vp + 1] = g0; cArr[vp + 2] = bl0;
+            cArr[vp + 3] = r1; cArr[vp + 4] = g1; cArr[vp + 5] = bl1;
+            cArr[vp + 6] = r0; cArr[vp + 7] = g0; cArr[vp + 8] = bl0;
+            cArr[vp + 9] = r0; cArr[vp + 10] = g0; cArr[vp + 11] = bl0;
+            cArr[vp + 12] = r1; cArr[vp + 13] = g1; cArr[vp + 14] = bl1;
+            cArr[vp + 15] = r1; cArr[vp + 16] = g1; cArr[vp + 17] = bl1;
+
+            uArr[up] = u0; uArr[up + 1] = 0;
+            uArr[up + 2] = u1; uArr[up + 3] = 0;
+            uArr[up + 4] = u0; uArr[up + 5] = 1;
+            uArr[up + 6] = u0; uArr[up + 7] = 1;
+            uArr[up + 8] = u1; uArr[up + 9] = 0;
+            uArr[up + 10] = u1; uArr[up + 11] = 1;
+
+            vIdx += 6;
+          }
+        };
+
+        for (let bi = 0; bi < bodyCount; bi++) {
+          const b = bodies[bi];
+          if (b.hideOrbit) continue;
+          const [cr, cg, cb] = this.gravitySandbox.getBodyColorRgb(b);
+          const isSel = this.gravitySandbox.selectedBodyId === b.id;
+          const width = Math.max(0.14 * scale, b.radius * (isSel ? 0.42 : b.kind === 'comet' ? 0.55 : 0.24));
+          pushRibbon(
+            b.trail,
+            b.trailCount,
+            clamp(cr * 0.8 + 0.15, 0.15, 1.2),
+            clamp(cg * 0.8 + 0.2, 0.2, 1.2),
+            clamp(cb * 0.8 + 0.25, 0.25, 1.3),
+            width,
+          );
+        }
+
+        // Also render TerraSphere's own luminous orbit trail when unlocked!
+        if (!this.gravitySandbox.primaryOriginLocked && this.gravitySandbox.primaryTrailCount > 1) {
+          pushRibbon(
+            this.gravitySandbox.primaryTrail,
+            this.gravitySandbox.primaryTrailCount,
+            0.08,
+            0.88,
+            0.96,
+            Math.max(0.32 * scale, this.planet.baseRadius * 0.08),
+            -this.gravitySandbox.primaryPos[0],
+            -this.gravitySandbox.primaryPos[1],
+            -this.gravitySandbox.primaryPos[2],
+          );
+        }
+
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        uvAttr.needsUpdate = true;
+        this.gravityTrailRibbonMesh.geometry.setDrawRange(0, vIdx);
       }
-      posAttr.needsUpdate = true;
-      this.gravityOrbitTrailsLine.geometry.setDrawRange(0, segs * 2);
     }
 
-    // 6b. Closed Keplerian Projected Orbits
+    // 6b. Dashed Colored Keplerian Projected Orbits (body-tinted + selected glow + escape amber/rose)
     const wantKepler = (this.config.showKeplerOrbits ?? true) && bodyCount > 0;
     this.gravityKeplerOrbitLines.visible = wantKepler;
     if (wantKepler) {
-      const segs = this.gravitySandbox.computeProjectedOrbitSegments(this._orbitProjBuf, 56);
+      const segsPerOrbit = 64;
       const posAttr = this.gravityKeplerOrbitLines.geometry.getAttribute('position') as THREE.BufferAttribute;
-      const arr = posAttr.array as Float32Array;
-      const drawSegs = Math.min(segs, Math.floor(arr.length / 6));
-      if (drawSegs > 0) {
-        arr.set(this._orbitProjBuf.subarray(0, drawSegs * 6), 0);
+      const colAttr = this.gravityKeplerOrbitLines.geometry.getAttribute('color') as THREE.BufferAttribute;
+      const pArr = posAttr.array as Float32Array;
+      const cArr = colAttr.array as Float32Array;
+      const maxSegs = Math.floor(pArr.length / 6);
+      let ptr = 0;
+      let segCount = 0;
+      const selId = this.gravitySandbox.selectedBodyId;
+
+      for (let bi = 0; bi < bodyCount; bi++) {
+        const b = bodies[bi];
+        if (b.hideOrbit || b.kind === 'repulsor') continue;
+        if (b.orbitalEnergy >= -1e-6 || !Number.isFinite(b.semiMajorAxis)) continue;
+        if (b.eccentricity >= 0.98 || b.semiMajorAxis <= 1e-3) continue;
+        if (segCount + Math.floor(segsPerOrbit / 2) > maxSegs) break;
+
+        const parent = b.orbitalParentId
+          ? bodies.find((p) => p.id === b.orbitalParentId) ?? null
+          : null;
+        const cx = parent ? parent.x : 0;
+        const cy = parent ? parent.y : 0;
+        const cz = parent ? parent.z : 0;
+        const rx = b.x - cx, ry = b.y - cy, rz = b.z - cz;
+        const r = Math.hypot(rx, ry, rz);
+        if (r < 1e-4) continue;
+        const vx = parent ? b.vx - parent.vx : b.vx;
+        const vy = parent ? b.vy - parent.vy : b.vy;
+        const vz = parent ? b.vz - parent.vz : b.vz;
+        const effMu = parent ? parent.mu + Math.max(0, b.mu) : this.gravitySandbox.getPlanetMu() + (b.kind === 'star' ? b.mu : 0);
+        if (effMu <= 1e-6) continue;
+        const hx = ry * vz - rz * vy, hy = rz * vx - rx * vz, hz = rx * vy - ry * vx;
+        const hLen = Math.hypot(hx, hy, hz);
+        if (hLen < 1e-5) continue;
+        const vxhX = vy * hz - vz * hy, vxhY = vz * hx - vx * hz, vxhZ = vx * hy - vy * hx;
+        const ex = vxhX / effMu - rx / r, ey = vxhY / effMu - ry / r, ez = vxhZ / effMu - rz / r;
+        const eLen = Math.hypot(ex, ey, ez);
+        const hnx = hx / hLen, hny = hy / hLen, hnz = hz / hLen;
+        const px = eLen > 1e-4 ? ex / eLen : rx / r;
+        const py = eLen > 1e-4 ? ey / eLen : ry / r;
+        const pz = eLen > 1e-4 ? ez / eLen : rz / r;
+        let qx = hny * pz - hnz * py, qy = hnz * px - hnx * pz, qz = hnx * py - hny * px;
+        const qLen = Math.hypot(qx, qy, qz) || 1;
+        qx /= qLen; qy /= qLen; qz /= qLen;
+
+        const a = b.semiMajorAxis;
+        const e = clamp(b.eccentricity, 0, 0.96);
+        const pSemi = a * (1 - e * e);
+        const [br, bg, bb] = this.gravitySandbox.getBodyColorRgb(b);
+        const isSel = b.id === selId;
+        const highEcc = e > 0.65;
+        const tr = highEcc ? 0.98 : isSel ? 0.22 : clamp(br * 0.55 + 0.18, 0.15, 0.95);
+        const tg = highEcc ? 0.64 : isSel ? 0.92 : clamp(bg * 0.6 + 0.28, 0.28, 0.98);
+        const tb = highEcc ? 0.18 : isSel ? 1.0 : clamp(bb * 0.6 + 0.42, 0.42, 1.0);
+
+        let prevX = 0, prevY = 0, prevZ = 0;
+        for (let k = 0; k <= segsPerOrbit; k++) {
+          const nu = (k / segsPerOrbit) * Math.PI * 2;
+          const rad = pSemi / (1 + e * Math.cos(nu));
+          const u = rad * Math.cos(nu);
+          const v = rad * Math.sin(nu);
+          const wx = cx + px * u + qx * v;
+          const wy = cy + py * u + qy * v;
+          const wz = cz + pz * u + qz * v;
+          // Crisp dashed pattern (every odd segment or solid when selected!)
+          if (k > 0 && (isSel || k % 2 === 1)) {
+            const fade = 0.45 + 0.55 * Math.cos(nu * 0.5) ** 2;
+            pArr[ptr] = prevX; pArr[ptr + 1] = prevY; pArr[ptr + 2] = prevZ;
+            pArr[ptr + 3] = wx; pArr[ptr + 4] = wy; pArr[ptr + 5] = wz;
+            cArr[ptr] = tr * fade; cArr[ptr + 1] = tg * fade; cArr[ptr + 2] = tb * fade;
+            cArr[ptr + 3] = tr * fade; cArr[ptr + 4] = tg * fade; cArr[ptr + 5] = tb * fade;
+            ptr += 6;
+            segCount++;
+          }
+          prevX = wx; prevY = wy; prevZ = wz;
+        }
       }
       posAttr.needsUpdate = true;
-      this.gravityKeplerOrbitLines.geometry.setDrawRange(0, drawSegs * 2);
+      colAttr.needsUpdate = true;
+      this.gravityKeplerOrbitLines.geometry.setDrawRange(0, segCount * 2);
     }
+
+    // 6c. Periapsis (Pe) & Apoapsis (Ap) 3D Diamond Beacons
+    const wantApsides = (this.config.showOrbitApsides ?? true) && bodyCount > 0;
+    if (this.gravityApsisLines) {
+      this.gravityApsisLines.visible = wantApsides;
+      if (wantApsides) {
+        const markers = this.gravitySandbox.computeOrbitApsides();
+        const posAttr = this.gravityApsisLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const colAttr = this.gravityApsisLines.geometry.getAttribute('color') as THREE.BufferAttribute;
+        const pArr = posAttr.array as Float32Array;
+        const cArr = colAttr.array as Float32Array;
+        const maxSegs = Math.floor(pArr.length / 6);
+        let ptr = 0;
+        let segs = 0;
+        const pushDiamond = (
+          mx: number, my: number, mz: number,
+          sz: number,
+          r: number, g: number, b: number,
+        ) => {
+          if (segs + 6 > maxSegs) return;
+          const pts: ReadonlyArray<[number, number, number, number, number, number]> = [
+            [mx - sz, my, mz, mx, my + sz, mz],
+            [mx, my + sz, mz, mx + sz, my, mz],
+            [mx + sz, my, mz, mx, my - sz, mz],
+            [mx, my - sz, mz, mx - sz, my, mz],
+            [mx, my, mz - sz, mx, my + sz, mz],
+            [mx, my, mz + sz, mx, my - sz, mz],
+          ];
+          for (const [ax, ay, az, bx, by, bz] of pts) {
+            pArr[ptr] = ax; pArr[ptr + 1] = ay; pArr[ptr + 2] = az;
+            pArr[ptr + 3] = bx; pArr[ptr + 4] = by; pArr[ptr + 5] = bz;
+            cArr[ptr] = r; cArr[ptr + 1] = g; cArr[ptr + 2] = b;
+            cArr[ptr + 3] = r; cArr[ptr + 4] = g; cArr[ptr + 5] = b;
+            ptr += 6;
+            segs++;
+          }
+        };
+        const selId = this.gravitySandbox.selectedBodyId;
+        for (const m of markers) {
+          if (m.eccentricity < 0.06 && m.bodyId !== selId) continue;
+          const sz = Math.max(this.planet.baseRadius * (m.bodyId === selId ? 0.34 : 0.2), 1.4 * scale);
+          // Periapsis = crisp cyan-emerald diamond
+          pushDiamond(m.periapsisPos[0], m.periapsisPos[1], m.periapsisPos[2], sz, 0.1, 0.96, 0.78);
+          // Apoapsis = crisp amber diamond
+          if (m.apoapsisPos) {
+            pushDiamond(m.apoapsisPos[0], m.apoapsisPos[1], m.apoapsisPos[2], sz, 0.98, 0.65, 0.14);
+          }
+        }
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        this.gravityApsisLines.geometry.setDrawRange(0, segs * 2);
+      }
+    }
+
+    // 6d. World Origin Anchor Ring (shows inertial origin when TerraSphere moves freely, or locks at 0,0,0)
+    if (this.gravityOriginAnchorLine) {
+      const showAnchor = bodyCount > 0 || !this.gravitySandbox.primaryOriginLocked;
+      this.gravityOriginAnchorLine.visible = showAnchor;
+      if (showAnchor) {
+        const ox = this.gravitySandbox.primaryOriginLocked ? 0 : -this.gravitySandbox.primaryPos[0];
+        const oy = this.gravitySandbox.primaryOriginLocked ? 0 : -this.gravitySandbox.primaryPos[1];
+        const oz = this.gravitySandbox.primaryOriginLocked ? 0 : -this.gravitySandbox.primaryPos[2];
+        const anchorMat = this.gravityOriginAnchorLine.material as THREE.LineBasicNodeMaterial;
+        anchorMat.colorNode = color(this.gravitySandbox.primaryOriginLocked ? 0x10b981 : 0xf59e0b);
+        this.writeCircleSegments(
+          this.gravityOriginAnchorLine,
+          this.planet.baseRadius * 1.45,
+          [1, 0, 0],
+          [0, 0, 1],
+          48,
+          [ox, oy, oz],
+        );
+      }
+    }
+
+    // 6e. Sync interactive snapshot ghost preview sphere / handle ring / velocity arrow
+    this.syncCosmosGhostVisuals();
 
     // 7. E <-> L Boundary transfer pulse rings & explosion shockwaves
     const evs = this.gravitySandbox.recentEvents;
@@ -6426,9 +7164,31 @@ export class PlanetarySandboxEngine {
     const grid = this.metabolism.grid;
     const S = grid.hypergraph.numSpecies;
 
-    // 1. Aerothermal ablation return (L -> E FVM vapor & enthalpy)
+    // 1. Aerothermal ablation return (L -> E strictly conserved vapor & enthalpy)
     for (let i = 0; i < ablations.length; i++) {
       const ab = ablations[i];
+      const part = this.crossScaleCoupler.transferImpactAndAblation({
+        simTimeSec: this.simTimeSec,
+        bodyMassKg: Math.max(0, ab.massKg),
+        volatileFraction: ab.waterFraction,
+        impactSpeedMs: 1200,
+        isAblationOnly: true,
+        causeEventId: this.lastCosmosCauseId,
+        note: '气动消融挥发分入大气',
+      });
+      if (part.vaporMassKg > 0) {
+        const abEv = this.systemScience.recordEvent({
+          simTimeSec: this.simTimeSec,
+          ageGa: this.lifecycleState.ageGa,
+          domain: 'atmosphere',
+          severity: 'info',
+          code: ScienceEventCode.ATMOS_INJECTION,
+          label: `气动消融注入 (${(part.vaporMassKg / 1e15).toFixed(2)} Pg)`,
+          causeIds: this.lastCosmosCauseId ? [this.lastCosmosCauseId] : [],
+          magnitude: part.vaporMassKg / 1e15,
+        });
+        this.lastAtmosCauseId = abEv.id;
+      }
       const [ix, iy, iz] = grid.worldToCell(ab.x, ab.y, ab.z);
       const cellIdx = grid.cellIndex(ix, iy, iz);
       if (grid.activeMask[cellIdx] !== 0) {
@@ -6444,9 +7204,11 @@ export class PlanetarySandboxEngine {
 
     // 2. Surface impacts & low-speed accretion settling (L -> E VoxelPlanet + Thermal + SPH + FVM)
     let impactedAny = false;
+    let totalImpactMassKg = 0;
     for (let i = 0; i < impacts.length; i++) {
       const imp = impacts[i];
       impactedAny = true;
+      totalImpactMassKg += Math.max(0, imp.massKg ?? 0);
       const effRad = Math.max(this.planet.nativeVoxelSize * 1.2, imp.radius * 1.35);
 
       if (imp.isLowSpeedSettling) {
@@ -6557,6 +7319,56 @@ export class PlanetarySandboxEngine {
     }
 
     if (impactedAny || needsMassRefresh) {
+      if (impactedAny) {
+        let totalVaporInjectedKg = 0;
+        let totalLiquidInjectedKg = 0;
+        let avgSpeed = 0;
+        for (let i = 0; i < impacts.length; i++) {
+          const imp = impacts[i];
+          avgSpeed += Math.max(0, imp.impactSpeed ?? 0);
+          const part = this.crossScaleCoupler.transferImpactAndAblation({
+            simTimeSec: this.simTimeSec,
+            bodyMassKg: Math.max(0, imp.massKg ?? 0),
+            volatileFraction: imp.volatileFraction,
+            impactSpeedMs: Math.max(0, imp.impactSpeed ?? 0) * 120,
+            causeEventId: this.lastCosmosCauseId,
+            note: imp.isLowSpeedSettling ? '低速吸积并入壳层' : '高速撞击分流对账',
+          });
+          totalVaporInjectedKg += part.vaporMassKg;
+          totalLiquidInjectedKg += part.liquidMassKg;
+        }
+        this.lastTerrainDeltaMassKg += totalImpactMassKg;
+        const colEv = this.systemScience.recordEvent({
+          simTimeSec: this.simTimeSec,
+          ageGa: this.lifecycleState.ageGa,
+          domain: 'terrain',
+          severity: impacts.length >= 3 ? 'critical' : 'phase',
+          code: ScienceEventCode.BODY_COLLISION,
+          label: `地表撞击/吸积事件 (×${impacts.length})`,
+          causeIds: this.lastCosmosCauseId ? [this.lastCosmosCauseId] : [],
+          magnitude: impacts.length,
+          metrics: {
+            impactCount: impacts.length,
+            totalImpactMassKg,
+            avgSpeed: impacts.length > 0 ? avgSpeed / impacts.length : 0,
+          },
+        });
+        this.lastVolcanoCauseId = colEv.id;
+        if (totalVaporInjectedKg > 0 || totalLiquidInjectedKg > 0) {
+          const atEv = this.systemScience.recordEvent({
+            simTimeSec: this.simTimeSec,
+            ageGa: this.lifecycleState.ageGa,
+            domain: 'atmosphere',
+            severity: 'phase',
+            code: ScienceEventCode.ATMOS_INJECTION,
+            label: `撞击挥发分入库 (${((totalVaporInjectedKg + totalLiquidInjectedKg) / 1e15).toFixed(2)} Pg)`,
+            causeIds: [colEv.id],
+            magnitude: (totalVaporInjectedKg + totalLiquidInjectedKg) / 1e15,
+            metrics: { vaporMassKg: totalVaporInjectedKg, liquidMassKg: totalLiquidInjectedKg },
+          });
+          this.lastAtmosCauseId = atEv.id;
+        }
+      }
       this.terrainMeshForceDirty = true;
       this.updateChunksWithLod(36);
       this.gravityMassGridDirty = true;
@@ -6789,6 +7601,17 @@ export class PlanetarySandboxEngine {
   public loadGravityScenario(scenario: GravityScenarioId): void {
     this.gravitySandbox.rebuildVoxelMassGrid(this.planet);
     this.gravitySandbox.loadScenario(scenario);
+    const scEv = this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'cosmos',
+      severity: 'phase',
+      code: ScienceEventCode.SCENE_LOAD,
+      label: `加载星系预设: ${scenario}`,
+      magnitude: this.gravitySandbox.bodies.length,
+      metrics: { bodies: this.gravitySandbox.bodies.length },
+    });
+    this.lastCosmosCauseId = scEv.id;
     this.config.gravityFocusBodyId = null;
     this.config.lockedFrameBodyId = null;
     this.prevCorotFrameId = null;
@@ -6811,6 +7634,18 @@ export class PlanetarySandboxEngine {
 
   public launchGravityBody(opts: LaunchBodyOptions): void {
     this.gravitySandbox.launchBody(opts);
+    const ev = this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'cosmos',
+      severity: 'info',
+      code: ScienceEventCode.BODY_LAUNCH,
+      label: `发射天体: ${opts.name ?? opts.kind}`,
+      causeIds: this.lastCosmosCauseId ? [this.lastCosmosCauseId] : [],
+      magnitude: opts.massScale ?? 1,
+      metrics: { radius: opts.radius ?? 1, massScale: opts.massScale ?? 1 },
+    });
+    this.lastCosmosCauseId = ev.id;
     this.syncGravitySandboxVisuals();
     this.refreshGravityVisualizer();
     this.telemetryTimer = 1;
@@ -6846,6 +7681,14 @@ export class PlanetarySandboxEngine {
     this.config.gravityFocusBodyId = null;
     this.config.lockedFrameBodyId = null;
     this.prevCorotFrameId = null;
+    this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'user',
+      severity: 'info',
+      code: ScienceEventCode.USER_ACTION,
+      label: '清空宇宙沙盒',
+    });
     this.syncGravitySandboxVisuals();
     this.refreshGravityVisualizer();
     this.telemetryTimer = 1;
@@ -6853,7 +7696,16 @@ export class PlanetarySandboxEngine {
   }
 
   public removeGravityBody(id: string): void {
+    const existing = this.gravitySandbox.bodies.find((b) => b.id === id);
     this.gravitySandbox.removeBody(id);
+    this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'cosmos',
+      severity: 'info',
+      code: ScienceEventCode.BODY_REMOVE,
+      label: `移除天体: ${existing?.name ?? id}`,
+    });
     if (this.config.gravityFocusBodyId === id) {
       this.config.gravityFocusBodyId = null;
     }
@@ -7006,6 +7858,18 @@ export class PlanetarySandboxEngine {
     const sz = b?.z ?? 0;
     const sr = b?.radius ?? this.planet.baseRadius * 0.4;
     if (!this.gravitySandbox.triggerBodyShatterImpact(id, intensityMult, yieldCount)) return false;
+    const shEv = this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'cosmos',
+      severity: 'critical',
+      code: ScienceEventCode.SOLAR_SHATTER,
+      label: `高能巨撞碎裂: ${b?.name ?? id}`,
+      causeIds: this.lastCosmosCauseId ? [this.lastCosmosCauseId] : [],
+      magnitude: intensityMult * yieldCount,
+      metrics: { intensityMult, yieldCount },
+    });
+    this.lastCosmosCauseId = shEv.id;
     this.spawnShockwave(sx, sy, sz, 0, 1, 0, Math.max(sr * 3.5, this.planet.baseRadius * 0.8), true, false);
     this.sound.playExplosion(true);
     this.syncGravitySandboxVisuals();
@@ -7057,12 +7921,509 @@ export class PlanetarySandboxEngine {
     this.emitTelemetrySnapshot();
   }
 
+  public setOnCosmosPlacementChange(cb?: (state: CosmosPlacementHudState | null) => void): void {
+    this.onCosmosPlacementChange = cb;
+  }
+
+  public setPrimaryOriginLocked(locked: boolean, resetToOrigin = false): void {
+    this.gravitySandbox.setPrimaryOriginLocked(locked, resetToOrigin);
+    this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'cosmos',
+      severity: 'info',
+      code: ScienceEventCode.PRIMARY_LOCK_TOGGLE,
+      label: locked ? (resetToOrigin ? '主星归位并锁定原点' : '主星锁定至原点') : '释放主星参与自由引力',
+    });
+    this.syncGravitySandboxVisuals();
+    this.refreshGravityVisualizer();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+  }
+
+  public addCosmosDebrisBelt(opts: Omit<DebrisBelt, 'id' | 'seed'>): void {
+    this.gravitySandbox.addDebrisBelt(opts);
+    this.syncGravitySandboxVisuals();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+  }
+
+  public removeCosmosDebrisBelt(id: string): void {
+    this.gravitySandbox.removeDebrisBelt(id);
+    this.syncGravitySandboxVisuals();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+  }
+
+  public spawnCosmosFormation(
+    kind: 'belt' | 'concentric' | 'spiral' | 'trojans',
+    hostBodyId: string | null,
+    params?: {
+      innerR?: number;
+      outerR?: number;
+      count?: number;
+      style?: DebrisBeltStyle;
+      inclinationDeg?: number;
+      tierCount?: number;
+      spacingRatio?: number;
+      withMoons?: boolean;
+      armCount?: number;
+    },
+  ): void {
+    const R0 = this.planet.baseRadius;
+    if (kind === 'belt') {
+      const host = hostBodyId ? this.gravitySandbox.bodies.find((b) => b.id === hostBodyId) : null;
+      const base = host ? Math.max(host.radius * 2.2, R0 * 2.4) : R0 * 2.6;
+      this.gravitySandbox.spawnFormationBelt(
+        hostBodyId,
+        params?.innerR ?? base,
+        params?.outerR ?? base * 1.9,
+        params?.count ?? 360,
+        params?.style ?? 'rocky',
+        params?.inclinationDeg ?? 5,
+      );
+    } else if (kind === 'concentric') {
+      this.gravitySandbox.spawnFormationConcentric(
+        hostBodyId,
+        params?.tierCount ?? 4,
+        undefined,
+        params?.spacingRatio ?? 1.48,
+        params?.withMoons ?? true,
+      );
+    } else if (kind === 'spiral') {
+      this.gravitySandbox.spawnFormationSpiral(
+        hostBodyId,
+        params?.armCount ?? 2,
+        undefined,
+        params?.count ?? 12,
+      );
+    } else if (kind === 'trojans' && hostBodyId) {
+      this.gravitySandbox.spawnFormationTrojans(hostBodyId);
+    }
+    this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'cosmos',
+      severity: 'info',
+      code: ScienceEventCode.FORMATION_SPAWN,
+      label: `批量编队生成: ${kind}`,
+      causeIds: this.lastCosmosCauseId ? [this.lastCosmosCauseId] : [],
+      magnitude: params?.count ?? params?.tierCount ?? 1,
+    });
+    this.syncGravitySandboxVisuals();
+    this.refreshGravityVisualizer();
+    this.sound.playBuild();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+  }
+
+  public setGravityBodyParent(id: string, parentId: string | null): void {
+    this.gravitySandbox.setBodyParent(id, parentId);
+    this.syncGravitySandboxVisuals();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+  }
+
+  public duplicateGravityBody(id: string): void {
+    this.gravitySandbox.duplicateBody(id);
+    this.syncGravitySandboxVisuals();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+  }
+
+  public toggleGravityBodyFrozen(id: string): void {
+    this.gravitySandbox.toggleBodyFrozen(id);
+    this.syncGravitySandboxVisuals();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+  }
+
+  public toggleGravityBodyOrbitVisibility(id: string): void {
+    this.gravitySandbox.toggleBodyOrbitVisibility(id);
+    this.syncGravitySandboxVisuals();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+  }
+
+  private emitCosmosPlacementState(): void {
+    if (!this.onCosmosPlacementChange) return;
+    const p = this.cosmosPlacement;
+    if (!p) {
+      this.onCosmosPlacementChange(null);
+      return;
+    }
+    this.onCosmosPlacementChange({
+      active: true,
+      phase: p.phase,
+      presetId: p.preset.id,
+      label: p.preset.label,
+      radius: p.radius,
+      radiusMult: p.radius / Math.max(0.1, this.planet.baseRadius),
+      massScale: p.massScale,
+      speed: Math.hypot(p.vx, p.vy, p.vz),
+      vCirc: p.vCirc,
+      parentName: p.parentName,
+      snappedCircular: p.snappedCircular,
+      willEscape: p.willEscape,
+      willImpact: p.willImpact,
+    });
+  }
+
+  private intersectEclipticPlane(clientX: number, clientY: number, planeY: number): THREE.Vector3 | null {
+    if (!this.camera) return null;
+    this.updatePointerNDC(clientX, clientY);
+    this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+    const ro = this.raycaster.ray.origin;
+    const rd = this.raycaster.ray.direction;
+    if (Math.abs(rd.y) < 1e-4) {
+      // Fall back to camera-perpendicular plane at origin
+      const t = Math.max(8, this.orbitDistance * 0.65);
+      return ro.clone().addScaledVector(rd, t);
+    }
+    const t = (planeY - ro.y) / rd.y;
+    if (t <= 0 || t > 5000) return null;
+    return ro.clone().addScaledVector(rd, t);
+  }
+
+  public beginCosmosSnapshotDrag(presetId: string, clientX: number, clientY: number): boolean {
+    const preset = COSMOS_SNAPSHOT_PRESET_MAP[presetId];
+    if (!preset || !this.hasWorld) return false;
+    const R0 = this.planet.baseRadius;
+    const radius = R0 * preset.defaultRadiusMult;
+    const hit = this.intersectEclipticPlane(clientX, clientY, 0);
+    const startX = hit ? hit.x : R0 * 6;
+    const startY = hit ? hit.y : 0;
+    const startZ = hit ? hit.z : 0;
+    const circ = this.gravitySandbox.computeCircularVelocityVector(startX, startY, startZ);
+    this.cosmosPlacement = {
+      phase: 'place',
+      preset,
+      x: startX,
+      y: startY,
+      z: startZ,
+      vx: circ.vx,
+      vy: circ.vy,
+      vz: circ.vz,
+      radius,
+      massScale: preset.defaultMassScale,
+      planeY: 0,
+      parentId: circ.parentId,
+      parentName: circ.parentName,
+      vCirc: circ.vCirc,
+      snappedCircular: true,
+      willEscape: false,
+      willImpact: false,
+      isResizingEdge: false,
+      edgeDragStartDist: 1,
+      edgeDragStartRadius: radius,
+      pointerDownX: clientX,
+      pointerDownY: clientY,
+    };
+    this.syncToolActiveDomFlag();
+    this.syncCosmosGhostVisuals();
+    this.emitCosmosPlacementState();
+    return true;
+  }
+
+  public updateCosmosSnapshotDrag(clientX: number, clientY: number): void {
+    const p = this.cosmosPlacement;
+    if (!p) return;
+    const hit = this.intersectEclipticPlane(clientX, clientY, p.planeY);
+    if (!hit) return;
+
+    if (p.isResizingEdge) {
+      const dist = Math.max(0.2, Math.hypot(hit.x - p.x, hit.z - p.z));
+      const ratio = clamp(dist / Math.max(0.2, p.edgeDragStartDist), 0.2, 6.0);
+      const R0 = this.planet.baseRadius;
+      const nextR = clamp(p.edgeDragStartRadius * ratio, R0 * 0.04, R0 * 2.2);
+      const sizeScale = nextR / Math.max(0.01, R0 * p.preset.defaultRadiusMult);
+      p.radius = nextR;
+      p.massScale = clamp(p.preset.defaultMassScale * Math.pow(sizeScale, 2.2), 0.05, 100);
+    } else if (p.phase === 'place') {
+      p.x = hit.x;
+      p.y = hit.y;
+      p.z = hit.z;
+      const circ = this.gravitySandbox.computeCircularVelocityVector(p.x, p.y, p.z);
+      p.vx = circ.vx;
+      p.vy = circ.vy;
+      p.vz = circ.vz;
+      p.parentId = circ.parentId;
+      p.parentName = circ.parentName;
+      p.vCirc = circ.vCirc;
+      p.snappedCircular = true;
+    } else {
+      // Tangent velocity pull arrow mode with magnetic circular-speed snap!
+      const dx = hit.x - p.x;
+      const dy = hit.y - p.y;
+      const dz = hit.z - p.z;
+      const distFromHost = Math.max(this.planet.baseRadius * 1.5, Math.hypot(p.x, p.y, p.z));
+      const gain = Math.max(0.18, p.vCirc / Math.max(this.planet.baseRadius * 2.2, distFromHost * 0.28));
+      let vx = dx * gain;
+      let vy = dy * gain;
+      let vz = dz * gain;
+      const spd = Math.hypot(vx, vy, vz);
+      const snapBand = p.vCirc * 0.14;
+      if (p.vCirc > 0.01 && Math.abs(spd - p.vCirc) <= snapBand) {
+        const k = p.vCirc / Math.max(1e-4, spd);
+        vx *= k;
+        vy *= k;
+        vz *= k;
+        p.snappedCircular = true;
+      } else {
+        p.snappedCircular = false;
+      }
+      p.vx = vx;
+      p.vy = vy;
+      p.vz = vz;
+    }
+
+    // Recompute live prediction flags
+    const predDt = p.preset.kind === 'star' || p.preset.kind === 'planet' || p.preset.kind === 'singularity' ? 0.16 : 0.095;
+    const pred = this.gravitySandbox.predictTrajectory(
+      p.x, p.y, p.z, p.vx, p.vy, p.vz, p.preset.composition, 120, predDt,
+    );
+    p.willEscape = pred.willEscape;
+    p.willImpact = pred.willImpactPlanet;
+    this.syncCosmosGhostVisuals();
+    this.emitCosmosPlacementState();
+  }
+
+  public scaleCosmosSnapshotPreview(factor: number): void {
+    const p = this.cosmosPlacement;
+    if (!p) return;
+    const R0 = this.planet.baseRadius;
+    p.radius = clamp(p.radius * factor, R0 * 0.04, R0 * 2.2);
+    const sizeScale = p.radius / Math.max(0.01, R0 * p.preset.defaultRadiusMult);
+    p.massScale = clamp(p.preset.defaultMassScale * Math.pow(sizeScale, 2.2), 0.05, 100);
+    this.syncCosmosGhostVisuals();
+    this.emitCosmosPlacementState();
+  }
+
+  public confirmCosmosSnapshotPlacement(): void {
+    const p = this.cosmosPlacement;
+    if (!p) return;
+    p.phase = 'velocity';
+    this.syncCosmosGhostVisuals();
+    this.emitCosmosPlacementState();
+  }
+
+  public commitCosmosSnapshotLaunch(): void {
+    const p = this.cosmosPlacement;
+    if (!p) return;
+    this.gravitySandbox.launchBody({
+      name: `${p.preset.label}`,
+      kind: p.preset.kind,
+      composition: p.preset.composition,
+      spectralClass: p.preset.spectralClass,
+      planetType: p.preset.planetType,
+      hasRing: p.preset.hasRing,
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      vx: p.vx,
+      vy: p.vy,
+      vz: p.vz,
+      radius: p.radius,
+      massScale: p.massScale,
+      orbitalParentId: p.parentId,
+    });
+    this.cosmosPlacement = null;
+    this.hasGravityAimPreview = false;
+    this.syncToolActiveDomFlag();
+    const launchEv = this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'cosmos',
+      severity: 'info',
+      code: ScienceEventCode.BODY_LAUNCH,
+      label: `拖放发射: ${p.preset.label}`,
+      causeIds: this.lastCosmosCauseId ? [this.lastCosmosCauseId] : [],
+      magnitude: p.massScale,
+      metrics: { radius: p.radius, massScale: p.massScale, speed: Math.hypot(p.vx, p.vy, p.vz) },
+    });
+    this.lastCosmosCauseId = launchEv.id;
+    if (this.cosmosGhostGroup) this.cosmosGhostGroup.visible = false;
+    this.sound.playBuild();
+    this.syncGravitySandboxVisuals();
+    this.refreshGravityVisualizer();
+    this.telemetryTimer = 1;
+    this.emitTelemetrySnapshot();
+    this.emitCosmosPlacementState();
+  }
+
+  public cancelCosmosSnapshotDrag(): void {
+    if (!this.cosmosPlacement) return;
+    this.cosmosPlacement = null;
+    this.hasGravityAimPreview = false;
+    this.syncToolActiveDomFlag();
+    if (this.cosmosGhostGroup) this.cosmosGhostGroup.visible = false;
+    if (this.gravityAimLine) this.gravityAimLine.visible = false;
+    this.emitCosmosPlacementState();
+  }
+
+  public getCosmosPlacementState(): CosmosPlacementHudState | null {
+    const p = this.cosmosPlacement;
+    if (!p) return null;
+    return {
+      active: true,
+      phase: p.phase,
+      presetId: p.preset.id,
+      label: p.preset.label,
+      radius: p.radius,
+      radiusMult: p.radius / Math.max(0.1, this.planet.baseRadius),
+      massScale: p.massScale,
+      speed: Math.hypot(p.vx, p.vy, p.vz),
+      vCirc: p.vCirc,
+      parentName: p.parentName,
+      snappedCircular: p.snappedCircular,
+      willEscape: p.willEscape,
+      willImpact: p.willImpact,
+    };
+  }
+
+  private syncCosmosGhostVisuals(): void {
+    if (!this.cosmosGhostGroup) return;
+    const p = this.cosmosPlacement;
+    if (!p) {
+      this.cosmosGhostGroup.visible = false;
+      return;
+    }
+    this.cosmosGhostGroup.visible = true;
+    this.cosmosGhostSphere.position.set(p.x, p.y, p.z);
+    this.cosmosGhostSphere.scale.setScalar(p.radius);
+    const ghostMat = this.cosmosGhostSphere.material as THREE.MeshBasicNodeMaterial;
+    ghostMat.color.set(p.willEscape ? '#f59e0b' : p.willImpact ? '#f43f5e' : p.preset.secondaryHex);
+
+    // Edge resize handle ring (cyan) + gravity influence ring (amber)
+    this.writeCircleSegments(this.cosmosGhostHandleRing, p.radius * 1.38, [1, 0, 0], [0, 0, 1], 48, [p.x, p.y, p.z]);
+    this.writeCircleSegments(
+      this.cosmosGhostInfluenceRing,
+      Math.max(p.radius * 2.8, p.radius * Math.cbrt(Math.max(1, p.massScale)) * 1.8),
+      [1, 0, 0],
+      [0, 0, 1],
+      48,
+      [p.x, p.y, p.z],
+    );
+
+    // Drop crosshair line onto ecliptic plane
+    const dropPos = this.cosmosGhostDropLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const dArr = dropPos.array as Float32Array;
+    const cross = p.radius * 2.2;
+    dArr[0] = p.x; dArr[1] = p.y; dArr[2] = p.z;
+    dArr[3] = p.x; dArr[4] = 0; dArr[5] = p.z;
+    dArr[6] = p.x - cross; dArr[7] = 0; dArr[8] = p.z;
+    dArr[9] = p.x + cross; dArr[10] = 0; dArr[11] = p.z;
+    dArr[12] = p.x; dArr[13] = 0; dArr[14] = p.z - cross;
+    dArr[15] = p.x; dArr[16] = 0; dArr[17] = p.z + cross;
+    dropPos.needsUpdate = true;
+    this.cosmosGhostDropLine.geometry.setDrawRange(0, 6);
+
+    // Tangent velocity pull arrow
+    const vLen = Math.hypot(p.vx, p.vy, p.vz);
+    const arrowLen = p.vCirc > 0.01 ? (vLen / p.vCirc) * Math.max(p.radius * 3.8, this.planet.baseRadius * 2.4) : vLen * 1.4;
+    const dirX = vLen > 1e-4 ? p.vx / vLen : 0;
+    const dirY = vLen > 1e-4 ? p.vy / vLen : 0;
+    const dirZ = vLen > 1e-4 ? p.vz / vLen : -1;
+    const ex = p.x + dirX * arrowLen;
+    const ey = p.y + dirY * arrowLen;
+    const ez = p.z + dirZ * arrowLen;
+    const sideX = -dirZ;
+    const sideZ = dirX;
+    const tip = Math.max(this.planet.baseRadius * 0.45, arrowLen * 0.16);
+    const aPos = this.cosmosGhostArrowLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const aCol = this.cosmosGhostArrowLines.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const ap = aPos.array as Float32Array;
+    const ac = aCol.array as Float32Array;
+    const ar = p.willEscape ? 0.98 : p.snappedCircular ? 0.08 : 0.14;
+    const ag = p.willEscape ? 0.56 : p.snappedCircular ? 0.96 : 0.85;
+    const ab = p.willEscape ? 0.12 : p.snappedCircular ? 0.62 : 0.98;
+    const writeArrowSeg = (idx: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number) => {
+      const o = idx * 6;
+      ap[o] = ax; ap[o + 1] = ay; ap[o + 2] = az;
+      ap[o + 3] = bx; ap[o + 4] = by; ap[o + 5] = bz;
+      ac[o] = ar; ac[o + 1] = ag; ac[o + 2] = ab;
+      ac[o + 3] = ar; ac[o + 4] = ag; ac[o + 5] = ab;
+    };
+    writeArrowSeg(0, p.x, p.y, p.z, ex, ey, ez);
+    writeArrowSeg(1, ex, ey, ez, ex - dirX * tip + sideX * tip * 0.45, ey - dirY * tip, ez - dirZ * tip + sideZ * tip * 0.45);
+    writeArrowSeg(2, ex, ey, ez, ex - dirX * tip - sideX * tip * 0.45, ey - dirY * tip, ez - dirZ * tip - sideZ * tip * 0.45);
+    aPos.needsUpdate = true;
+    aCol.needsUpdate = true;
+    this.cosmosGhostArrowLines.geometry.setDrawRange(0, 6);
+
+    // Live dashed prediction curve on gravityAimLine!
+    if (this.gravityAimLine) {
+      const predDt = p.preset.kind === 'star' || p.preset.kind === 'planet' || p.preset.kind === 'singularity' ? 0.16 : 0.095;
+      const pred = this.gravitySandbox.predictTrajectory(
+        p.x, p.y, p.z, p.vx, p.vy, p.vz, p.preset.composition, 160, predDt,
+      );
+      const posAttr = this.gravityAimLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const colAttr = this.gravityAimLine.geometry.getAttribute('color') as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const cArr = colAttr.array as Float32Array;
+      const maxSegs = Math.floor(arr.length / 6);
+      let ptr = 0;
+      let segs = 0;
+      for (let k = 0; k + 1 < pred.pointCount && segs < maxSegs; k++) {
+        if (k % 2 === 1) continue; // crisp dashed prediction!
+        const a3 = k * 3;
+        const b3 = (k + 1) * 3;
+        const fade = 1.0 - (k / Math.max(1, pred.pointCount)) * 0.65;
+        arr[ptr] = pred.points[a3]; arr[ptr + 1] = pred.points[a3 + 1]; arr[ptr + 2] = pred.points[a3 + 2];
+        arr[ptr + 3] = pred.points[b3]; arr[ptr + 4] = pred.points[b3 + 1]; arr[ptr + 5] = pred.points[b3 + 2];
+        cArr[ptr] = ar * fade; cArr[ptr + 1] = ag * fade; cArr[ptr + 2] = ab * fade;
+        cArr[ptr + 3] = ar * fade; cArr[ptr + 4] = ag * fade; cArr[ptr + 5] = ab * fade;
+        ptr += 6;
+        segs++;
+      }
+      posAttr.needsUpdate = true;
+      colAttr.needsUpdate = true;
+      this.gravityAimLine.geometry.setDrawRange(0, segs * 2);
+      this.gravityAimLine.visible = segs > 0;
+      this.hasGravityAimPreview = segs > 0;
+    }
+  }
+
   private beginGravityBodyManipulation(shiftKey: boolean): boolean {
     if (!this.camera || !this.hasWorld) return false;
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
     const ro = this.raycaster.ray.origin;
     const rd = this.raycaster.ray.direction;
+
+    // Check external bodies first
     let body = this.gravitySandbox.raycastBodies(ro.x, ro.y, ro.z, rd.x, rd.y, rd.z, 1.55);
+
+    // If no external body hit, check if user clicked TerraSphere directly while unlocked!
+    if (!body && !this.gravitySandbox.primaryOriginLocked) {
+      const ocX = -ro.x;
+      const ocY = -ro.y;
+      const ocZ = -ro.z;
+      const proj = ocX * rd.x + ocY * rd.y + ocZ * rd.z;
+      const hitR = this.planet.baseRadius * 1.15;
+      if (proj > 0.05 && ocX * ocX + ocY * ocY + ocZ * ocZ - proj * proj <= hitR * hitR) {
+        const camDir = new THREE.Vector3();
+        this.camera.getWorldDirection(camDir);
+        if (camDir.lengthSq() < 1e-6) camDir.set(0, 1, 0);
+        camDir.normalize();
+        const origin = new THREE.Vector3(0, 0, 0);
+        const denom = rd.dot(camDir);
+        let grabOffset = new THREE.Vector3();
+        if (Math.abs(denom) > 1e-4) {
+          const t = origin.clone().sub(ro).dot(camDir) / denom;
+          if (t > 0) grabOffset = origin.clone().sub(ro.clone().addScaledVector(rd, t));
+        }
+        this.gravityManipState = {
+          bodyId: '__terrasphere__',
+          mode: 'move',
+          planeNormal: camDir,
+          planeOrigin: origin,
+          grabOffset,
+        };
+        this.syncToolActiveDomFlag();
+        return true;
+      }
+    }
+
     if (!body && shiftKey && this.gravitySandbox.selectedBodyId) {
       body = this.gravitySandbox.bodies.find((b) => b.id === this.gravitySandbox.selectedBodyId) ?? null;
     }
@@ -7092,6 +8453,7 @@ export class PlanetarySandboxEngine {
       planeOrigin: origin,
       grabOffset,
     };
+    this.syncToolActiveDomFlag();
     this.telemetryTimer = 1;
     this.emitTelemetrySnapshot();
     return true;
@@ -7100,15 +8462,6 @@ export class PlanetarySandboxEngine {
   private updateGravityBodyManipulation(shiftKey: boolean): void {
     const st = this.gravityManipState;
     if (!st || !this.camera) return;
-    const body = this.gravitySandbox.bodies.find((b) => b.id === st.bodyId);
-    if (!body) {
-      this.gravityManipState = null;
-      return;
-    }
-    if (shiftKey && st.mode !== 'velocity') {
-      st.mode = 'velocity';
-      st.planeOrigin.set(body.x, body.y, body.z);
-    }
 
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
     const ro = this.raycaster.ray.origin;
@@ -7118,6 +8471,29 @@ export class PlanetarySandboxEngine {
     const t = st.planeOrigin.clone().sub(ro).dot(st.planeNormal) / denom;
     if (t <= 0) return;
     const hitPt = ro.clone().addScaledVector(rd, t);
+
+    if (st.bodyId === '__terrasphere__') {
+      const dx = hitPt.x + st.grabOffset.x;
+      const dy = hitPt.y + st.grabOffset.y;
+      const dz = hitPt.z + st.grabOffset.z;
+      this.gravitySandbox.dragPrimaryPlanet(dx, dy, dz, Boolean(this.config.cosmosMoveWithChildren));
+      this.syncGravitySandboxVisuals();
+      this.refreshGravityVisualizer();
+      this.telemetryTimer = 1;
+      this.emitTelemetrySnapshot();
+      return;
+    }
+
+    const body = this.gravitySandbox.bodies.find((b) => b.id === st.bodyId);
+    if (!body) {
+      this.gravityManipState = null;
+      this.syncToolActiveDomFlag();
+      return;
+    }
+    if (shiftKey && st.mode !== 'velocity') {
+      st.mode = 'velocity';
+      st.planeOrigin.set(body.x, body.y, body.z);
+    }
 
     if (st.mode === 'move') {
       const nx = hitPt.x + st.grabOffset.x;
@@ -7143,7 +8519,7 @@ export class PlanetarySandboxEngine {
       });
     }
 
-    // Preview updated predicted trajectory on gravityAimLine
+    // Preview updated predicted trajectory on colored dashed gravityAimLine
     if (this.gravityAimLine) {
       const predDt = body.kind === 'star' || body.kind === 'planet' ? 0.14 : 0.085;
       const pred = this.gravitySandbox.predictTrajectory(
@@ -7154,24 +8530,35 @@ export class PlanetarySandboxEngine {
         body.vy,
         body.vz,
         body.composition,
-        100,
+        120,
         predDt,
       );
       const posAttr = this.gravityAimLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const colAttr = this.gravityAimLine.geometry.getAttribute('color') as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
-      const segs = Math.min(Math.max(0, pred.pointCount - 1), Math.floor(arr.length / 6));
+      const cArr = colAttr.array as Float32Array;
+      const maxSegs = Math.floor(arr.length / 6);
+      const tr = pred.willEscape ? 0.98 : 0.14;
+      const tg = pred.willEscape ? 0.56 : 0.88;
+      const tb = pred.willEscape ? 0.14 : 1.0;
       let ptr = 0;
-      for (let k = 0; k < segs; k++) {
+      let segs = 0;
+      for (let k = 0; k + 1 < pred.pointCount && segs < maxSegs; k++) {
         const a3 = k * 3;
         const b3 = (k + 1) * 3;
-        arr[ptr++] = pred.points[a3];
-        arr[ptr++] = pred.points[a3 + 1];
-        arr[ptr++] = pred.points[a3 + 2];
-        arr[ptr++] = pred.points[b3];
-        arr[ptr++] = pred.points[b3 + 1];
-        arr[ptr++] = pred.points[b3 + 2];
+        arr[ptr] = pred.points[a3];
+        arr[ptr + 1] = pred.points[a3 + 1];
+        arr[ptr + 2] = pred.points[a3 + 2];
+        arr[ptr + 3] = pred.points[b3];
+        arr[ptr + 4] = pred.points[b3 + 1];
+        arr[ptr + 5] = pred.points[b3 + 2];
+        cArr[ptr] = tr; cArr[ptr + 1] = tg; cArr[ptr + 2] = tb;
+        cArr[ptr + 3] = tr; cArr[ptr + 4] = tg; cArr[ptr + 5] = tb;
+        ptr += 6;
+        segs++;
       }
       posAttr.needsUpdate = true;
+      colAttr.needsUpdate = true;
       this.gravityAimLine.geometry.setDrawRange(0, segs * 2);
       this.gravityAimLine.visible = segs > 0;
       this.hasGravityAimPreview = segs > 0;
@@ -9609,6 +10996,16 @@ export class PlanetarySandboxEngine {
   }
 
   public updateConfig(partial: Partial<SandboxConfig>): void {
+    if (
+      partial.atmosphere?.surfacePressureAtm !== undefined &&
+      Math.abs(partial.atmosphere.surfacePressureAtm - this.config.atmosphere.surfacePressureAtm) > 1e-3
+    ) {
+      this.crossScaleCoupler.applyExternalForcing({
+        simTimeSec: this.simTimeSec,
+        targetPressureAtm: partial.atmosphere.surfacePressureAtm,
+        note: '用户手动调整大气压（开放边界强迫）',
+      });
+    }
     const prevSunEl = this.config.sunElevationDeg;
     const prevSunAz = this.config.sunAzimuthDeg;
     const prevGrav = this.config.gravityScale;
@@ -11718,6 +13115,8 @@ export class PlanetarySandboxEngine {
     return (
       this.isSculpting ||
       this.isTractorDragging ||
+      this.gravityManipState !== null ||
+      this.cosmosPlacement !== null ||
       this.pendingLmbLook !== null ||
       activeTouchSculpt ||
       (typeof performance !== 'undefined' && performance.now() - this.lastToolActionAt < 450)
@@ -11729,6 +13128,8 @@ export class PlanetarySandboxEngine {
     const activeNow =
       this.isSculpting ||
       this.isTractorDragging ||
+      this.gravityManipState !== null ||
+      this.cosmosPlacement !== null ||
       this.pendingLmbLook !== null ||
       (this.activeTouches.size > 0 && this.touchActionMode === 'sculpt');
     if (activeNow) {
@@ -16141,6 +17542,33 @@ export class PlanetarySandboxEngine {
       this.pointerDownPaneId = this.multiViewportPanes.length > 1 ? this.pointerHoverPaneId : null;
     }
 
+    if (this.cosmosPlacement) {
+      if (e.button === 2) {
+        this.cancelCosmosSnapshotDrag();
+        return;
+      }
+      const p = this.cosmosPlacement;
+      const hit = this.intersectEclipticPlane(e.clientX, e.clientY, p.planeY);
+      if (p.phase === 'place' && hit) {
+        const dist = Math.hypot(hit.x - p.x, hit.z - p.z);
+        if (dist >= p.radius * 0.95 && dist <= p.radius * 2.05) {
+          p.isResizingEdge = true;
+          p.edgeDragStartDist = Math.max(0.2, dist);
+          p.edgeDragStartRadius = p.radius;
+          return;
+        }
+        p.pointerDownX = e.clientX;
+        p.pointerDownY = e.clientY;
+        this.confirmCosmosSnapshotPlacement();
+        return;
+      }
+      if (p.phase === 'velocity') {
+        this.commitCosmosSnapshotLaunch();
+        return;
+      }
+      return;
+    }
+
     const ptrRole = resolvePointerInteractionRole(this.config.pointerMode);
     if (ptrRole === 'ui') {
       return;
@@ -16376,6 +17804,7 @@ export class PlanetarySandboxEngine {
       this.isPanningCamera ||
       this.isTractorDragging ||
       this.gravityManipState !== null ||
+      this.cosmosPlacement !== null ||
       this.pendingLmbLook !== null ||
       this.activeTouches.size > 0 ||
       this.isPointerLocked;
@@ -16390,6 +17819,10 @@ export class PlanetarySandboxEngine {
       if (this.brushPreview) {
         this.brushPreview.visible = false;
       }
+      return;
+    }
+    if (this.cosmosPlacement) {
+      this.updateCosmosSnapshotDrag(e.clientX, e.clientY);
       return;
     }
     if (this.isPointerLocked) {
@@ -16540,6 +17973,26 @@ export class PlanetarySandboxEngine {
     }
     this.isDraggingOrbit = false;
     this.isPanningCamera = false;
+    if (this.cosmosPlacement) {
+      if (this.cosmosPlacement.isResizingEdge) {
+        this.cosmosPlacement.isResizingEdge = false;
+        return;
+      }
+      const moved = Math.hypot(
+        e.clientX - this.cosmosPlacement.pointerDownX,
+        e.clientY - this.cosmosPlacement.pointerDownY,
+      );
+      if (this.cosmosPlacement.phase === 'place') {
+        this.confirmCosmosSnapshotPlacement();
+        return;
+      }
+      if (this.cosmosPlacement.phase === 'velocity' && moved >= 8) {
+        this.commitCosmosSnapshotLaunch();
+        return;
+      }
+      return;
+    }
+
     if (this.gravityManipState) {
       this.gravityManipState = null;
       this.hasGravityAimPreview = false;
@@ -16552,6 +18005,11 @@ export class PlanetarySandboxEngine {
 
   private handleWheel = (e: WheelEvent): void => {
     if (this.phase !== 'playing') return;
+    if (this.cosmosPlacement) {
+      e.preventDefault();
+      this.scaleCosmosSnapshotPreview(Math.exp(-e.deltaY * 0.0016));
+      return;
+    }
     if (resolvePointerInteractionRole(this.config.pointerMode) === 'ui') {
       return;
     }
@@ -19542,20 +21000,28 @@ export class PlanetarySandboxEngine {
               predDt,
             );
             const posAttr = this.gravityAimLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+            const colAttr = this.gravityAimLine.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
             const arr = posAttr.array as Float32Array;
+            const cArr = colAttr ? (colAttr.array as Float32Array) : null;
             const segs = Math.min(Math.max(0, pred.pointCount - 1), Math.floor(arr.length / 6));
             let ptr = 0;
             for (let k = 0; k < segs; k++) {
               const a3 = k * 3;
               const b3 = (k + 1) * 3;
-              arr[ptr++] = pred.points[a3];
-              arr[ptr++] = pred.points[a3 + 1];
-              arr[ptr++] = pred.points[a3 + 2];
-              arr[ptr++] = pred.points[b3];
-              arr[ptr++] = pred.points[b3 + 1];
-              arr[ptr++] = pred.points[b3 + 2];
+              arr[ptr] = pred.points[a3];
+              arr[ptr + 1] = pred.points[a3 + 1];
+              arr[ptr + 2] = pred.points[a3 + 2];
+              arr[ptr + 3] = pred.points[b3];
+              arr[ptr + 4] = pred.points[b3 + 1];
+              arr[ptr + 5] = pred.points[b3 + 2];
+              if (cArr) {
+                cArr[ptr] = 0.14; cArr[ptr + 1] = 0.88; cArr[ptr + 2] = 0.96;
+                cArr[ptr + 3] = 0.14; cArr[ptr + 4] = 0.88; cArr[ptr + 5] = 0.96;
+              }
+              ptr += 6;
             }
             posAttr.needsUpdate = true;
+            if (colAttr) colAttr.needsUpdate = true;
             this.gravityAimLine.geometry.setDrawRange(0, segs * 2);
             this.gravityAimLine.visible = segs > 0;
             this.hasGravityAimPreview = segs > 0;
@@ -19856,6 +21322,9 @@ export class PlanetarySandboxEngine {
         const allAblationOps: EulerianAblationOp[] = [];
         let anyMassRefresh = false;
         for (let gs = 0; gs < effectiveSubsteps; gs++) {
+          if (!this.config.simPaused) {
+            this.beltAnimTimeSec += (dt / effectiveSubsteps) * (this.config.gravityTimeScale ?? 1.0);
+          }
           const elTransfer = this.gravitySandbox.step(
             subDt,
             this.planet,
@@ -20750,7 +22219,291 @@ export class PlanetarySandboxEngine {
         hoveredVoxProfile,
       ),
       gravitySandbox: this.gravitySandbox.getSnapshot(),
+      systemScience: this.sampleSystemScience(),
+      climateReservoir: this.crossScaleCoupler.getAuditSnapshot().reservoir,
     });
+  }
+
+  public getSystemScienceSnapshot(): SystemScienceSnapshot {
+    return {
+      ...this.systemScience.getSnapshot(),
+      crossScaleAudit: this.crossScaleCoupler.getAuditSnapshot(),
+    };
+  }
+
+  public setClosedLoopClimateEnabled(enabled: boolean): void {
+    this.crossScaleCoupler.setClosedLoopEnabled(enabled);
+    this.systemScience.recordEvent({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      domain: 'user',
+      severity: 'info',
+      code: ScienceEventCode.USER_ACTION,
+      label: enabled ? '启用跨尺度严格闭环气候耦合' : '切换至手动气候参数模式',
+    });
+    this.emitTelemetrySnapshot();
+  }
+
+  public recordSystemScienceEvent(input: RecordScienceEventInput): void {
+    this.systemScience.recordEvent({
+      ...input,
+      simTimeSec: input.simTimeSec ?? this.simTimeSec,
+      ageGa: input.ageGa ?? this.lifecycleState.ageGa,
+    });
+  }
+
+  public clearSystemScience(): void {
+    this.systemScience.reset();
+    this.crossScaleCoupler.reset();
+    this.lastSeenGeoEventCount = 0;
+    this.lastSeenFeedbackLogCount = 0;
+    this.lastSeenGeoEventKey = '';
+    this.lastSeenFeedbackKey = '';
+    this.lastCosmosCauseId = null;
+    this.lastVolcanoCauseId = null;
+    this.lastAtmosCauseId = null;
+    this.lastCouplerSampleSimSec = this.simTimeSec;
+    this.lastTerrainDeltaMassKg = 0;
+  }
+
+  private sampleSystemScience(): SystemScienceCompactTelemetry {
+    const met = this.metabolism.getSummarySnapshot();
+    const grav = this.gravitySandbox.getSnapshot();
+
+    // Bridge newly emitted geological & feedback logs with explicit causal edges
+    const geoLogs = met.geologicalStats.recentGeoEvents;
+    if (geoLogs.length > 0) {
+      const latestGeo = geoLogs[geoLogs.length - 1];
+      const geoKey = `${latestGeo.stepIndex}:${latestGeo.kind}:${geoLogs.length}`;
+      if (geoKey !== this.lastSeenGeoEventKey) {
+        const startIdx = geoLogs.length > this.lastSeenGeoEventCount ? this.lastSeenGeoEventCount : Math.max(0, geoLogs.length - 1);
+        for (let i = startIdx; i < geoLogs.length; i++) {
+          const g = geoLogs[i];
+          const code =
+            g.kind === 'volcano'
+              ? ScienceEventCode.VOLCANO_ERUPTION
+              : g.kind === 'quake'
+                ? ScienceEventCode.TECTONIC_QUAKE
+                : g.kind === 'uplift'
+                  ? ScienceEventCode.PLATEAU_UPLIFT
+                  : g.kind === 'hydrothermal' || g.kind === 'magma_chamber'
+                    ? ScienceEventCode.THERMAL_HOTSPOT
+                    : ScienceEventCode.FLUVIAL_EROSION;
+          const ev = this.systemScience.recordEvent({
+            simTimeSec: this.simTimeSec,
+            ageGa: this.lifecycleState.ageGa,
+            domain: 'geology',
+            severity: g.kind === 'volcano' || g.kind === 'quake' ? 'phase' : 'info',
+            code,
+            label: g.summary,
+            causeIds: this.lastCosmosCauseId ? [this.lastCosmosCauseId] : [],
+            magnitude: g.magnitudeMw ?? 1,
+          });
+          if (g.kind === 'volcano' || g.kind === 'quake') {
+            this.lastVolcanoCauseId = ev.id;
+            if (g.kind === 'volcano') {
+              const deg = this.crossScaleCoupler.transferVolcanicDegassing({
+                simTimeSec: this.simTimeSec,
+                requestedH2oKg: 3.5e15 * Math.max(0.5, g.magnitudeMw ?? 1),
+                requestedCo2Kg: 1.8e15 * Math.max(0.5, g.magnitudeMw ?? 1),
+                requestedAerosolKg: 4.5e14 * Math.max(0.5, g.magnitudeMw ?? 1),
+                requestedHeatJ: 4.0e20 * Math.max(0.5, g.magnitudeMw ?? 1),
+                causeEventId: ev.id,
+              });
+              if (deg.h2oMassKg + deg.co2MassKg > 0) {
+                const dgEv = this.systemScience.recordEvent({
+                  simTimeSec: this.simTimeSec,
+                  ageGa: this.lifecycleState.ageGa,
+                  domain: 'atmosphere',
+                  severity: 'phase',
+                  code: ScienceEventCode.ATMOS_DEGASSING,
+                  label: `火山脱气入大气 (${((deg.h2oMassKg + deg.co2MassKg) / 1e15).toFixed(2)} Pg)`,
+                  causeIds: [ev.id],
+                  magnitude: (deg.h2oMassKg + deg.co2MassKg) / 1e15,
+                  metrics: { h2oMassKg: deg.h2oMassKg, co2MassKg: deg.co2MassKg, aerosolMassKg: deg.aerosolMassKg },
+                });
+                this.lastAtmosCauseId = dgEv.id;
+              }
+            }
+          }
+        }
+        this.lastSeenGeoEventCount = geoLogs.length;
+        this.lastSeenGeoEventKey = geoKey;
+      }
+    }
+
+    const fbLogs = met.feedbackStats.eventLogs;
+    if (fbLogs.length > 0) {
+      const latestFb = fbLogs[fbLogs.length - 1];
+      const fbKey = `${latestFb.stepIndex}:${latestFb.kind}:${fbLogs.length}`;
+      if (fbKey !== this.lastSeenFeedbackKey) {
+        const startIdx = fbLogs.length > this.lastSeenFeedbackLogCount ? this.lastSeenFeedbackLogCount : Math.max(0, fbLogs.length - 1);
+        for (let i = startIdx; i < fbLogs.length; i++) {
+          const f = fbLogs[i];
+          const isTerrain = f.kind === 'porosity_sync' || f.kind === 'mineral_crystal' || f.kind === 'mineral_basalt' || f.kind === 'acid_etch';
+          const code =
+            f.kind === 'thermal'
+              ? ScienceEventCode.THERMAL_HOTSPOT
+              : f.kind === 'mineral_crystal' || f.kind === 'mineral_basalt'
+                ? ScienceEventCode.MINERAL_DEPOSIT
+                : f.kind === 'acid_etch'
+                  ? ScienceEventCode.ACID_ETCH
+                  : f.kind === 'porosity_sync'
+                    ? ScienceEventCode.POROSITY_SYNC
+                    : ScienceEventCode.USER_ACTION;
+          this.systemScience.recordEvent({
+            simTimeSec: this.simTimeSec,
+            ageGa: this.lifecycleState.ageGa,
+            domain: isTerrain ? 'terrain' : 'fvm',
+            severity: 'info',
+            code,
+            label: f.summary,
+            causeIds: this.lastVolcanoCauseId ? [this.lastVolcanoCauseId] : [],
+          });
+        }
+        this.lastSeenFeedbackLogCount = fbLogs.length;
+        this.lastSeenFeedbackKey = fbKey;
+      }
+    }
+
+    // Roll up real cross-scale conservation & entropy channels
+    const latestHist = grav.history[grav.history.length - 1];
+    let gravMass = 0;
+    let gravKE = 0;
+    let gravPx = 0;
+    let gravPy = 0;
+    let gravPz = 0;
+    let tidalSum = 0;
+    for (const b of grav.bodies) {
+      const m = Math.max(0, b.massKg ?? 0);
+      gravMass += m;
+      const spdSq = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz;
+      gravKE += 0.5 * m * spdSq;
+      gravPx += m * b.vx;
+      gravPy += m * b.vy;
+      gravPz += m * b.vz;
+      tidalSum += Math.abs(b.tidalStretchAccel ?? 0);
+    }
+
+    const fvmTel = met.telemetry;
+    const fvmCons = fvmTel.conservation;
+    const openFvm = fvmTel.boundaryMode === 'open';
+    const r0 = this.planet.baseRadius;
+    const estShellMassKg = (4 / 3) * Math.PI * Math.pow(r0, 3) * 2800;
+    const stellarRate = Math.max(0.05, (this.lifecycleState.stellarLuminosityRel ?? 1.0) * 0.25);
+    const volcanicRate = Math.max(0, met.geologicalStats.hydrothermalFluxRate * 0.4 + met.feedbackStats.peakExothermicDeltaC * 0.01);
+    const fluidRate = Math.max(0, this.fluid.activeCount * 0.0005);
+
+    // Step Batch 2 closed-loop coupler (tidal heat -> mantle, radiative/ice/weathering/hydrology feedback)
+    const dtCoupler = clamp(this.simTimeSec - this.lastCouplerSampleSimSec, 0, 1.5);
+    this.lastCouplerSampleSimSec = this.simTimeSec;
+    if (dtCoupler > 0) {
+      const tidalRes = this.crossScaleCoupler.transferTidalDissipation({
+        simTimeSec: this.simTimeSec,
+        dtSec: dtCoupler,
+        tidalPowerW: tidalSum * 2.5e12,
+        causeEventId: this.lastCosmosCauseId,
+      });
+      if (tidalRes.shouldTriggerVolcano) {
+        const tvEv = this.systemScience.recordEvent({
+          simTimeSec: this.simTimeSec,
+          ageGa: this.lifecycleState.ageGa,
+          domain: 'astrophysics',
+          severity: 'phase',
+          code: ScienceEventCode.TIDAL_HEATING,
+          label: `潮汐耗散热阈值突破 (${(tidalRes.depositedJ / 1e18).toFixed(1)} EJ)`,
+          causeIds: this.lastCosmosCauseId ? [this.lastCosmosCauseId] : [],
+          magnitude: tidalRes.depositedJ / 1e18,
+        });
+        this.lastVolcanoCauseId = tvEv.id;
+      }
+
+      const cliRes = this.crossScaleCoupler.stepClimateFeedback({
+        simTimeSec: this.simTimeSec,
+        dtSec: dtCoupler,
+        solarIrradianceWm2: this.config.thermal.solarIrradiance,
+        greenhouseMult: this.config.atmosphere.greenhouseFactor,
+        causeEventId: this.lastAtmosCauseId ?? this.lastVolcanoCauseId,
+      });
+      if (cliRes.phaseAlert) {
+        const cCode =
+          cliRes.phaseAlert.code === 'condensation'
+            ? ScienceEventCode.CLOUD_CONDENSATION
+            : cliRes.phaseAlert.code === 'evaporation'
+              ? ScienceEventCode.EVAPORATION_PULSE
+              : cliRes.phaseAlert.code === 'ice_shift'
+                ? ScienceEventCode.ICE_ALBEDO_SHIFT
+                : cliRes.phaseAlert.code === 'weathering'
+                  ? ScienceEventCode.WEATHERING_DRAWDOWN
+                  : ScienceEventCode.CLIMATE_FEEDBACK;
+        const clEv = this.systemScience.recordEvent({
+          simTimeSec: this.simTimeSec,
+          ageGa: this.lifecycleState.ageGa,
+          domain: 'atmosphere',
+          severity: cliRes.phaseAlert.code === 'condensation' || cliRes.phaseAlert.code === 'aerosol_cooling' ? 'phase' : 'info',
+          code: cCode,
+          label: cliRes.phaseAlert.label,
+          causeIds: this.lastAtmosCauseId ? [this.lastAtmosCauseId] : this.lastVolcanoCauseId ? [this.lastVolcanoCauseId] : [],
+          magnitude: cliRes.phaseAlert.magnitude,
+        });
+        this.lastAtmosCauseId = clEv.id;
+      }
+      // Project dynamic closed-loop state back into renderer atmosphere/thermal configs
+      this.crossScaleCoupler.projectOntoConfigs(this.config.atmosphere, this.config.thermal);
+    }
+
+    const couplerAudit = this.crossScaleCoupler.getAuditSnapshot();
+    const latentEntropyRate =
+      (couplerAudit.reservoir.latentCoolingFluxW + couplerAudit.reservoir.latentWarmingFluxW) * 1e-22;
+
+    this.systemScience.updateConservationAndSample({
+      simTimeSec: this.simTimeSec,
+      ageGa: this.lifecycleState.ageGa,
+      cosmos: {
+        bodyCount: grav.bodies.length,
+        totalMassKg: gravMass,
+        kineticEnergyJ: gravKE,
+        potentialEnergyJ: 0,
+        energyDriftRel: latestHist?.energyDriftRel ?? 0,
+        momentum: [gravPx, gravPy, gravPz],
+        tidalHeatRate: tidalSum * 0.35,
+      },
+      atmosphere: {
+        massKg: this.crossScaleCoupler.getTotalAtmosMassKg(),
+        thermalEnergyJ: couplerAudit.reservoir.atmosThermalEnergyJ,
+        latentHeatEntropyRate: Math.max(0, latentEntropyRate),
+        relErr: Math.max(couplerAudit.globalClosedMassRelErr, couplerAudit.globalClosedEnergyRelErr),
+        openBoundary: !couplerAudit.reservoir.closedLoopEnabled,
+        note: couplerAudit.reservoir.closedLoopEnabled
+          ? `闭环 P=${couplerAudit.reservoir.surfacePressureAtm.toFixed(2)}atm · RH=${Math.round(couplerAudit.reservoir.relativeHumidity * 100)}%`
+          : '手动强迫模式',
+      },
+      fvm: {
+        totalMassKg: fvmCons.totalMassPostReactKg,
+        totalEnergyJ: fvmTel.totalInternalEnergyJ,
+        boundaryFeedMassKg: fvmCons.boundaryFeedMassKg,
+        boundaryExhaustMassKg: fvmCons.boundaryExhaustMassKg,
+        absMassErrKg: fvmCons.totalMassBalanceResidualKg,
+        relMassErr: fvmCons.relativeError,
+        openBoundary: openFvm,
+        entropyProdRate: Math.max(0, fvmTel.totalEntropyProdRate),
+      },
+      terrain: {
+        estimatedMassKg: estShellMassKg,
+        deltaMassKg: this.lastTerrainDeltaMassKg,
+      },
+      fluid: {
+        activeCount: this.fluid.activeCount,
+        dissipationRate: fluidRate,
+      },
+      astrophysics: {
+        stellarFluxRate: stellarRate,
+        volcanicHeatRate: volcanicRate,
+        lifeEntropyRate: Math.max(0, (met.cellularBio?.protocellBiomassMolM3 ?? 0) * 0.02),
+      },
+    });
+    this.lastTerrainDeltaMassKg *= 0.85;
+    return this.systemScience.getCompactTelemetry();
   }
 
   private isHardwareWebGpu(): boolean {
@@ -21256,6 +23009,14 @@ export class PlanetarySandboxEngine {
       (this.gravityPlanetRingsMesh?.material as THREE.Material | undefined)?.dispose();
       this.gravityFragmentsMesh?.geometry.dispose();
       (this.gravityFragmentsMesh?.material as THREE.Material | undefined)?.dispose();
+      this.gravityDebrisBeltMesh?.geometry.dispose();
+      (this.gravityDebrisBeltMesh?.material as THREE.Material | undefined)?.dispose();
+      this.gravityAccretionDiscsMesh?.geometry.dispose();
+      (this.gravityAccretionDiscsMesh?.material as THREE.Material | undefined)?.dispose();
+      this.gravityPulsarJetsMesh?.geometry.dispose();
+      (this.gravityPulsarJetsMesh?.material as THREE.Material | undefined)?.dispose();
+      this.gravityTrailRibbonMesh?.geometry.dispose();
+      (this.gravityTrailRibbonMesh?.material as THREE.Material | undefined)?.dispose();
       for (const l of [
         this.gravityContourLines,
         this.gravityFluidRocheLine,
@@ -21263,11 +23024,24 @@ export class PlanetarySandboxEngine {
         this.gravityLagrangeLines,
         this.gravityOrbitTrailsLine,
         this.gravityKeplerOrbitLines,
+        this.gravityApsisLines,
+        this.gravityOriginAnchorLine,
         this.gravityELPulseLines,
         this.gravityAimLine,
+        this.cosmosGhostHandleRing,
+        this.cosmosGhostInfluenceRing,
+        this.cosmosGhostArrowLines,
+        this.cosmosGhostDropLine,
       ]) {
         l?.geometry.dispose();
         (l?.material as THREE.Material | undefined)?.dispose();
+      }
+      this.cosmosGhostSphere?.geometry.dispose();
+      (this.cosmosGhostSphere?.material as THREE.Material | undefined)?.dispose();
+      if (this.cosmosDustPoints) {
+        this.scene?.remove(this.cosmosDustPoints);
+        this.cosmosDustPoints.geometry.dispose();
+        (this.cosmosDustPoints.material as THREE.Material | undefined)?.dispose();
       }
     }
     if (this.monitoredWebGpuDevice) {

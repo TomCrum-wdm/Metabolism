@@ -16,6 +16,18 @@ import {
   transformWorldToLockedFrame,
 } from './gravitySandbox';
 import {
+  classifyConservationStatus,
+  exportEntropyTimelineAsCsv,
+  exportLedgerAsJsonl,
+  ScienceEventCode,
+  SystemScienceHub,
+} from './systemScience';
+import {
+  CrossScaleCoupler,
+  REF_ATMOS_MASS_KG,
+  WATER_LATENT_HEAT_J_PER_KG,
+} from './crossScaleCoupler';
+import {
   clampLeftPaletteWidth,
   clampMobileLeftPaneWidth,
   computeCompactAutoCols,
@@ -12260,6 +12272,340 @@ test('Blender-style Ctrl+Space single-module maximize matches shortcut and cover
   const idxBench = MAXIMIZABLE_AREA_RULES.findIndex((r) => r.id === 'bottom-parameter-bench');
   const idxCadBottom = MAXIMIZABLE_AREA_RULES.findIndex((r) => r.id === 'cad-bottom-dock');
   assert.ok(idxBench >= 0 && idxBench < idxCadBottom);
+});
+
+test('Batch 1 SystemScienceHub: ConservationKernel, dual-tier EventLedger, strict Causal DAG, peak-preserving EntropyTimeline, and JSONL/CSV exports', () => {
+  // 1. Conservation status classifier thresholds
+  assert.equal(classifyConservationStatus(0, false), 'conserved');
+  assert.equal(classifyConservationStatus(5e-6, false), 'conserved');
+  assert.equal(classifyConservationStatus(5e-6, true), 'open_boundary');
+  assert.equal(classifyConservationStatus(2e-4, false), 'warning');
+  assert.equal(classifyConservationStatus(2e-4, true), 'warning');
+  assert.equal(classifyConservationStatus(5e-3, false), 'violated');
+  assert.equal(classifyConservationStatus(Number.NaN, false), 'violated');
+
+  // 2. Dual-tier EventLedger overflow retains phase/critical milestones and drops dangling edges
+  const hub = new SystemScienceHub({
+    branchId: 'test-b1',
+    ringCapacity: 8,
+    milestoneCapacity: 4,
+    timelineCapacity: 8,
+  });
+
+  const mCritical = hub.recordEvent({
+    simTimeSec: 0.1,
+    domain: 'cosmos',
+    severity: 'critical',
+    code: ScienceEventCode.BODY_COLLISION,
+    label: 'critical impact',
+  });
+  const mPhase = hub.recordEvent({
+    simTimeSec: 0.2,
+    domain: 'geology',
+    severity: 'phase',
+    code: ScienceEventCode.EPOCH_TRANSITION,
+    label: 'phase epoch',
+    causeIds: [mCritical.id],
+  });
+
+  let prevInfoId = mPhase.id;
+  for (let i = 0; i < 12; i++) {
+    const rec = hub.recordEvent({
+      simTimeSec: 1 + i * 0.5,
+      domain: 'terrain',
+      severity: 'info',
+      code: ScienceEventCode.TERRAIN_SCULPT,
+      label: `edit-${i}`,
+      causeIds: [prevInfoId],
+    });
+    prevInfoId = rec.id;
+  }
+
+  const snapOverflow = hub.getSnapshot();
+  assert.ok(
+    snapOverflow.events.some((e) => e.id === mCritical.id),
+    'critical milestone must survive ring overflow',
+  );
+  assert.ok(
+    snapOverflow.events.some((e) => e.id === mPhase.id),
+    'phase milestone must survive ring overflow',
+  );
+  const infoEvents = snapOverflow.events.filter((e) => e.severity === 'info');
+  assert.equal(infoEvents.length, 8, 'ordinary ring buffer must stay capped at ringCapacity');
+  const retainedIds = new Set(snapOverflow.events.map((e) => e.id));
+  for (const edge of snapOverflow.edges) {
+    assert.ok(retainedIds.has(edge.causeId) && retainedIds.has(edge.effectId), 'no dangling causal edges allowed');
+    assert.ok(edge.causeId < edge.effectId, 'causal edges must be strictly acyclic (causeId < effectId)');
+  }
+
+  // 3. Strict DAG validation & multi-domain ancestor/descendant traversal
+  const dagHub = new SystemScienceHub({
+    branchId: 'test-dag',
+    ringCapacity: 64,
+    milestoneCapacity: 16,
+    timelineCapacity: 12,
+  });
+  const eCosmos = dagHub.recordEvent({
+    simTimeSec: 1.0,
+    domain: 'cosmos',
+    severity: 'phase',
+    code: ScienceEventCode.BODY_LAUNCH,
+    label: 'launch',
+    causeIds: [99999, 0, -5], // non-existent / future IDs must be rejected
+  });
+  assert.equal(eCosmos.causeIds.length, 0);
+
+  const eImpact = dagHub.recordEvent({
+    simTimeSec: 2.0,
+    domain: 'cosmos',
+    severity: 'critical',
+    code: ScienceEventCode.BODY_COLLISION,
+    label: 'impact',
+    causeIds: [eCosmos.id, eCosmos.id, eCosmos.id + 10], // self/future & duplicate rejected
+  });
+  assert.deepEqual(eImpact.causeIds, [eCosmos.id]);
+
+  const eGeo = dagHub.recordEvent({
+    simTimeSec: 2.8,
+    domain: 'geology',
+    severity: 'phase',
+    code: ScienceEventCode.VOLCANO_ERUPTION,
+    label: 'magma pulse',
+    causeIds: [eImpact.id],
+  });
+  const eFvm = dagHub.recordEvent({
+    simTimeSec: 3.1,
+    domain: 'fvm',
+    severity: 'info',
+    code: ScienceEventCode.FVM_REACTION_MODE,
+    label: 'reaction ignite',
+    causeIds: [eGeo.id],
+  });
+
+  const ancestors = dagHub.getAncestors(eFvm.id);
+  assert.ok(ancestors.includes(eGeo.id) && ancestors.includes(eImpact.id) && ancestors.includes(eCosmos.id));
+  const descendants = dagHub.getDescendants(eCosmos.id);
+  assert.ok(descendants.includes(eImpact.id) && descendants.includes(eGeo.id) && descendants.includes(eFvm.id));
+
+  // 4. Welford rolling spike detection + peak-preserving downsampling
+  for (let i = 0; i < 10; i++) {
+    dagHub.updateConservationAndSample(
+      {
+        simTimeSec: 4.0 + i * 0.5,
+        fvm: {
+          totalMassKg: 1000,
+          totalEnergyJ: 5000,
+          boundaryFeedMassKg: 0,
+          boundaryExhaustMassKg: 0,
+          absMassErrKg: 0,
+          relMassErr: 0,
+          openBoundary: false,
+          entropyProdRate: 1.0 + (i % 2) * 0.02,
+        },
+        cosmos: {
+          bodyCount: 3,
+          totalMassKg: 1e6,
+          kineticEnergyJ: 1e4,
+          potentialEnergyJ: -2e4,
+          energyDriftRel: 1e-6,
+        },
+      },
+      { forceSample: true },
+    );
+  }
+  // Inject a clear entropy spike after baseline
+  dagHub.updateConservationAndSample(
+    {
+      simTimeSec: 10.0,
+      fvm: {
+        totalMassKg: 1000,
+        totalEnergyJ: 5000,
+        boundaryFeedMassKg: 0,
+        boundaryExhaustMassKg: 0,
+        absMassErrKg: 0,
+        relMassErr: 0,
+        openBoundary: false,
+        entropyProdRate: 12.5,
+      },
+      astrophysics: {
+        stellarFluxRate: 1.5,
+        volcanicHeatRate: 2.0,
+      },
+    },
+    { forceSample: true },
+  );
+  // Push additional samples to trigger pairwise peak-preserving downsampling (cap = 12)
+  for (let i = 0; i < 10; i++) {
+    dagHub.updateConservationAndSample(
+      {
+        simTimeSec: 11.0 + i * 0.5,
+        fvm: {
+          totalMassKg: 1000,
+          totalEnergyJ: 5000,
+          boundaryFeedMassKg: 0,
+          boundaryExhaustMassKg: 0,
+          absMassErrKg: 0,
+          relMassErr: 0,
+          openBoundary: false,
+          entropyProdRate: 1.0,
+        },
+      },
+      { forceSample: true },
+    );
+  }
+
+  const finalSnap = dagHub.getSnapshot();
+  assert.ok(finalSnap.timeline.length <= 12, 'timeline must respect timelineCapacity via downsampling');
+  const maxEntropySample = Math.max(...finalSnap.timeline.map((s) => s.totalEntropyProdRate));
+  assert.ok(maxEntropySample >= 15.0, `peak-preserving downsampling must retain spike peak (got ${maxEntropySample})`);
+  assert.ok(
+    finalSnap.events.some((e) => e.code === ScienceEventCode.ENTROPY_SPIKE),
+    'Welford rolling baseline detector must fire ENTROPY_SPIKE',
+  );
+  assert.ok(
+    finalSnap.timeline.some((s) => s.markerEventIds.length > 0),
+    'downsampling must merge markerEventIds',
+  );
+
+  // 5. JSONL & CSV exports
+  const jsonl = exportLedgerAsJsonl(finalSnap);
+  const jsonLines = jsonl.trim().split('\n');
+  assert.ok(jsonLines.length >= 1 + finalSnap.events.length);
+  const parsedLines = jsonLines.map((line) => JSON.parse(line) as { type: string });
+  assert.equal(parsedLines[0]?.type, 'header');
+  assert.ok(parsedLines.some((l) => l.type === 'event'));
+  assert.ok(parsedLines.some((l) => l.type === 'causal_edge'));
+
+  const csv = exportEntropyTimelineAsCsv(finalSnap);
+  const csvLines = csv.trim().split('\n');
+  assert.equal(csvLines.length, 1 + finalSnap.timeline.length);
+  assert.ok(csvLines[0]?.includes('totalEntropyProdRate'));
+
+  // 6. Reset clears ledger & switches branchId
+  dagHub.reset('branch-reset');
+  const resetSnap = dagHub.getSnapshot();
+  assert.equal(resetSnap.branchId, 'branch-reset');
+  assert.equal(resetSnap.events.length, 0);
+  assert.equal(resetSnap.edges.length, 0);
+  assert.equal(resetSnap.timeline.length, 0);
+});
+
+test('Batch 2 CrossScaleCoupler: strict mass/energy TransferPacket closure, latent heat, volatile clamping, comet->rain emergence, and exports', () => {
+  const coupler = new CrossScaleCoupler();
+  const initRes = coupler.getAuditSnapshot().reservoir;
+
+  // 1. Impact partitioning conservation (solid + vapor + liquid === bodyMassKg)
+  const bodyMass = 2.0e17;
+  const speed = 2500;
+  const impact = coupler.transferImpactAndAblation({
+    simTimeSec: 1.0,
+    bodyMassKg: bodyMass,
+    volatileFraction: 0.6,
+    impactSpeedMs: speed,
+    causeEventId: 1,
+  });
+  const sumMass = impact.solidMassKg + impact.vaporMassKg + impact.liquidMassKg;
+  assert.ok(Math.abs(sumMass - bodyMass) / bodyMass < 1e-12, 'impact mass must partition strictly');
+  const expectedKE = 0.5 * bodyMass * speed * speed;
+  assert.ok(Math.abs(impact.thermalEnergyJ - expectedKE) / expectedKE < 1e-12, 'impact KE must transfer strictly');
+
+  // 2. Tidal dissipation triggers volcano threshold cleanly
+  const t1 = coupler.transferTidalDissipation({
+    simTimeSec: 2.0,
+    dtSec: 1.0,
+    tidalPowerW: 9.0e20,
+    causeEventId: 2,
+  });
+  assert.equal(t1.depositedJ, 9.0e20);
+  assert.equal(t1.shouldTriggerVolcano, true, 'crossing threshold must signal volcano trigger');
+
+  // 3. Volcanic degassing clamps strictly to available mantle volatiles (never negative)
+  const deg = coupler.transferVolcanicDegassing({
+    simTimeSec: 3.0,
+    requestedH2oKg: 1e30, // exceed reserve intentionally
+    requestedCo2Kg: 1e30,
+    requestedAerosolKg: 5e14,
+    requestedHeatJ: 1e40,
+    causeEventId: 3,
+  });
+  assert.equal(deg.h2oMassKg, initRes.mantleVolatileH2oKg);
+  assert.equal(deg.co2MassKg, initRes.mantleVolatileCo2Kg);
+  assert.equal(coupler.reservoir.mantleVolatileH2oKg, 0);
+  assert.equal(coupler.reservoir.mantleVolatileCo2Kg, 0);
+  assert.equal(coupler.reservoir.mantleHeatEnergyJ, 0);
+
+  // 4. Evaporation & precipitation latent heat closure (fluid <-> atmosphere)
+  const waterBefore = coupler.reservoir.surfaceLiquidWaterKg;
+  const vaporBefore = coupler.reservoir.waterVaporKg;
+  const reqEvap = 1.0e15;
+  const evap = coupler.transferEvaporation({ simTimeSec: 4.0, requestedMassKg: reqEvap });
+  assert.equal(evap.transferredMassKg, reqEvap);
+  assert.ok(Math.abs(evap.latentHeatJ - reqEvap * WATER_LATENT_HEAT_J_PER_KG) < 1e-6 * evap.latentHeatJ);
+  assert.ok(Math.abs(coupler.reservoir.surfaceLiquidWaterKg - (waterBefore - reqEvap)) < 1);
+  assert.ok(Math.abs(coupler.reservoir.waterVaporKg - (vaporBefore + reqEvap)) < 1);
+
+  // 5. Comet-like vapor excess triggers automatic Clausius-Clapeyron precipitation
+  coupler.reservoir.waterVaporKg += REF_ATMOS_MASS_KG * 0.25;
+  const climateStep = coupler.stepClimateFeedback({
+    simTimeSec: 8.0,
+    dtSec: 0.5,
+    solarIrradianceWm2: 1361,
+    causeEventId: 4,
+  });
+  assert.ok(climateStep.rainTriggeredMassKg > 0, 'supersaturated vapor must trigger condensation rain');
+  assert.ok(climateStep.rainParticles > 0, 'condensation rain must compute SPH particle equivalents');
+
+  // 6. External user forcing is isolated as open_boundary and does NOT break internal closure
+  const forcing = coupler.applyExternalForcing({
+    simTimeSec: 9.0,
+    targetPressureAtm: 1.5,
+    note: 'unit test manual forcing',
+  });
+  assert.ok(forcing?.openBoundary === true, 'manual forcing must be tagged open_boundary');
+
+  const audit = coupler.getAuditSnapshot();
+  assert.equal(audit.isStrictlyClosed, true, 'all internal transfers must stay strictly closed (<1e-6)');
+  assert.ok(audit.closureMatrix.length >= 6, 'closure matrix must track distinct From->To pathways');
+  assert.ok(audit.totalInternalMassTransferredKg > 0);
+  assert.ok(audit.totalExternalMassFluxKg > 0);
+
+  // 7. SystemScienceHub + exports include atmosphere domain, latent heat column, and closure summary
+  const hub = new SystemScienceHub({ branchId: 'test-b2' });
+  const cEv = hub.recordEvent({
+    simTimeSec: 1.0,
+    domain: 'cosmos',
+    severity: 'phase',
+    code: ScienceEventCode.BODY_COLLISION,
+    label: 'comet impact',
+  });
+  const aEv = hub.recordEvent({
+    simTimeSec: 1.2,
+    domain: 'atmosphere',
+    severity: 'phase',
+    code: ScienceEventCode.ATMOS_INJECTION,
+    label: 'vapor injected',
+    causeIds: [cEv.id],
+  });
+  assert.deepEqual(hub.getAncestors(aEv.id), [cEv.id]);
+
+  hub.updateConservationAndSample(
+    {
+      simTimeSec: 2.0,
+      atmosphere: {
+        massKg: coupler.getTotalAtmosMassKg(),
+        thermalEnergyJ: coupler.reservoir.atmosThermalEnergyJ,
+        latentHeatEntropyRate: 0.42,
+        relErr: audit.globalClosedMassRelErr,
+      },
+    },
+    { forceSample: true },
+  );
+  const fullSnap = { ...hub.getSnapshot(), crossScaleAudit: audit };
+  const csv = exportEntropyTimelineAsCsv(fullSnap);
+  assert.ok(csv.split('\n')[0]?.includes(',atmosphere,'), 'CSV export must include atmosphere entropy channel');
+  const jsonl = exportLedgerAsJsonl(fullSnap);
+  const parsed = jsonl.trim().split('\n').map((l) => JSON.parse(l) as { type: string });
+  assert.ok(parsed.some((p) => p.type === 'cross_scale_closure'), 'JSONL export must include cross_scale_closure record');
 });
 
 

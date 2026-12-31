@@ -693,7 +693,16 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     y: 0,
   });
   const [stickExpanded, setStickExpanded] = useState(false);
-  const stickPressOriginRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const [miniDragActive, setMiniDragActive] = useState(false);
+  const stickPressOriginRef = useRef<{
+    x: number;
+    y: number;
+    moved: boolean;
+    source: 'mini' | 'pad';
+  } | null>(null);
+  const windowStickCleanupRef = useRef<(() => void) | null>(null);
+  const onJoystickMoveRef = useRef(onJoystickMove);
+  onJoystickMoveRef.current = onJoystickMove;
   const [upHeld, setUpHeld] = useState(false);
   const [downHeld, setDownHeld] = useState(false);
 
@@ -751,16 +760,26 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
       }
       setKnobOffset({ x: dx, y: dy });
       const sample = normalizeStickVector(dx / maxRadius, -dy / maxRadius, 0.06, 1.0);
-      onJoystickMove(sample.x, sample.y);
+      onJoystickMoveRef.current(sample.x, sample.y);
     },
-    [onJoystickMove],
+    [],
   );
 
+  const stopWindowStickListeners = useCallback(() => {
+    if (windowStickCleanupRef.current) {
+      windowStickCleanupRef.current();
+      windowStickCleanupRef.current = null;
+    }
+  }, []);
+
   const releaseStick = useCallback(() => {
+    stopWindowStickListeners();
     activePointerId.current = null;
+    stickPressOriginRef.current = null;
+    setMiniDragActive(false);
     setKnobOffset({ x: 0, y: 0 });
-    onJoystickMove(0, 0);
-  }, [onJoystickMove]);
+    onJoystickMoveRef.current(0, 0);
+  }, [stopWindowStickListeners]);
 
   const releaseLookPad = useCallback(() => {
     lookPointerId.current = null;
@@ -813,23 +832,108 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
       }
       setKnobOffset({ x: dx, y: dy });
       const sample = normalizeStickVector(dx / maxRadius, -dy / maxRadius, 0.06, 1.0);
-      onJoystickMove(sample.x, sample.y);
+      onJoystickMoveRef.current(sample.x, sample.y);
     },
-    [effectiveCompact, onJoystickMove],
+    [effectiveCompact],
   );
 
-  const releaseStickAndMaybeCollapse = useCallback(
-    (wasDrag: boolean) => {
+  const finishStickGesture = useCallback(
+    (collapseOnFinish: boolean) => {
+      stopWindowStickListeners();
       activePointerId.current = null;
       stickPressOriginRef.current = null;
+      setMiniDragActive(false);
       setKnobOffset({ x: 0, y: 0 });
-      onJoystickMove(0, 0);
-      if (wasDrag) {
+      onJoystickMoveRef.current(0, 0);
+      if (collapseOnFinish) {
         setStickExpanded(false);
       }
     },
-    [onJoystickMove],
+    [stopWindowStickListeners],
   );
+
+  const startWindowStickListeners = useCallback(
+    (pointerId: number, source: 'mini' | 'pad') => {
+      stopWindowStickListeners();
+      const handleMove = (ev: PointerEvent) => {
+        if (activePointerId.current !== pointerId || ev.pointerId !== pointerId) return;
+        // Safety release if a mouse button was released outside the iframe/window
+        if (ev.pointerType === 'mouse' && ev.buttons === 0) {
+          finishStickGesture(source === 'mini');
+          return;
+        }
+        const origin = stickPressOriginRef.current;
+        if (!origin) return;
+        if (source === 'mini') {
+          const dist = Math.hypot(ev.clientX - origin.x, ev.clientY - origin.y);
+          if (!origin.moved && dist >= 5) {
+            origin.moved = true;
+            setMiniDragActive(true);
+            setStickExpanded(true);
+          }
+          if (origin.moved) {
+            updateStickFromOrigin(ev.clientX, ev.clientY, origin.x, origin.y);
+          }
+        } else {
+          const dist = Math.hypot(ev.clientX - origin.x, ev.clientY - origin.y);
+          if (!origin.moved && dist >= 3) {
+            origin.moved = true;
+          }
+          updateStickFromClient(ev.clientX, ev.clientY);
+        }
+      };
+      const handleUp = (ev: PointerEvent) => {
+        if (activePointerId.current !== pointerId || ev.pointerId !== pointerId) return;
+        const origin = stickPressOriginRef.current;
+        const wasDrag = origin?.moved ?? false;
+        if (source === 'mini') {
+          finishStickGesture(wasDrag);
+          if (!wasDrag) {
+            setStickExpanded(true);
+          }
+        } else {
+          finishStickGesture(!wasDrag);
+        }
+      };
+      const handleCancel = (ev: PointerEvent) => {
+        if (activePointerId.current !== pointerId || ev.pointerId !== pointerId) return;
+        finishStickGesture(source === 'mini');
+      };
+      const handleBlurOrHide = () => {
+        if (activePointerId.current === null) return;
+        finishStickGesture(source === 'mini');
+      };
+      const handleVisibility = () => {
+        if (document.visibilityState !== 'visible') {
+          handleBlurOrHide();
+        }
+      };
+      window.addEventListener('pointermove', handleMove, { passive: true });
+      window.addEventListener('pointerup', handleUp, { passive: true });
+      window.addEventListener('pointercancel', handleCancel, { passive: true });
+      window.addEventListener('blur', handleBlurOrHide);
+      document.addEventListener('visibilitychange', handleVisibility);
+      windowStickCleanupRef.current = () => {
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', handleUp);
+        window.removeEventListener('pointercancel', handleCancel);
+        window.removeEventListener('blur', handleBlurOrHide);
+        document.removeEventListener('visibilitychange', handleVisibility);
+      };
+    },
+    [finishStickGesture, stopWindowStickListeners, updateStickFromClient, updateStickFromOrigin],
+  );
+
+  useEffect(() => {
+    return () => {
+      stopWindowStickListeners();
+      if (activePointerId.current !== null) {
+        activePointerId.current = null;
+        stickPressOriginRef.current = null;
+        onJoystickMoveRef.current(0, 0);
+      }
+    };
+  }, [stopWindowStickListeners]);
 
   const stickPadSizeClass = effectiveCompact ? 'w-22 h-22' : 'w-28 h-28';
   const clusterEdgeClass = leftHandedLayout
@@ -873,7 +977,8 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
           transformOrigin: leftHandedLayout ? 'bottom right' : 'bottom left',
         }}
       >
-        {!stickExpanded ? (
+        {/* Keep mini button mounted (visually hidden) while an active mini-drag expands so touch/pointer streams are never dropped mid-gesture */}
+        {(!stickExpanded || miniDragActive) && (
           <button
             type="button"
             tabIndex={-1}
@@ -882,6 +987,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
             data-no-context-menu="true"
             data-radial-ignore="true"
             aria-label={`虚拟摇杆 (${stickProfile.shortTag})`}
+            aria-hidden={stickExpanded && miniDragActive ? true : undefined}
             title={`点击展开 / 按住直接拖动摇杆 (${stickProfile.shortTag})，右键/长按调整位置`}
             onPointerDown={(e) => {
               e.stopPropagation();
@@ -889,46 +995,29 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 e.preventDefault();
                 return;
               }
-              if (activePointerId.current !== null) return;
+              if (activePointerId.current !== null) {
+                finishStickGesture(false);
+              }
               activePointerId.current = e.pointerId;
-              stickPressOriginRef.current = { x: e.clientX, y: e.clientY, moved: false };
-              try {
-                e.currentTarget.setPointerCapture(e.pointerId);
-              } catch {
-                // ignore
-              }
+              stickPressOriginRef.current = {
+                x: e.clientX,
+                y: e.clientY,
+                moved: false,
+                source: 'mini',
+              };
+              startWindowStickListeners(e.pointerId, 'mini');
             }}
-            onPointerMove={(e) => {
-              const origin = stickPressOriginRef.current;
-              if (!origin || activePointerId.current !== e.pointerId) return;
-              e.stopPropagation();
-              const dist = Math.hypot(e.clientX - origin.x, e.clientY - origin.y);
-              if (!origin.moved && dist >= 5) {
-                origin.moved = true;
-                setStickExpanded(true);
-              }
-              if (origin.moved) {
-                updateStickFromOrigin(e.clientX, e.clientY, origin.x, origin.y);
-              }
-            }}
-            onPointerUp={(e) => {
-              const origin = stickPressOriginRef.current;
-              if (!origin || activePointerId.current !== e.pointerId) return;
-              e.stopPropagation();
-              const wasDrag = origin.moved;
-              releaseStickAndMaybeCollapse(wasDrag);
-              if (!wasDrag) {
-                setStickExpanded(true);
-              }
-            }}
-            onPointerCancel={() => releaseStickAndMaybeCollapse(true)}
-            onLostPointerCapture={() => releaseStickAndMaybeCollapse(true)}
             style={{ touchAction: 'none', color: stickProfile.accentHex }}
-            className="w-8 h-8 rounded-full border border-white/40 bg-slate-950/45 hover:bg-slate-900/70 flex items-center justify-center cursor-grab active:cursor-grabbing opacity-85 hover:opacity-100 transition-opacity shadow-md"
+            className={`w-8 h-8 rounded-full border border-white/40 bg-slate-950/45 hover:bg-slate-900/70 flex items-center justify-center cursor-grab active:cursor-grabbing shadow-md ${
+              stickExpanded && miniDragActive
+                ? `absolute bottom-0 ${leftHandedLayout ? 'right-0' : 'left-0'} opacity-0 pointer-events-none`
+                : 'opacity-85 hover:opacity-100 transition-opacity'
+            }`}
           >
             <Compass className="w-4 h-4 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] pointer-events-none" />
           </button>
-        ) : (
+        )}
+        {stickExpanded && (
           <div className="relative flex flex-col items-center gap-0.5">
             {/* Compact Camera Mode Badge (shown only while expanded) */}
             <div
@@ -952,44 +1041,30 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                   e.preventDefault();
                   return;
                 }
-                if (activePointerId.current !== null) return;
+                if (activePointerId.current !== null) {
+                  finishStickGesture(false);
+                }
                 activePointerId.current = e.pointerId;
-                stickPressOriginRef.current = { x: e.clientX, y: e.clientY, moved: false };
+                stickPressOriginRef.current = {
+                  x: e.clientX,
+                  y: e.clientY,
+                  moved: false,
+                  source: 'pad',
+                };
                 try {
                   e.currentTarget.setPointerCapture(e.pointerId);
                 } catch {
                   // ignore capture failure
                 }
+                startWindowStickListeners(e.pointerId, 'pad');
                 updateStickFromClient(e.clientX, e.clientY);
-              }}
-              onPointerMove={(e) => {
-                if (activePointerId.current !== e.pointerId) return;
-                e.stopPropagation();
-                if (stickPressOriginRef.current) {
-                  stickPressOriginRef.current.moved = true;
-                }
-                updateStickFromClient(e.clientX, e.clientY);
-              }}
-              onPointerUp={(e) => {
-                if (activePointerId.current !== e.pointerId) return;
-                e.stopPropagation();
-                const wasDrag = stickPressOriginRef.current?.moved ?? false;
-                activePointerId.current = null;
-                stickPressOriginRef.current = null;
-                setKnobOffset({ x: 0, y: 0 });
-                onJoystickMove(0, 0);
-                // Tapping the expanded center collapses back to mini button
-                if (!wasDrag) {
-                  setStickExpanded(false);
-                }
-              }}
-              onPointerCancel={(e) => {
-                if (activePointerId.current !== e.pointerId) return;
-                releaseStick();
               }}
               onLostPointerCapture={(e) => {
                 if (activePointerId.current !== e.pointerId) return;
-                releaseStick();
+                // Only release if the browser isn't still tracking via window listeners
+                if (e.pointerType === 'mouse' && e.buttons === 0) {
+                  releaseStick();
+                }
               }}
               style={{
                 touchAction: 'none',

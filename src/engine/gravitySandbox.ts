@@ -134,9 +134,41 @@ export interface LagrangianBody {
   regime: LagrangeRegimeLabel;
   voxelSeed: number;
   voxelVersion: number;
+  frozen?: boolean;
+  hideOrbit?: boolean;
+  manualParent?: boolean;
   trail: Float32Array;
   trailCount: number;
   trailSampleTimer: number;
+}
+
+export type DebrisBeltStyle = 'rocky' | 'icy' | 'dust' | 'accretion';
+
+export interface DebrisBelt {
+  id: string;
+  name: string;
+  hostBodyId: string | null;
+  innerRadius: number;
+  outerRadius: number;
+  inclinationRad: number;
+  ascendingNodeRad: number;
+  count: number;
+  speedMult: number;
+  style: DebrisBeltStyle;
+  colorHex: string;
+  seed: number;
+}
+
+export interface OrbitApsisMarker {
+  bodyId: string;
+  colorHex: string;
+  periapsisPos: [number, number, number];
+  apoapsisPos: [number, number, number] | null;
+  periapsisDist: number;
+  apoapsisDist: number;
+  eccentricity: number;
+  willEscape: boolean;
+  parentId: string | null;
 }
 
 export interface LagrangianFragment {
@@ -386,6 +418,11 @@ export interface GravitySandboxSnapshot {
   fragmentCount: number;
   selectedBodyId: string | null;
   frame: LockedFrameBasis;
+  primaryOriginLocked: boolean;
+  primaryPos: [number, number, number];
+  primaryVel: [number, number, number];
+  debrisBelts: ReadonlyArray<DebrisBelt>;
+  maxBodies: number;
   rocheFluidDefaultR: number;
   rocheRigidDefaultR: number;
   ledger: ELBoundaryLedger;
@@ -397,6 +434,9 @@ export interface GravitySandboxSnapshot {
 export type GravityScenarioId =
   | 'solar_system'
   | 'binary_stars'
+  | 'ringed_giant_showcase'
+  | 'protoplanetary_disk'
+  | 'black_hole_accretion'
   | 'planetary_collision'
   | 'stellar_endgame'
   | 'binary_moon'
@@ -509,6 +549,70 @@ export const PLANET_ARCHETYPE_PRESETS: Record<PlanetArchetype, PlanetArchetypeMe
   dwarf: { planetType: 'dwarf', label: '矮行星', densityKgM3: 1950, composition: 'icy', radiusPlanetMult: 0.14, massScale: 0.45, defaultTempK: 95, volatileFraction: 0.45, colorHex: '#94a3b8', defaultRing: false, stage: 'frozen_world' },
 };
 
+export type CosmosSnapshotCategory = 'compact' | 'star' | 'planet' | 'minor';
+
+export interface CosmosSnapshotPresetMeta {
+  id: string;
+  label: string;
+  shortLabel: string;
+  category: CosmosSnapshotCategory;
+  kind: BodyKind;
+  composition: BodyComposition;
+  spectralClass?: SpectralClass;
+  planetType?: PlanetArchetype;
+  hasRing?: boolean;
+  defaultRadiusMult: number;
+  defaultMassScale: number;
+  colorHex: string;
+  secondaryHex: string;
+  badgeText: string;
+  visualStyle:
+    | 'black_hole'
+    | 'white_hole'
+    | 'neutron'
+    | 'white_dwarf'
+    | 'star'
+    | 'gas_giant'
+    | 'ringed_giant'
+    | 'ice_giant'
+    | 'ocean'
+    | 'lava'
+    | 'rocky'
+    | 'dwarf'
+    | 'moon'
+    | 'comet'
+    | 'asteroid';
+}
+
+export const COSMOS_SNAPSHOT_PRESETS: ReadonlyArray<CosmosSnapshotPresetMeta> = [
+  // Compact & Exotic Objects
+  { id: 'black_hole', label: '黑洞奇点', shortLabel: '黑洞', category: 'compact', kind: 'singularity', composition: 'exotic', hasRing: true, defaultRadiusMult: 0.34, defaultMassScale: 24.0, colorHex: '#0b0e17', secondaryHex: '#f59e0b', badgeText: 'BH', visualStyle: 'black_hole' },
+  { id: 'neutron_star', label: '中子脉冲星', shortLabel: '中子星', category: 'compact', kind: 'star', composition: 'plasma', spectralClass: 'neutron', defaultRadiusMult: 0.14, defaultMassScale: 1.4, colorHex: '#22d3ee', secondaryHex: '#a5f3fc', badgeText: 'NS', visualStyle: 'neutron' },
+  { id: 'white_dwarf', label: '白矮星致密核', shortLabel: '白矮星', category: 'compact', kind: 'star', composition: 'plasma', spectralClass: 'white_dwarf', defaultRadiusMult: 0.18, defaultMassScale: 1.0, colorHex: '#e0f2fe', secondaryHex: '#7dd3fc', badgeText: 'WD', visualStyle: 'white_dwarf' },
+  { id: 'white_hole', label: '白洞斥力源', shortLabel: '白洞', category: 'compact', kind: 'repulsor', composition: 'exotic', defaultRadiusMult: 0.28, defaultMassScale: 12.0, colorHex: '#06b6d4', secondaryHex: '#e0f2fe', badgeText: 'WH', visualStyle: 'white_hole' },
+  // Stars
+  { id: 'star_O', label: 'O型蓝超巨星', shortLabel: '蓝巨星', category: 'star', kind: 'star', composition: 'plasma', spectralClass: 'O', defaultRadiusMult: 0.72, defaultMassScale: 1.0, colorHex: '#60a5fa', secondaryHex: '#dbeafe', badgeText: 'O', visualStyle: 'star' },
+  { id: 'star_G', label: 'G型类太阳恒星', shortLabel: '黄矮星', category: 'star', kind: 'star', composition: 'plasma', spectralClass: 'G', defaultRadiusMult: 0.44, defaultMassScale: 1.0, colorHex: '#fde047', secondaryHex: '#f97316', badgeText: 'G', visualStyle: 'star' },
+  { id: 'star_K', label: 'K型橙矮星', shortLabel: '橙矮星', category: 'star', kind: 'star', composition: 'plasma', spectralClass: 'K', defaultRadiusMult: 0.36, defaultMassScale: 1.0, colorHex: '#fb923c', secondaryHex: '#fed7aa', badgeText: 'K', visualStyle: 'star' },
+  { id: 'star_M', label: 'M型红矮星', shortLabel: '红矮星', category: 'star', kind: 'star', composition: 'plasma', spectralClass: 'M', defaultRadiusMult: 0.28, defaultMassScale: 1.0, colorHex: '#f43f5e', secondaryHex: '#fda4af', badgeText: 'M', visualStyle: 'star' },
+  // Planets & Giants
+  { id: 'gas_giant', label: '气态巨行星', shortLabel: '气态巨', category: 'planet', kind: 'planet', composition: 'gas', planetType: 'gas_giant', hasRing: false, defaultRadiusMult: 0.48, defaultMassScale: 6.0, colorHex: '#d97706', secondaryHex: '#fde68a', badgeText: 'GG', visualStyle: 'gas_giant' },
+  { id: 'ringed_giant', label: '带环巨行星', shortLabel: '环行星', category: 'planet', kind: 'planet', composition: 'gas', planetType: 'gas_giant', hasRing: true, defaultRadiusMult: 0.46, defaultMassScale: 5.5, colorHex: '#eab308', secondaryHex: '#fef3c7', badgeText: 'RG', visualStyle: 'ringed_giant' },
+  { id: 'ice_giant', label: '冰巨行星', shortLabel: '冰巨星', category: 'planet', kind: 'planet', composition: 'gas', planetType: 'ice_giant', hasRing: true, defaultRadiusMult: 0.36, defaultMassScale: 3.2, colorHex: '#22d3ee', secondaryHex: '#a5f3fc', badgeText: 'IG', visualStyle: 'ice_giant' },
+  { id: 'ocean_world', label: '海洋行星', shortLabel: '海洋星', category: 'planet', kind: 'planet', composition: 'icy', planetType: 'ocean', hasRing: false, defaultRadiusMult: 0.27, defaultMassScale: 1.1, colorHex: '#0284c7', secondaryHex: '#7dd3fc', badgeText: 'OC', visualStyle: 'ocean' },
+  { id: 'lava_world', label: '熔岩炼狱星', shortLabel: '熔岩星', category: 'planet', kind: 'planet', composition: 'iron', planetType: 'lava', hasRing: false, defaultRadiusMult: 0.25, defaultMassScale: 1.2, colorHex: '#ea580c', secondaryHex: '#facc15', badgeText: 'LV', visualStyle: 'lava' },
+  { id: 'rocky_world', label: '岩质类地星', shortLabel: '岩质星', category: 'planet', kind: 'planet', composition: 'silicate', planetType: 'rocky', hasRing: false, defaultRadiusMult: 0.24, defaultMassScale: 1.0, colorHex: '#a16207', secondaryHex: '#d6d3d1', badgeText: 'RK', visualStyle: 'rocky' },
+  { id: 'dwarf_planet', label: '矮行星', shortLabel: '矮行星', category: 'planet', kind: 'planet', composition: 'icy', planetType: 'dwarf', hasRing: false, defaultRadiusMult: 0.14, defaultMassScale: 0.45, colorHex: '#64748b', secondaryHex: '#cbd5e1', badgeText: 'DW', visualStyle: 'dwarf' },
+  // Minor Bodies
+  { id: 'moon_silicate', label: '天然卫星', shortLabel: '卫星', category: 'minor', kind: 'moon', composition: 'silicate', hasRing: false, defaultRadiusMult: 0.15, defaultMassScale: 1.2, colorHex: '#94a3b8', secondaryHex: '#e2e8f0', badgeText: 'MN', visualStyle: 'moon' },
+  { id: 'comet_icy', label: '长周期冰彗星', shortLabel: '冰彗星', category: 'minor', kind: 'comet', composition: 'icy', hasRing: false, defaultRadiusMult: 0.095, defaultMassScale: 0.6, colorHex: '#38bdf8', secondaryHex: '#e0f2fe', badgeText: 'CM', visualStyle: 'comet' },
+  { id: 'asteroid_iron', label: '铁核小行星', shortLabel: '小行星', category: 'minor', kind: 'asteroid', composition: 'iron', hasRing: false, defaultRadiusMult: 0.09, defaultMassScale: 0.5, colorHex: '#78716c', secondaryHex: '#d6d3d1', badgeText: 'AS', visualStyle: 'asteroid' },
+];
+
+export const COSMOS_SNAPSHOT_PRESET_MAP: Record<string, CosmosSnapshotPresetMeta> = Object.fromEntries(
+  COSMOS_SNAPSHOT_PRESETS.map((p) => [p.id, p]),
+);
+
 const COMPOSITION_PROPS: Record<
   BodyComposition,
   {
@@ -577,8 +681,9 @@ const MATERIAL_DENSITY_KG_M3: Record<MaterialId, number> = {
 const BASELINE_PLANET_KG = 5.972e24;
 const DEFAULT_PLANET_DENSITY = 5515;
 const TRAIL_MAX_POINTS = 128;
-const MAX_BODIES = 48;
-const MAX_FRAGMENTS = 512;
+export const MAX_GRAVITY_BODIES = 128;
+const MAX_BODIES = MAX_GRAVITY_BODIES;
+const MAX_FRAGMENTS = 768;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -667,10 +772,19 @@ export class GravitySandboxEngine {
   public systemName = 'TerraSphere 原初星系';
   public bodies: LagrangianBody[] = [];
   public fragments: LagrangianFragment[] = [];
+  public debrisBelts: DebrisBelt[] = [];
   public selectedBodyId: string | null = null;
   public lockedFrameBodyId: string | null = null;
   public frameLockCorotating = false;
+  // Original Primary Planet (TerraSphere) inertial kinematics & origin-lock flag
+  public primaryOriginLocked = true;
+  public primaryPos: [number, number, number] = [0, 0, 0];
+  public primaryVel: [number, number, number] = [0, 0, 0];
+  public primaryTrail: Float32Array = new Float32Array(TRAIL_MAX_POINTS * 3);
+  public primaryTrailCount = 0;
+  private primaryTrailTimer = 0;
   private nextBodySeq = 1;
+  private nextBeltSeq = 1;
   private nextEventSeq = 1;
   public simTimeSec = 0;
 
@@ -1250,6 +1364,9 @@ export class GravitySandboxEngine {
     const scenarioNames: Record<GravityScenarioId, string> = {
       solar_system: '天枢 G2V 太阳系',
       binary_stars: '双星共振 · 环双星系',
+      ringed_giant_showcase: '带环巨行星卫星群',
+      protoplanetary_disk: '原行星星云涡旋盘',
+      black_hole_accretion: '黑洞吸积系统 · 高偏心掠星',
       planetary_collision: '忒伊亚原行星碰撞场',
       stellar_endgame: '蓝超巨星 · 终极演化纪元',
       binary_moon: '双天然卫星共振系',
@@ -1587,6 +1704,278 @@ export class GravitySandboxEngine {
         radius: R0 * 0.09,
         massScale: 0.8,
       });
+    } else if (scenario === 'ringed_giant_showcase') {
+      this.primaryOriginLocked = false;
+      const g1R = R0 * 24;
+      const vG1 = computeCircularSpeed(this.planetMu, g1R);
+      const giant1 = this.launchBody({
+        name: '萨图努斯 · 黄金环星',
+        kind: 'planet',
+        planetType: 'gas_giant',
+        hasRing: true,
+        x: g1R,
+        y: R0 * 0.8,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: -vG1,
+        radius: R0 * 0.85,
+        massScale: 9.5,
+      });
+      this.addDebrisBelt({
+        name: '黄金主冰环',
+        hostBodyId: giant1.id,
+        innerRadius: giant1.radius * 1.65,
+        outerRadius: giant1.radius * 3.8,
+        inclinationRad: 0.24,
+        ascendingNodeRad: 0.4,
+        count: 340,
+        speedMult: 1.0,
+        style: 'icy',
+        colorHex: '#fde68a',
+      });
+      for (let m = 0; m < 3; m++) {
+        const mr = giant1.radius * (4.4 + m * 2.1);
+        const vm = computeCircularSpeed(giant1.mu, mr);
+        const ang = m * 2.1;
+        this.launchBody({
+          name: `环星卫-${m + 1}`,
+          kind: 'moon',
+          composition: m % 2 === 0 ? 'icy' : 'silicate',
+          x: giant1.x + Math.cos(ang) * mr,
+          y: giant1.y + (m - 1) * R0 * 0.35,
+          z: giant1.z + Math.sin(ang) * mr,
+          vx: giant1.vx - Math.sin(ang) * vm,
+          vy: giant1.vy,
+          vz: giant1.vz + Math.cos(ang) * vm,
+          radius: R0 * (0.14 + (m === 1 ? 0.05 : 0)),
+          massScale: 1.4,
+          orbitalParentId: giant1.id,
+        });
+      }
+
+      const g2R = R0 * 36;
+      const vG2 = computeCircularSpeed(this.planetMu, g2R);
+      const giant2 = this.launchBody({
+        name: '波塞冬 · 青冰巨星',
+        kind: 'planet',
+        planetType: 'ice_giant',
+        hasRing: true,
+        x: -g2R * 0.82,
+        y: -R0 * 1.2,
+        z: g2R * 0.57,
+        vx: -vG2 * 0.57,
+        vy: 0,
+        vz: -vG2 * 0.82,
+        radius: R0 * 0.62,
+        massScale: 5.2,
+      });
+      this.addDebrisBelt({
+        name: '青冰碎屑环',
+        hostBodyId: giant2.id,
+        innerRadius: giant2.radius * 1.75,
+        outerRadius: giant2.radius * 3.4,
+        inclinationRad: 0.48,
+        ascendingNodeRad: 1.2,
+        count: 260,
+        speedMult: 0.95,
+        style: 'icy',
+        colorHex: '#67e8f9',
+      });
+      this.addDebrisBelt({
+        name: '外围柯伊伯带',
+        hostBodyId: null,
+        innerRadius: R0 * 44,
+        outerRadius: R0 * 58,
+        inclinationRad: 0.08,
+        ascendingNodeRad: 0.1,
+        count: 420,
+        speedMult: 0.85,
+        style: 'dust',
+        colorHex: '#93c5fd',
+      });
+      this.selectedBodyId = giant1.id;
+    } else if (scenario === 'protoplanetary_disk') {
+      this.primaryOriginLocked = false;
+      const sunR = R0 * 38;
+      const sunMu = this.planetMu * SPECTRAL_CLASS_PRESETS.F.muPlanetMult;
+      const vSun = computeCircularSpeed(this.planetMu + sunMu, sunR);
+      const sun = this.launchBody({
+        name: '新生恒星 · 黎明F5',
+        kind: 'star',
+        spectralClass: 'F',
+        x: sunR,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: -vSun,
+      });
+      this.addDebrisBelt({
+        name: '内热尘埃盘',
+        hostBodyId: sun.id,
+        innerRadius: R0 * 6,
+        outerRadius: R0 * 18,
+        inclinationRad: 0.04,
+        ascendingNodeRad: 0,
+        count: 460,
+        speedMult: 1.2,
+        style: 'accretion',
+        colorHex: '#fb923c',
+      });
+      this.addDebrisBelt({
+        name: '外围星云冰盘',
+        hostBodyId: sun.id,
+        innerRadius: R0 * 20,
+        outerRadius: R0 * 46,
+        inclinationRad: 0.09,
+        ascendingNodeRad: 0.8,
+        count: 580,
+        speedMult: 0.85,
+        style: 'dust',
+        colorHex: '#38bdf8',
+      });
+      const protoTypes: PlanetArchetype[] = ['lava', 'rocky', 'ocean', 'gas_giant', 'ice_giant'];
+      for (let i = 0; i < protoTypes.length; i++) {
+        const pr = R0 * (10 + i * 7.2);
+        const vp = computeCircularSpeed(sun.mu, pr);
+        const ang = i * 1.45;
+        this.launchBody({
+          name: `原行星胚胎-${i + 1}`,
+          kind: 'planet',
+          planetType: protoTypes[i],
+          hasRing: protoTypes[i] === 'gas_giant' || protoTypes[i] === 'ice_giant',
+          x: sun.x + Math.cos(ang) * pr,
+          y: sun.y + ((i % 2) * 2 - 1) * R0 * 0.4,
+          z: sun.z + Math.sin(ang) * pr,
+          vx: sun.vx - Math.sin(ang) * vp,
+          vy: sun.vy,
+          vz: sun.vz + Math.cos(ang) * vp,
+          orbitalParentId: sun.id,
+        });
+      }
+      this.selectedBodyId = sun.id;
+    } else if (scenario === 'black_hole_accretion') {
+      this.primaryOriginLocked = false;
+      const bhDist = R0 * 42;
+      const bhMu = this.planetMu * 95;
+      const vBh = computeCircularSpeed(this.planetMu + bhMu, bhDist);
+      const bh = this.launchBody({
+        name: '卡冈图雅 · 黑洞奇点',
+        kind: 'singularity',
+        composition: 'exotic',
+        hasRing: true,
+        x: bhDist,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: -vBh,
+        radius: R0 * 0.92,
+        muOverride: bhMu,
+      });
+      this.addDebrisBelt({
+        name: '炽热吸积内盘',
+        hostBodyId: bh.id,
+        innerRadius: bh.radius * 2.2,
+        outerRadius: R0 * 14,
+        inclinationRad: 0.16,
+        ascendingNodeRad: 0.3,
+        count: 600,
+        speedMult: 1.55,
+        style: 'accretion',
+        colorHex: '#f59e0b',
+      });
+      this.addDebrisBelt({
+        name: '引力透镜外尘环',
+        hostBodyId: bh.id,
+        innerRadius: R0 * 16,
+        outerRadius: R0 * 30,
+        inclinationRad: 0.22,
+        ascendingNodeRad: 1.5,
+        count: 380,
+        speedMult: 1.0,
+        style: 'dust',
+        colorHex: '#818cf8',
+      });
+      const kOrb = R0 * 19;
+      const vK = computeCircularSpeed(bh.mu, kOrb);
+      this.launchBody({
+        name: '吸积伴星 · 橙矮K',
+        kind: 'star',
+        spectralClass: 'K',
+        x: bh.x - kOrb,
+        y: bh.y + R0 * 2.4,
+        z: bh.z,
+        vx: bh.vx,
+        vy: bh.vy + vK * 0.1,
+        vz: bh.vz + vK * 0.92,
+        orbitalParentId: bh.id,
+      });
+      const nsOrb = R0 * 27;
+      const vNs = computeCircularSpeed(bh.mu, nsOrb);
+      this.launchBody({
+        name: '高偏心脉冲星',
+        kind: 'star',
+        spectralClass: 'neutron',
+        x: bh.x,
+        y: bh.y - R0 * 3.0,
+        z: bh.z + nsOrb,
+        vx: bh.vx + vNs * 0.84,
+        vy: bh.vy - vNs * 0.12,
+        vz: bh.vz,
+        orbitalParentId: bh.id,
+      });
+      this.selectedBodyId = bh.id;
+    }
+
+    // Add lush default debris belts to classic star-system presets
+    if (scenario === 'solar_system') {
+      this.primaryOriginLocked = false;
+      const sun = this.bodies.find((b) => b.kind === 'star');
+      if (sun) {
+        this.addDebrisBelt({
+          name: '主小行星带',
+          hostBodyId: sun.id,
+          innerRadius: R0 * 18.5,
+          outerRadius: R0 * 22.8,
+          inclinationRad: 0.05,
+          ascendingNodeRad: 0.2,
+          count: 420,
+          speedMult: 1.0,
+          style: 'rocky',
+          colorHex: '#a8a29e',
+        });
+        this.addDebrisBelt({
+          name: '外太阳系冰晶带',
+          hostBodyId: sun.id,
+          innerRadius: R0 * 36,
+          outerRadius: R0 * 48,
+          inclinationRad: 0.08,
+          ascendingNodeRad: 1.1,
+          count: 380,
+          speedMult: 0.85,
+          style: 'icy',
+          colorHex: '#7dd3fc',
+        });
+      }
+    } else if (scenario === 'binary_stars') {
+      this.primaryOriginLocked = false;
+      const starA = this.bodies.find((b) => b.kind === 'star');
+      if (starA) {
+        this.addDebrisBelt({
+          name: '环双星原行星盘',
+          hostBodyId: starA.id,
+          innerRadius: R0 * 28,
+          outerRadius: R0 * 42,
+          inclinationRad: 0.07,
+          ascendingNodeRad: 0.5,
+          count: 460,
+          speedMult: 0.92,
+          style: 'dust',
+          colorHex: '#fbbf24',
+        });
+      }
     }
 
     this.synodicDirty = true;
@@ -1913,8 +2302,13 @@ export class GravitySandboxEngine {
     this.systemName = '自由深空沙盘';
     this.bodies = [];
     this.fragments = [];
+    this.debrisBelts = [];
     this.selectedBodyId = null;
     this.lockedFrameBodyId = null;
+    this.primaryPos = [0, 0, 0];
+    this.primaryVel = [0, 0, 0];
+    this.primaryTrailCount = 0;
+    this.primaryTrailTimer = 0;
     this.recentEvents = [];
     this.telemetryHistory = [];
     this.historySampleTimer = 0;
@@ -1929,10 +2323,391 @@ export class GravitySandboxEngine {
     this.synodicDirty = true;
   }
 
+  public setPrimaryOriginLocked(locked: boolean, resetToOrigin = false): void {
+    this.primaryOriginLocked = locked;
+    if (locked) {
+      this.primaryVel = [0, 0, 0];
+      if (resetToOrigin) {
+        const dx = this.primaryPos[0];
+        const dy = this.primaryPos[1];
+        const dz = this.primaryPos[2];
+        if (Math.hypot(dx, dy, dz) > 1e-4) {
+          this.primaryPos = [0, 0, 0];
+          this.primaryTrailCount = 0;
+        }
+      }
+    }
+    this.synodicDirty = true;
+  }
+
+  public dragPrimaryPlanet(dx: number, dy: number, dz: number, moveWithChildren = false): void {
+    if (this.primaryOriginLocked) return;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return;
+    this.primaryPos[0] += dx;
+    this.primaryPos[1] += dy;
+    this.primaryPos[2] += dz;
+    // All external bodies live in TerraSphere-relative coords, so shifting TerraSphere by +d
+    // shifts every non-child body by -d in TerraSphere's local frame.
+    for (const b of this.bodies) {
+      const isDirectChild = b.orbitalParentId === null && moveWithChildren && b.kind === 'moon';
+      if (isDirectChild) continue;
+      b.x -= dx;
+      b.y -= dy;
+      b.z -= dz;
+      // Keep existing trails aligned in inertial space
+      for (let k = 0; k < b.trailCount; k++) {
+        b.trail[k * 3] -= dx;
+        b.trail[k * 3 + 1] -= dy;
+        b.trail[k * 3 + 2] -= dz;
+      }
+    }
+    this.synodicDirty = true;
+  }
+
+  public addDebrisBelt(opts: Omit<DebrisBelt, 'id' | 'seed'> & { seed?: number }): DebrisBelt {
+    const id = `belt_${this.nextBeltSeq++}`;
+    const belt: DebrisBelt = {
+      ...opts,
+      id,
+      count: clamp(Math.round(opts.count), 40, 800),
+      innerRadius: Math.max(0.4, opts.innerRadius),
+      outerRadius: Math.max(opts.innerRadius + 0.5, opts.outerRadius),
+      seed: opts.seed ?? ((this.nextBeltSeq * 1103515245 + 12345) >>> 0),
+    };
+    this.debrisBelts.push(belt);
+    return belt;
+  }
+
+  public removeDebrisBelt(id: string): boolean {
+    const idx = this.debrisBelts.findIndex((b) => b.id === id);
+    if (idx < 0) return false;
+    this.debrisBelts.splice(idx, 1);
+    return true;
+  }
+
+  public clearDebrisBelts(): void {
+    this.debrisBelts = [];
+  }
+
+  public setBodyParent(id: string, parentId: string | null): boolean {
+    if (parentId === id) return false;
+    const b = this.bodies.find((item) => item.id === id);
+    if (!b) return false;
+    if (parentId !== null && !this.bodies.some((item) => item.id === parentId)) return false;
+    b.orbitalParentId = parentId;
+    b.manualParent = true;
+    this.recomputeBodyOrbitalTelemetry(b);
+    this.synodicDirty = true;
+    return true;
+  }
+
+  public duplicateBody(id: string): LagrangianBody | null {
+    const src = this.bodies.find((item) => item.id === id);
+    if (!src) return null;
+    const offset = Math.max(src.radius * 3.2, this.gravityParams.referenceRadius * 1.4);
+    const clone = this.launchBody({
+      name: `${src.name} 副本`,
+      kind: src.kind,
+      composition: src.composition,
+      spectralClass: src.spectralClass,
+      planetType: src.planetType,
+      hasRing: src.hasRing,
+      x: src.x + offset,
+      y: src.y,
+      z: src.z + offset * 0.4,
+      vx: src.vx,
+      vy: src.vy,
+      vz: src.vz,
+      radius: src.radius,
+      muOverride: src.mu,
+      fuelFraction: src.fuelFraction,
+      orbitalParentId: src.orbitalParentId,
+    });
+    clone.spinRateRadS = src.spinRateRadS;
+    clone.colorHex = src.colorHex;
+    clone.manualParent = src.manualParent;
+    return clone;
+  }
+
+  public toggleBodyFrozen(id: string): boolean {
+    const b = this.bodies.find((item) => item.id === id);
+    if (!b) return false;
+    b.frozen = !b.frozen;
+    if (b.frozen) {
+      b.vx = 0;
+      b.vy = 0;
+      b.vz = 0;
+    }
+    return b.frozen;
+  }
+
+  public toggleBodyOrbitVisibility(id: string): boolean {
+    const b = this.bodies.find((item) => item.id === id);
+    if (!b) return false;
+    b.hideOrbit = !b.hideOrbit;
+    return !b.hideOrbit;
+  }
+
+  public computeCircularVelocityVector(
+    px: number,
+    py: number,
+    pz: number,
+    parentId?: string | null,
+  ): { vx: number; vy: number; vz: number; vCirc: number; parentId: string | null; parentName: string; parentMu: number; dist: number } {
+    const dom = parentId
+      ? (() => {
+          const p = this.bodies.find((b) => b.id === parentId);
+          if (!p) return null;
+          return {
+            id: p.id,
+            name: p.name,
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            vx: p.vx,
+            vy: p.vy,
+            vz: p.vz,
+            mu: Math.max(1e-4, Math.abs(p.mu)),
+          };
+        })()
+      : (() => {
+          const d = this.getDominantAttractorForPoint(px, py, pz);
+          if (d.parentBody) {
+            const p = d.parentBody;
+            return { id: p.id, name: p.name, x: p.x, y: p.y, z: p.z, vx: p.vx, vy: p.vy, vz: p.vz, mu: Math.max(1e-4, d.mu) };
+          }
+          return { id: null, name: 'TerraSphere', x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mu: this.planetMu };
+        })();
+
+    const src = dom ?? { id: null, name: 'TerraSphere', x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mu: this.planetMu };
+    const rx = px - src.x;
+    const ry = py - src.y;
+    const rz = pz - src.z;
+    const dist = Math.max(this.gravityParams.referenceRadius * 0.4, Math.hypot(rx, ry, rz));
+    const vCirc = computeCircularSpeed(src.mu, dist);
+    // Prograde tangent vector around Y up
+    let tx = -rz;
+    let tz = rx;
+    const tLen = Math.hypot(tx, tz);
+    if (tLen < 1e-4) {
+      tx = 0;
+      tz = -1;
+    } else {
+      tx /= tLen;
+      tz /= tLen;
+    }
+    return {
+      vx: src.vx + tx * vCirc,
+      vy: src.vy,
+      vz: src.vz + tz * vCirc,
+      vCirc,
+      parentId: src.id,
+      parentName: src.name,
+      parentMu: src.mu,
+      dist,
+    };
+  }
+
+  public spawnFormationBelt(
+    hostBodyId: string | null,
+    innerR: number,
+    outerR: number,
+    count = 320,
+    style: DebrisBeltStyle = 'rocky',
+    inclinationDeg = 4,
+  ): DebrisBelt {
+    const colorMap: Record<DebrisBeltStyle, string> = {
+      rocky: '#a8a29e',
+      icy: '#7dd3fc',
+      dust: '#93c5fd',
+      accretion: '#f59e0b',
+    };
+    const labelMap: Record<DebrisBeltStyle, string> = {
+      rocky: '小行星带',
+      icy: '冰晶环带',
+      dust: '星尘星云环',
+      accretion: '炽热吸积盘',
+    };
+    return this.addDebrisBelt({
+      name: `${labelMap[style]}-${this.nextBeltSeq}`,
+      hostBodyId,
+      innerRadius: innerR,
+      outerRadius: outerR,
+      inclinationRad: (inclinationDeg * Math.PI) / 180,
+      ascendingNodeRad: Math.random() * Math.PI * 2,
+      count,
+      speedMult: style === 'accretion' ? 1.35 : 1.0,
+      style,
+      colorHex: colorMap[style],
+    });
+  }
+
+  public spawnFormationConcentric(
+    hostBodyId: string | null,
+    tierCount = 4,
+    baseRadius?: number,
+    spacingRatio = 1.48,
+    withMoons = true,
+  ): number {
+    const R0 = this.gravityParams.referenceRadius;
+    const host = hostBodyId ? this.bodies.find((b) => b.id === hostBodyId) ?? null : null;
+    const hx = host ? host.x : 0;
+    const hy = host ? host.y : 0;
+    const hz = host ? host.z : 0;
+    const hvx = host ? host.vx : 0;
+    const hvy = host ? host.vy : 0;
+    const hvz = host ? host.vz : 0;
+    const hMu = host ? Math.max(1e-3, Math.abs(host.mu)) : this.planetMu;
+    const archetypes: PlanetArchetype[] = ['rocky', 'ocean', 'gas_giant', 'ice_giant', 'lava', 'dwarf'];
+    let curR = baseRadius ?? (host ? Math.max(host.radius * 4.5, R0 * 8) : R0 * 4.2);
+    let spawned = 0;
+    for (let i = 0; i < clamp(tierCount, 1, 8); i++) {
+      const ang = i * 2.39996 + Math.random() * 0.4;
+      const vp = computeCircularSpeed(hMu, curR);
+      const pt = archetypes[i % archetypes.length];
+      const planet = this.launchBody({
+        name: `${PLANET_ARCHETYPE_PRESETS[pt].label.slice(0, 4)}-${this.nextBodySeq}`,
+        kind: host && host.kind === 'planet' ? 'moon' : 'planet',
+        planetType: host && host.kind === 'planet' ? undefined : pt,
+        composition: PLANET_ARCHETYPE_PRESETS[pt].composition,
+        hasRing: pt === 'gas_giant' || pt === 'ice_giant',
+        x: hx + Math.cos(ang) * curR,
+        y: hy + (Math.random() - 0.5) * curR * 0.06,
+        z: hz + Math.sin(ang) * curR,
+        vx: hvx - Math.sin(ang) * vp,
+        vy: hvy,
+        vz: hvz + Math.cos(ang) * vp,
+        orbitalParentId: host ? host.id : null,
+      });
+      spawned++;
+      if (withMoons && (pt === 'gas_giant' || pt === 'ice_giant' || pt === 'ocean')) {
+        const mr = Math.max(planet.radius * 2.6, R0 * 1.1);
+        const vm = computeCircularSpeed(Math.max(1e-4, planet.mu), mr);
+        const mAng = ang + 1.2;
+        this.launchBody({
+          name: `卫星-${this.nextBodySeq}`,
+          kind: 'moon',
+          composition: 'icy',
+          x: planet.x + Math.cos(mAng) * mr,
+          y: planet.y,
+          z: planet.z + Math.sin(mAng) * mr,
+          vx: planet.vx - Math.sin(mAng) * vm,
+          vy: planet.vy,
+          vz: planet.vz + Math.cos(mAng) * vm,
+          radius: Math.max(R0 * 0.075, planet.radius * 0.24),
+          massScale: 0.9,
+          orbitalParentId: planet.id,
+        });
+        spawned++;
+      }
+      curR *= clamp(spacingRatio, 1.18, 2.2);
+    }
+    return spawned;
+  }
+
+  public spawnFormationSpiral(
+    hostBodyId: string | null,
+    armCount = 2,
+    radius?: number,
+    bodyCount = 12,
+  ): number {
+    const R0 = this.gravityParams.referenceRadius;
+    const host = hostBodyId ? this.bodies.find((b) => b.id === hostBodyId) ?? null : null;
+    const hx = host ? host.x : 0;
+    const hy = host ? host.y : 0;
+    const hz = host ? host.z : 0;
+    const hvx = host ? host.vx : 0;
+    const hvy = host ? host.vy : 0;
+    const hvz = host ? host.vz : 0;
+    const hMu = host ? Math.max(1e-3, Math.abs(host.mu)) : this.planetMu;
+    const maxR = radius ?? (host ? Math.max(host.radius * 18, R0 * 28) : R0 * 22);
+    const minR = host ? Math.max(host.radius * 3.2, R0 * 4.5) : R0 * 3.2;
+    const total = clamp(Math.round(bodyCount), 4, 24);
+    for (let i = 0; i < total; i++) {
+      const arm = i % clamp(armCount, 1, 5);
+      const t = (i + 0.5) / total;
+      const r = minR + (maxR - minR) * Math.sqrt(t);
+      const ang = (arm / Math.max(1, armCount)) * Math.PI * 2 + t * Math.PI * 2.4;
+      const v = computeCircularSpeed(hMu, r);
+      const isComet = i % 4 === 0;
+      this.launchBody({
+        name: `${isComet ? '旋臂冰彗' : '旋臂星子'}-${this.nextBodySeq}`,
+        kind: isComet ? 'comet' : 'planetesimal',
+        composition: isComet ? 'icy' : i % 3 === 0 ? 'iron' : 'silicate',
+        x: hx + Math.cos(ang) * r,
+        y: hy + (Math.random() - 0.5) * maxR * 0.04,
+        z: hz + Math.sin(ang) * r,
+        vx: hvx - Math.sin(ang) * v,
+        vy: hvy,
+        vz: hvz + Math.cos(ang) * v,
+        radius: R0 * (0.08 + (i % 3) * 0.025),
+        massScale: 0.65,
+        orbitalParentId: host ? host.id : null,
+      });
+    }
+    return total;
+  }
+
+  public spawnFormationTrojans(targetBodyId: string): number {
+    const target = this.bodies.find((b) => b.id === targetBodyId);
+    if (!target) return 0;
+    const parent = target.orbitalParentId
+      ? this.bodies.find((b) => b.id === target.orbitalParentId) ?? null
+      : null;
+    const px = parent ? parent.x : 0;
+    const py = parent ? parent.y : 0;
+    const pz = parent ? parent.z : 0;
+    const pvx = parent ? parent.vx : 0;
+    const pvy = parent ? parent.vy : 0;
+    const pvz = parent ? parent.vz : 0;
+    const rx = target.x - px;
+    const rz = target.z - pz;
+    const rDist = Math.hypot(rx, rz);
+    if (rDist < 1e-3) return 0;
+    const baseAng = Math.atan2(rz, rx);
+    const rvx = target.vx - pvx;
+    const rvz = target.vz - pvz;
+    const speed = Math.hypot(rvx, rvz);
+    const sign = rx * rvz - rz * rvx >= 0 ? 1 : -1;
+    let count = 0;
+    for (const [label, offset] of [['L4', Math.PI / 3], ['L5', -Math.PI / 3]] as const) {
+      const ang = baseAng + sign * offset;
+      const nx = px + Math.cos(ang) * rDist;
+      const nz = pz + Math.sin(ang) * rDist;
+      const tvx = pvx - Math.sin(ang) * speed * sign;
+      const tvz = pvz + Math.cos(ang) * speed * sign;
+      this.launchBody({
+        name: `${target.name.slice(0, 6)}·${label}特洛伊`,
+        kind: 'asteroid',
+        composition: label === 'L4' ? 'silicate' : 'icy',
+        x: nx,
+        y: target.y,
+        z: nz,
+        vx: tvx,
+        vy: pvy,
+        vz: tvz,
+        radius: Math.max(this.gravityParams.referenceRadius * 0.085, target.radius * 0.36),
+        massScale: 0.45,
+        orbitalParentId: target.orbitalParentId,
+      });
+      count++;
+    }
+    return count;
+  }
+
   public removeBody(id: string): boolean {
     const idx = this.bodies.findIndex((b) => b.id === id);
     if (idx < 0) return false;
     this.bodies.splice(idx, 1);
+    for (const b of this.bodies) {
+      if (b.orbitalParentId === id) {
+        b.orbitalParentId = null;
+        b.manualParent = false;
+      }
+    }
+    for (const belt of this.debrisBelts) {
+      if (belt.hostBodyId === id) belt.hostBodyId = null;
+    }
     if (this.selectedBodyId === id) {
       this.selectedBodyId = this.bodies[0]?.id ?? null;
     }
@@ -2873,6 +3648,13 @@ export class GravitySandboxEngine {
         // Drift positions
         for (let i = 0; i < nB; i++) {
           const b = this.bodies[i];
+          if (b.frozen) {
+            b.vx = 0;
+            b.vy = 0;
+            b.vz = 0;
+            b.spinAngleRad += b.spinRateRadS * h;
+            continue;
+          }
           b.x += b.vx * h + 0.5 * ax0[i] * h * h;
           b.y += b.vy * h + 0.5 * ay0[i] * h * h;
           b.z += b.vz * h + 0.5 * az0[i] * h * h;
@@ -2881,9 +3663,39 @@ export class GravitySandboxEngine {
         }
 
         const ind1 = this.computePlanetIndirectAccel();
+        // Integrate primary planet (TerraSphere) inertial trajectory when origin is unlocked
+        if (!this.primaryOriginLocked) {
+          const pax = -0.5 * (ind0[0] + ind1[0]);
+          const pay = -0.5 * (ind0[1] + ind1[1]);
+          const paz = -0.5 * (ind0[2] + ind1[2]);
+          this.primaryVel[0] += pax * h;
+          this.primaryVel[1] += pay * h;
+          this.primaryVel[2] += paz * h;
+          this.primaryPos[0] += this.primaryVel[0] * h;
+          this.primaryPos[1] += this.primaryVel[1] * h;
+          this.primaryPos[2] += this.primaryVel[2] * h;
+          this.primaryTrailTimer += h;
+          if (this.primaryTrailTimer >= 0.08) {
+            this.primaryTrailTimer = 0;
+            if (this.primaryTrailCount < TRAIL_MAX_POINTS) {
+              const p3 = this.primaryTrailCount * 3;
+              this.primaryTrail[p3] = this.primaryPos[0];
+              this.primaryTrail[p3 + 1] = this.primaryPos[1];
+              this.primaryTrail[p3 + 2] = this.primaryPos[2];
+              this.primaryTrailCount++;
+            } else {
+              this.primaryTrail.copyWithin(0, 3);
+              const p3 = (TRAIL_MAX_POINTS - 1) * 3;
+              this.primaryTrail[p3] = this.primaryPos[0];
+              this.primaryTrail[p3 + 1] = this.primaryPos[1];
+              this.primaryTrail[p3 + 2] = this.primaryPos[2];
+            }
+          }
+        }
         // Second half-kick accelerations + E -> L atmospheric drag & ablation
         for (let i = 0; i < nB; i++) {
           const b = this.bodies[i];
+          if (b.frozen) continue;
           const field = this.evaluateEulerianField(b.x, b.y, b.z, b.id, this._sampleOut);
           b.vx += 0.5 * (ax0[i] + field.gx + ind1[0]) * h;
           b.vy += 0.5 * (ay0[i] + field.gy + ind1[1]) * h;
@@ -4656,6 +5468,7 @@ export class GravitySandboxEngine {
     let ptr = 0;
 
     for (const b of this.bodies) {
+      if (b.hideOrbit) continue;
       if (b.kind === 'repulsor') continue;
       if (b.orbitalEnergy >= -1e-6 || !Number.isFinite(b.semiMajorAxis)) continue;
       if (b.eccentricity >= 0.98 || b.semiMajorAxis <= 1e-3) continue;
@@ -4835,6 +5648,11 @@ export class GravitySandboxEngine {
       fragmentCount: this.fragments.length,
       selectedBodyId: this.selectedBodyId,
       frame: this.getLockedFrameBasis(),
+      primaryOriginLocked: this.primaryOriginLocked,
+      primaryPos: [...this.primaryPos] as [number, number, number],
+      primaryVel: [...this.primaryVel] as [number, number, number],
+      debrisBelts: this.debrisBelts.slice(),
+      maxBodies: MAX_BODIES,
       rocheFluidDefaultR: rocheDef.fluidRocheR,
       rocheRigidDefaultR: rocheDef.rigidRocheR,
       ledger: this.getLedger(),
@@ -4842,6 +5660,58 @@ export class GravitySandboxEngine {
       synodic,
       history: this.telemetryHistory.slice(),
     };
+  }
+
+  public computeOrbitApsides(): OrbitApsisMarker[] {
+    const out: OrbitApsisMarker[] = [];
+    for (const b of this.bodies) {
+      if (b.hideOrbit || b.kind === 'repulsor') continue;
+      if (b.orbitalEnergy >= -1e-6 || !Number.isFinite(b.semiMajorAxis)) continue;
+      if (b.eccentricity >= 0.98 || b.semiMajorAxis <= 1e-3) continue;
+      const parent = b.orbitalParentId
+        ? this.bodies.find((p) => p.id === b.orbitalParentId) ?? null
+        : null;
+      const cx = parent ? parent.x : 0;
+      const cy = parent ? parent.y : 0;
+      const cz = parent ? parent.z : 0;
+      const rx = b.x - cx;
+      const ry = b.y - cy;
+      const rz = b.z - cz;
+      const r = Math.hypot(rx, ry, rz);
+      if (r < 1e-4) continue;
+      const vx = parent ? b.vx - parent.vx : b.vx;
+      const vy = parent ? b.vy - parent.vy : b.vy;
+      const vz = parent ? b.vz - parent.vz : b.vz;
+      const effMu = parent ? parent.mu + Math.max(0, b.mu) : this.planetMu + (b.kind === 'star' ? b.mu : 0);
+      if (effMu <= 1e-6) continue;
+      const hx = ry * vz - rz * vy;
+      const hy = rz * vx - rx * vz;
+      const hz = rx * vy - ry * vx;
+      const vxhX = vy * hz - vz * hy;
+      const vxhY = vz * hx - vx * hz;
+      const vxhZ = vx * hy - vy * hx;
+      const ex = vxhX / effMu - rx / r;
+      const ey = vxhY / effMu - ry / r;
+      const ez = vxhZ / effMu - rz / r;
+      const eLen = Math.hypot(ex, ey, ez);
+      const px = eLen > 1e-4 ? ex / eLen : rx / r;
+      const py = eLen > 1e-4 ? ey / eLen : ry / r;
+      const pz = eLen > 1e-4 ? ez / eLen : rz / r;
+      const pe = Math.max(0.01, b.semiMajorAxis * (1 - clamp(b.eccentricity, 0, 0.96)));
+      const ap = b.semiMajorAxis * (1 + clamp(b.eccentricity, 0, 0.96));
+      out.push({
+        bodyId: b.id,
+        colorHex: b.colorHex,
+        periapsisPos: [cx + px * pe, cy + py * pe, cz + pz * pe],
+        apoapsisPos: [cx - px * ap, cy - py * ap, cz - pz * ap],
+        periapsisDist: pe,
+        apoapsisDist: ap,
+        eccentricity: b.eccentricity,
+        willEscape: false,
+        parentId: b.orbitalParentId,
+      });
+    }
+    return out;
   }
 
   public getBodyColorRgb(

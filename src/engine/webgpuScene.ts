@@ -4,6 +4,7 @@ import {
   Fn,
   abs,
   attribute,
+  cameraPosition,
   cameraWorldMatrix,
   clamp as tslClamp,
   color,
@@ -23,6 +24,7 @@ import {
   normalLocal,
   normalView,
   normalWorld,
+  normalize,
   output,
   pass,
   positionLocal,
@@ -272,6 +274,22 @@ import {
   FLUID_PARTICLE_MASS_KG,
   PlanetaryClimateReservoir,
 } from './crossScaleCoupler';
+import {
+  applyVisualStyleTsl,
+  createMacroPlanetShell,
+  MacroPlanetShellHandle,
+  MacroShellBaker,
+  resolveVisualStyleMode,
+  VISUAL_STYLE_ID,
+  VisualStyleMode,
+} from './macroPlanetShell';
+import {
+  computeMacroShellBlend,
+  computeSmartLodWithHysteresis,
+  FrameBudgetMeshingTracker,
+  scoreChunkWorkPriority,
+  shouldChunkCastShadow,
+} from './asyncChunkMesher';
 
 export interface CosmosPlacementHudState {
   active: boolean;
@@ -687,6 +705,8 @@ export interface SandboxConfig {
   cosmosNebulaIntensity?: number;
   cosmosShowDust?: boolean;
   cosmosMoveWithChildren?: boolean;
+  visualStyle?: VisualStyleMode;
+  macroShellEnabled?: boolean;
   gravityTimeScale?: number;
   gravitySubsteps?: number;
   gravityLaunchSpeedMult?: number;
@@ -780,6 +800,13 @@ export class PlanetarySandboxEngine {
   private contactShadowNode = uniform(0.0);
   private bloomEnabledNode = uniform(1.0);
   private legacyAtmoShellScaleNode = uniform(1.0);
+  private visualStyleNode = uniform(0.0);
+  private macroShellBaker = new MacroShellBaker(384, 192);
+  private macroPlanetShell: MacroPlanetShellHandle | null = null;
+  private chunkMeshingTracker = new FrameBudgetMeshingTracker();
+  private lastMacroShellBakeRev = -1;
+  private lastCamPosForLod = new THREE.Vector3(1e9, 1e9, 1e9);
+  private macroShellBlendActive = false;
   private gpuFvmActiveNode = uniform(0.0);
   private gpuFvmChannelNode = uniform(0.0);
   private metabHotspotPos0 = uniform(new THREE.Vector4(0, 0, 0, 1));
@@ -1705,6 +1732,8 @@ export class PlanetarySandboxEngine {
     showLagrangePoints: true,
     showOrbitTrails: true,
     showKeplerOrbits: true,
+    visualStyle: 'original',
+    macroShellEnabled: true,
     gravityTimeScale: 1.0,
     gravitySubsteps: 2,
     gravityLaunchSpeedMult: 1.0,
@@ -2835,7 +2864,15 @@ export class PlanetarySandboxEngine {
       strataCol = mix(strataCol, cCrust, smoothstep(0.77, 0.81, rRatio));
       const densityCol = strataCol.add(vec3(ringLine)).mul(blockBorderShade);
 
-      let outCol = mix(subVoxelPbrStyled, thermalCol, isThermal);
+      const styledTerrainBase = applyVisualStyleTsl({
+        baseRgb: subVoxelPbrStyled,
+        worldNormal: normalWorld,
+        viewDir: normalize(cameraPosition.sub(positionWorld)),
+        sunDir: this.sunDirNode,
+        styleModeNode: this.visualStyleNode,
+      });
+
+      let outCol = mix(styledTerrainBase, thermalCol, isThermal);
       outCol = mix(outCol, densityCol, isDensity);
       outCol = mix(outCol, metabDirectCol, isMetabolism);
       outCol = mix(outCol, pressureCol, isPressure);
@@ -4557,13 +4594,13 @@ export class PlanetarySandboxEngine {
     const dist = Math.hypot(dx, dy, dz);
 
     const prev = this.chunkLod[ci];
-    const h = 1.4 * this.getPlanetScale(); // scale-invariant hysteresis
-    const t0 = prev === 0 ? this.config.lod0Dist + h : this.config.lod0Dist;
-    const t1 = prev === 2 ? this.config.lod1Dist - h : this.config.lod1Dist;
-
-    if (dist < t0) return 0;
-    if (dist < t1) return 1;
-    return 2;
+    return computeSmartLodWithHysteresis({
+      dist,
+      prevLod: prev,
+      lod0Dist: this.config.lod0Dist,
+      lod1Dist: this.config.lod1Dist,
+      planetScale: this.getPlanetScale(),
+    });
   }
 
   private clearHighResMeshes(): void {
@@ -5061,18 +5098,32 @@ export class PlanetarySandboxEngine {
     for (let i = 0; i < total; i++) {
       this.planet.dirtyChunks[i] = this.planet.nonUniformChunks[i];
     }
-    this.updateChunksWithLod(total);
+    this.updateChunksWithLod(total, Number.POSITIVE_INFINITY);
+    this.macroShellBaker.scheduleBake(this.planet, this.planet.baseRadius * 0.992);
+    this.lastMacroShellBakeRev = this.planet.voxelRevision;
     for (let pass = 0; pass < 36; pass++) {
       const b = this.updateHighResStreaming(null, 48);
       if (!b || b.pendingTotal === 0) break;
     }
   }
 
-  private updateChunksWithLod(budget = 14): number {
+  private updateChunksWithLod(budget = 14, maxTimeMs = 2.8): number {
     const n = this.planet.chunksPerAxis;
     const total = this.planet.totalChunks;
     const nonUniform = this.planet.nonUniformChunks;
-    const candidates: Array<{ ci: number; cx: number; cy: number; cz: number; lod: ChunkLodLevel; prio: number }> = [];
+    const candidates: Array<{
+      ci: number;
+      cx: number;
+      cy: number;
+      cz: number;
+      lod: ChunkLodLevel;
+      prio: number;
+      dist: number;
+    }> = [];
+    this.camera.getWorldDirection(this._v1);
+    const fwdX = this._v1.x;
+    const fwdY = this._v1.y;
+    const fwdZ = this._v1.z;
 
     for (let cz = 0; cz < n; cz++) {
       for (let cy = 0; cy < n; cy++) {
@@ -5084,28 +5135,33 @@ export class PlanetarySandboxEngine {
           const wantLod = this.desiredLodForChunk(ci);
           const curLod = this.chunkLod[ci];
 
-          // Only rebuild LOD if dirty, or never built, or already has geometry (skip empty air/core chunks)
           if (dirty || curLod === -1 || (hasMesh && wantLod !== curLod)) {
-            const dx = this.camera.position.x - this.chunkCenters[ci * 3];
-            const dy = this.camera.position.y - this.chunkCenters[ci * 3 + 1];
-            const dz = this.camera.position.z - this.chunkCenters[ci * 3 + 2];
-            const distSq = dx * dx + dy * dy + dz * dz;
-            // Prioritize dirty edits first, then closer chunks
-            const prio = (dirty ? 0 : 1e6) + distSq;
-            candidates.push({ ci, cx, cy, cz, lod: wantLod, prio });
+            const tx = this.chunkCenters[ci * 3] - this.camera.position.x;
+            const ty = this.chunkCenters[ci * 3 + 1] - this.camera.position.y;
+            const tz = this.chunkCenters[ci * 3 + 2] - this.camera.position.z;
+            const distSq = tx * tx + ty * ty + tz * tz;
+            const dist = Math.sqrt(distSq) || 1e-4;
+            const dotForward = (tx * fwdX + ty * fwdY + tz * fwdZ) / dist;
+            const prio = scoreChunkWorkPriority({ dirty, distSq, dotForward });
+            candidates.push({ ci, cx, cy, cz, lod: wantLod, prio, dist });
           }
         }
       }
     }
 
-    if (candidates.length === 0) return 0;
+    if (candidates.length === 0) {
+      this.chunkMeshingTracker.recordFrame(0, 0, 0);
+      return 0;
+    }
     if (candidates.length > budget) {
       candidates.sort((a, b) => a.prio - b.prio);
     }
 
     const limit = Math.min(budget, candidates.length);
+    const t0 = performance.now();
+    let built = 0;
     for (let i = 0; i < limit; i++) {
-      const { ci, cx, cy, cz, lod } = candidates[i];
+      const { ci, cx, cy, cz, lod, dist } = candidates[i];
       this.planet.dirtyChunks[ci] = 0;
       this.chunkLod[ci] = lod;
 
@@ -5136,19 +5192,27 @@ export class PlanetarySandboxEngine {
         geo.computeBoundingSphere();
 
         const showMacro =
+          !this.macroShellBlendActive &&
           !this.isAnyGpuVoxelMeshActive() &&
           (!this.planet.isHighResStreaming || !this.lastHighResHideMacro);
+        const castShadow = shouldChunkCastShadow(
+          lod,
+          dist,
+          this.planet.baseRadius,
+          this.macroShellBlendActive,
+        );
         if (existing) {
           existing.geometry.dispose();
           existing.geometry = geo;
           existing.visible = showMacro;
+          existing.castShadow = castShadow;
           existing.userData.baseColors = undefined;
           if (this.config.terrainOverlay === 'metabolism') {
             this.applyFvmColorsToMesh(existing, true, this.config.metabolismChannel ?? 'species');
           }
         } else {
           const mesh = new THREE.Mesh(geo, this.terrainMaterial);
-          mesh.castShadow = true;
+          mesh.castShadow = castShadow;
           mesh.receiveShadow = true;
           mesh.visible = showMacro;
           if (this.config.terrainOverlay === 'metabolism') {
@@ -5158,7 +5222,14 @@ export class PlanetarySandboxEngine {
           this.chunkMeshes[ci] = mesh;
         }
       }
+      built++;
+      if (Number.isFinite(maxTimeMs) && built >= 1 && performance.now() - t0 >= maxTimeMs) {
+        break;
+      }
     }
+
+    const elapsedMs = performance.now() - t0;
+    this.chunkMeshingTracker.recordFrame(built, elapsedMs, Math.max(0, candidates.length - built));
 
     // Recompute terrain vertex & LOD counts cleanly
     let verts = 0;
@@ -5182,7 +5253,7 @@ export class PlanetarySandboxEngine {
     this.lodCounts = [c0, c1, c2, culled];
     this.activeChunks = c0 + c1 + c2;
     this.chunkBoundsDirty = true;
-    return limit;
+    return built;
   }
 
   private setupFluidMeshes(): void {
@@ -5631,7 +5702,7 @@ export class PlanetarySandboxEngine {
     bodyMat.metalnessNode = float(0.14);
     this.gravityBodiesMesh = new THREE.InstancedMesh(bodyGeo, bodyMat, MAX_GRAVITY_BODIES);
     this.gravityBodiesMesh.frustumCulled = false;
-    this.gravityBodiesMesh.castShadow = true;
+    this.gravityBodiesMesh.castShadow = false;
     this.gravityBodiesMesh.receiveShadow = true;
     this.gravityBodiesMesh.setColorAt(0, new THREE.Color(0xc29b70));
     this.gravityBodiesMesh.count = 0;
@@ -5854,7 +5925,13 @@ export class PlanetarySandboxEngine {
 
     this.gravityVoxelSolidMat = new THREE.MeshStandardNodeMaterial();
     this.gravityVoxelSolidMat.vertexColors = true;
-    this.gravityVoxelSolidMat.colorNode = vertexColor();
+    this.gravityVoxelSolidMat.colorNode = applyVisualStyleTsl({
+      baseRgb: vertexColor().rgb,
+      worldNormal: normalWorld,
+      viewDir: normalize(cameraPosition.sub(positionWorld)),
+      sunDir: this.sunDirNode,
+      styleModeNode: this.visualStyleNode,
+    });
     this.gravityVoxelSolidMat.roughnessNode = float(0.68);
     this.gravityVoxelSolidMat.metalnessNode = float(0.14);
     this.gravityVoxelSolidMat.emissiveNode = vertexColor()
@@ -6335,6 +6412,9 @@ export class PlanetarySandboxEngine {
         entry.mesh.quaternion.copy(this._q1);
         entry.mesh.scale.copy(this._s1);
         entry.mesh.visible = true;
+        const camDistToBody = this.camera.position.distanceTo(this._v1);
+        entry.mesh.castShadow =
+          !isEmissive && b.radius >= 1.2 && camDistToBody < Math.max(40, this.planet.baseRadius * 5.0);
 
         if (entry.ringMesh) {
           entry.ringMesh.position.copy(this._v1);
@@ -11345,6 +11425,9 @@ export class PlanetarySandboxEngine {
       partial.celestialVoxelResolution !== undefined
     ) {
       this.syncGravitySandboxVisuals();
+    }
+    if (partial.visualStyle !== undefined) {
+      this.visualStyleNode.value = VISUAL_STYLE_ID[resolveVisualStyleMode(this.config.visualStyle)];
     }
 
     if (this.terrainMaterial && this.config.wireframe !== prevWireframe) {
@@ -21692,12 +21775,82 @@ export class PlanetarySandboxEngine {
     if (runTerrainStreaming) {
       const meshT0 = performance.now();
       if (!gpuInstancingNow) {
+        // Keep Macro Planet Shell baked & smoothly cross-faded for epic far views + zero popping
+        if (this.hasWorld && !this.macroPlanetShell) {
+          this.macroPlanetShell = createMacroPlanetShell({
+            textures: this.macroShellBaker.textures,
+            baseRadius: this.planet.baseRadius,
+            visualStyleNode: this.visualStyleNode,
+            sunDirNode: this.sunDirNode,
+            cutawayActiveNode: this.cutawayActiveNode,
+          });
+          this.scene.add(this.macroPlanetShell.mesh);
+          this.macroShellBaker.scheduleBake(this.planet, this.planet.baseRadius * 0.992);
+          this.lastMacroShellBakeRev = this.planet.voxelRevision;
+        }
         if (
-          !this.planet.isHighResStreaming ||
-          !this.lastHighResHideMacro ||
-          this.highResActiveCount === 0
+          this.hasWorld &&
+          this.planet.voxelRevision !== this.lastMacroShellBakeRev &&
+          !this.macroShellBaker.isBaking
         ) {
-          this.updateChunksWithLod(this.isSoftware ? 8 : 14);
+          this.macroShellBaker.scheduleBake(this.planet, this.planet.baseRadius * 0.992);
+          this.lastMacroShellBakeRev = this.planet.voxelRevision;
+        }
+        if (this.macroShellBaker.isBaking) {
+          const bakeRes = this.macroShellBaker.stepBake(this.isSoftware ? 10 : 22, 2.2);
+          if (bakeRes.finished && this.macroPlanetShell) {
+            this.macroPlanetShell.radiusBaseNode.value = bakeRes.minRadius;
+            this.macroPlanetShell.dispScaleNode.value = Math.max(
+              0.05,
+              bakeRes.maxRadius - bakeRes.minRadius,
+            );
+          }
+        }
+
+        const camDistFromOrigin = this.camera.position.length();
+        const camMovedFast =
+          this.camera.position.distanceToSquared(this.lastCamPosForLod) >
+          Math.max(0.2, this.planet.baseRadius * 0.08);
+        this.lastCamPosForLod.copy(this.camera.position);
+
+        const blend = computeMacroShellBlend(
+          camDistFromOrigin,
+          this.planet.baseRadius,
+          this.config.macroShellEnabled !== false,
+          this.macroShellBaker.lastBakedRevision >= 0,
+          this.cutawayActiveNode.value > 0.5,
+        );
+        const macroTakeover = blend.showMacroShell && !blend.showVoxelChunks;
+        if (macroTakeover !== this.macroShellBlendActive) {
+          this.macroShellBlendActive = macroTakeover;
+          for (const m of this.chunkMeshes) {
+            if (m) {
+              m.visible =
+                !macroTakeover &&
+                !this.isAnyGpuVoxelMeshActive() &&
+                (!this.planet.isHighResStreaming || !this.lastHighResHideMacro);
+            }
+          }
+        }
+        if (this.macroPlanetShell) {
+          this.macroPlanetShell.mesh.visible =
+            this.hasWorld && blend.showMacroShell && !this.isAnyGpuVoxelMeshActive();
+          this.macroPlanetShell.opacityNode.value = blend.macroOpacity;
+        }
+
+        if (
+          !macroTakeover &&
+          (!this.planet.isHighResStreaming ||
+            !this.lastHighResHideMacro ||
+            this.highResActiveCount === 0)
+        ) {
+          const baseChunkBudget = this.isSoftware ? 6 : 12;
+          const effBudget = this.chunkMeshingTracker.computeEffectiveBudget(
+            baseChunkBudget,
+            this.isSoftware ? 2.2 : 2.8,
+            camMovedFast,
+          );
+          this.updateChunksWithLod(effBudget, this.isSoftware ? 2.2 : 2.8);
         }
         const smoothFrameMs = this.frameTimeSmooth;
         const underStress = smoothFrameMs > 24;
@@ -23071,6 +23224,12 @@ export class PlanetarySandboxEngine {
     this.splashPolyGeo?.dispose();
     this.waterMaterial?.dispose();
     this.waterMetaballMaterial?.dispose();
+    if (this.macroPlanetShell) {
+      this.scene?.remove(this.macroPlanetShell.mesh);
+      this.macroPlanetShell.dispose();
+      this.macroPlanetShell = null;
+    }
+    this.macroShellBaker.dispose();
     this.oceanMaterial?.dispose();
     this.oceanMaterial = null;
 

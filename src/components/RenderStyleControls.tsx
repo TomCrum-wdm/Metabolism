@@ -31,6 +31,11 @@ import {
   resolveSmoothMeshAlgorithm,
   SMOOTH_MESH_ALGORITHM_OPTIONS,
 } from '../engine/renderStyle';
+import {
+  getVisualStyleMeta,
+  resolveVisualStyleMode,
+  VISUAL_STYLE_OPTIONS,
+} from '../engine/macroPlanetShell';
 import { SandboxConfig } from '../engine/webgpuScene';
 import { NumericCadInput } from './NumericCadInput';
 import { SmartRangeSlider } from './SmartRangeSlider';
@@ -66,6 +71,9 @@ export const RenderStyleControls: React.FC<RenderStyleControlsProps> = ({
   const activeSmoothMeta = getSmoothMeshMeta(smoothAlgo);
   const activeBlockyMeta = getBlockyRenderMeta(blockyAlgo);
   const activeFluidMeta = getFluidRenderMeta(fluidStyle);
+  const visualStyle = resolveVisualStyleMode(config.visualStyle);
+  const activeVisualMeta = getVisualStyleMeta(visualStyle);
+  const macroShellEnabled = config.macroShellEnabled !== false;
 
   const btnH = compact ? 'h-6 text-[9.5px]' : 'h-7 text-[10px]';
 
@@ -88,6 +96,66 @@ export const RenderStyleControls: React.FC<RenderStyleControlsProps> = ({
             fluidRenderStyle: fluidStyle,
           })}
         </span>
+      </div>
+
+      {/* Unified 4-Mode TSL Visual Style + Macro Shell Switcher */}
+      <div className="space-y-1 pb-1.5 border-b border-slate-800/80">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[9.5px] text-slate-300 flex items-center gap-1 whitespace-nowrap">
+            <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
+            <span>全局视觉风格</span>
+          </span>
+          <span className="text-[9px] text-slate-400 truncate">
+            {activeVisualMeta.label}
+          </span>
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {VISUAL_STYLE_OPTIONS.map((opt) => {
+            const active = visualStyle === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                tabIndex={-1}
+                data-testid={`${testIdPrefix}-visual-${opt.id}`}
+                aria-pressed={active}
+                title={opt.desc}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onUpdateConfig({ visualStyle: opt.id });
+                }}
+                className={`${btnH} px-1 rounded-xs border transition-colors cursor-pointer whitespace-nowrap truncate ${
+                  active
+                    ? 'border-amber-400 bg-amber-950/75 text-amber-100 font-semibold'
+                    : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                {opt.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid={`${testIdPrefix}-macro-shell-toggle`}
+          aria-pressed={macroShellEnabled}
+          title="远景自动切换为单次绘制高精烘焙宏观行星壳层，消除缩放卡顿与简陋 LOD 跳变"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onUpdateConfig({ macroShellEnabled: !macroShellEnabled });
+          }}
+          className={`w-full ${btnH} px-2 rounded-xs border flex items-center justify-between transition-colors cursor-pointer ${
+            macroShellEnabled
+              ? 'border-emerald-500/70 bg-emerald-950/55 text-emerald-100'
+              : 'border-slate-800 bg-[#080c15] text-slate-400 hover:border-slate-600'
+          }`}
+        >
+          <span className="truncate">远景高精宏观壳层</span>
+          <span className="font-mono-tabular text-[9px] shrink-0">
+            {macroShellEnabled ? '已启用' : '已关闭'}
+          </span>
+        </button>
       </div>
 
       {/* Terrain Base Mode Switch */}

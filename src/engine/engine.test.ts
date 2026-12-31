@@ -28,6 +28,13 @@ import {
   WATER_LATENT_HEAT_J_PER_KG,
 } from './crossScaleCoupler';
 import {
+  computeMacroShellBlend,
+  computeSmartLodWithHysteresis,
+  FrameBudgetMeshingTracker,
+  scoreChunkWorkPriority,
+  shouldChunkCastShadow,
+} from './asyncChunkMesher';
+import {
   clampLeftPaletteWidth,
   clampMobileLeftPaneWidth,
   computeCompactAutoCols,
@@ -12606,6 +12613,75 @@ test('Batch 2 CrossScaleCoupler: strict mass/energy TransferPacket closure, late
   const jsonl = exportLedgerAsJsonl(fullSnap);
   const parsed = jsonl.trim().split('\n').map((l) => JSON.parse(l) as { type: string });
   assert.ok(parsed.some((p) => p.type === 'cross_scale_closure'), 'JSONL export must include cross_scale_closure record');
+});
+
+test('Epic Terrain: asyncChunkMesher LOD hysteresis, shadow gating, macro shell cross-fade, priority & adaptive budget', () => {
+  const holdLod0 = computeSmartLodWithHysteresis({
+    dist: 39.2,
+    prevLod: 0,
+    lod0Dist: 38,
+    lod1Dist: 56,
+    planetScale: 1.0,
+  });
+  assert.equal(holdLod0, 0);
+
+  const stayLod1 = computeSmartLodWithHysteresis({
+    dist: 37.8,
+    prevLod: 1,
+    lod0Dist: 38,
+    lod1Dist: 56,
+    planetScale: 1.0,
+  });
+  assert.equal(stayLod1, 1);
+
+  const enterLod2 = computeSmartLodWithHysteresis({
+    dist: 58.0,
+    prevLod: 1,
+    lod0Dist: 38,
+    lod1Dist: 56,
+    planetScale: 1.0,
+  });
+  assert.equal(enterLod2, 2);
+
+  assert.equal(shouldChunkCastShadow(0, 12, 13, false), true);
+  assert.equal(shouldChunkCastShadow(0, 12, 13, true), false);
+  assert.equal(shouldChunkCastShadow(1, 12, 13, false), false);
+  assert.equal(shouldChunkCastShadow(2, 12, 13, false), false);
+  assert.equal(shouldChunkCastShadow(0, 60, 13, false), false);
+
+  const near = computeMacroShellBlend(20, 13, true, true, false);
+  assert.equal(near.showMacroShell, false);
+  assert.equal(near.showVoxelChunks, true);
+
+  const mid = computeMacroShellBlend(39, 13, true, true, false);
+  assert.equal(mid.showMacroShell, true);
+  assert.equal(mid.showVoxelChunks, true);
+  assert.ok(mid.macroOpacity > 0.1 && mid.macroOpacity < 0.9);
+
+  const far = computeMacroShellBlend(55, 13, true, true, false);
+  assert.equal(far.showMacroShell, true);
+  assert.equal(far.showVoxelChunks, false);
+  assert.equal(far.macroOpacity, 1);
+
+  const cut = computeMacroShellBlend(60, 13, true, true, true);
+  assert.equal(cut.showMacroShell, false);
+  assert.equal(cut.showVoxelChunks, true);
+
+  const dirtyPrio = scoreChunkWorkPriority({ dirty: true, distSq: 200, dotForward: -0.5 });
+  const fwdPrio = scoreChunkWorkPriority({ dirty: false, distSq: 100, dotForward: 0.9 });
+  const rearPrio = scoreChunkWorkPriority({ dirty: false, distSq: 100, dotForward: -0.8 });
+  assert.ok(dirtyPrio < fwdPrio);
+  assert.ok(fwdPrio < rearPrio);
+
+  const tracker = new FrameBudgetMeshingTracker();
+  tracker.recordFrame(2, 6.0, 20);
+  const heavyBudget = tracker.computeEffectiveBudget(12, 2.8, true);
+  assert.ok(heavyBudget <= 4);
+  tracker.recordFrame(8, 1.0, 0);
+  tracker.recordFrame(8, 1.0, 0);
+  tracker.recordFrame(8, 1.0, 0);
+  const lightBudget = tracker.computeEffectiveBudget(12, 2.8, false);
+  assert.ok(lightBudget > heavyBudget);
 });
 
 

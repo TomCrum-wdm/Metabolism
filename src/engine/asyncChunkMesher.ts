@@ -133,3 +133,80 @@ export class FrameBudgetMeshingTracker {
     }
   }
 }
+
+export type SseLodPresetId = 'ultra' | 'uniform' | 'eco';
+
+export interface SseLodPresetMeta {
+  readonly id: SseLodPresetId;
+  readonly label: string;
+  readonly targetPx: number;
+  readonly desc: string;
+}
+
+export const SSE_LOD_PRESETS: ReadonlyArray<SseLodPresetMeta> = [
+  {
+    id: 'ultra',
+    label: '极清',
+    targetPx: 5.5,
+    desc: '全视野超细像素误差阈值，极高精度（显卡负载较高）',
+  },
+  {
+    id: 'uniform',
+    label: '均匀',
+    targetPx: 9.0,
+    desc: '按屏幕像素误差全局均匀分级，消除中心靶心圈与亚像素浪费',
+  },
+  {
+    id: 'eco',
+    label: '省电',
+    targetPx: 14.0,
+    desc: '更宽松的全局像素误差阈值，大幅降低顶点数提升移动端帧率',
+  },
+];
+
+export function resolveSseLodPreset(raw: unknown): SseLodPresetId {
+  if (raw === 'ultra' || raw === 'eco' || raw === 'uniform') return raw;
+  return 'uniform';
+}
+
+export function resolveSseTargetPx(presetOrPx?: SseLodPresetId | number): number {
+  if (typeof presetOrPx === 'number' && Number.isFinite(presetOrPx)) {
+    return Math.max(2.5, Math.min(32, presetOrPx));
+  }
+  const id = resolveSseLodPreset(presetOrPx);
+  return SSE_LOD_PRESETS.find((p) => p.id === id)?.targetPx ?? 9.0;
+}
+
+/**
+ * Computes the projected screen-space pixel span of a voxel/chunk step at distance `distToCamera`
+ * using exact perspective projection. Uniform across the ENTIRE frustum — zero bullseye center bias!
+ */
+export function computeUniformSsePixelSize(
+  stepSize: number,
+  distToCamera: number,
+  viewportHeightPx: number,
+  fovDeg: number,
+): number {
+  const safeFovDeg = Math.max(15, Math.min(140, fovDeg));
+  const halfFovRad = (safeFovDeg * Math.PI) / 360;
+  const projScale = Math.max(120, viewportHeightPx) / Math.max(0.12, 2 * Math.tan(halfFovRad));
+  const safeDist = Math.max(distToCamera, stepSize * 0.25, 1e-6);
+  return (stepSize * projScale) / safeDist;
+}
+
+/**
+ * Maps sparse octree `scaleMult` (1, 2, 4, 8, 16...) to distinct diagnostic RGB colors
+ * so users can visually inspect LOD uniformity and verify zero bullseye rings.
+ */
+export function getLodHeatmapRgb(scaleMult: number): [number, number, number] {
+  const level = Math.max(0, Math.round(Math.log2(Math.max(1, scaleMult))));
+  switch (level) {
+    case 0: return [0.06, 0.92, 0.78]; // native 1:1 cyan-mint
+    case 1: return [0.22, 0.85, 0.36]; // 2x emerald
+    case 2: return [0.76, 0.90, 0.16]; // 4x lime-yellow
+    case 3: return [0.98, 0.65, 0.14]; // 8x amber
+    case 4: return [0.96, 0.32, 0.24]; // 16x coral-red
+    default: return [0.72, 0.28, 0.96]; // 32x+ magenta
+  }
+}
+

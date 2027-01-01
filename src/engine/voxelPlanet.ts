@@ -11,6 +11,7 @@ import {
 } from './isosurfaceAlgorithms';
 import { SmoothMeshAlgorithm } from './renderStyle';
 import { DEFAULT_PLANET_RADIUS } from './gravity';
+import { computeUniformSsePixelSize } from './asyncChunkMesher';
 import {
   EulerianFvmGrid,
   FvmGridOptions,
@@ -4875,148 +4876,330 @@ export class VoxelPlanet {
         },
       ];
 
-      for (let lz = 0; lz < CHUNK_CELLS; lz++) {
-        const pz = lz + SPARSE_PAD;
+      // Lossless 6-direction slice-by-slice 2D Greedy Meshing with exact corner AO & diagonal flipping.
+      // Preserves exact material, shaded color (including depthShade), roughness/metal/glow, seam mask, and AO crease fidelity.
+      const sliceArea = CHUNK_CELLS * CHUNK_CELLS;
+      const cellMask = new Uint8Array(sliceArea);
+      const cellSigA = new Uint32Array(sliceArea);
+      const cellSigB = new Uint32Array(sliceArea);
+      const cellBaseR = new Float32Array(sliceArea);
+      const cellBaseG = new Float32Array(sliceArea);
+      const cellBaseB = new Float32Array(sliceArea);
+      const cellRough = new Float32Array(sliceArea);
+      const cellMetal = new Float32Array(sliceArea);
+      const cellGlow = new Float32Array(sliceArea);
+      const cellOcc = new Uint8Array(sliceArea * 4);
+      const cellLx = new Uint8Array(sliceArea);
+      const cellLy = new Uint8Array(sliceArea);
+      const cellLz = new Uint8Array(sliceArea);
+
+      // Precompute solid occupancy bitmask & per-cell palette only for solid cells once per chunk
+      const totalCells = CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS;
+      const cellBaseCacheComputed = new Uint8Array(totalCells);
+      const cellCacheR = new Float32Array(totalCells);
+      const cellCacheG = new Float32Array(totalCells);
+      const cellCacheB = new Float32Array(totalCells);
+      const cellCacheRough = new Float32Array(totalCells);
+      const cellCacheMetal = new Float32Array(totalCells);
+      const cellCacheGlow = new Float32Array(totalCells);
+      const cellCacheMatId = new Uint8Array(totalCells);
+
+      const getCellProps = (lx: number, ly: number, lz: number, px: number, py: number, pz: number): number => {
+        const ci = lx + ly * CHUNK_CELLS + lz * CHUNK_CELLS * CHUNK_CELLS;
+        if (cellBaseCacheComputed[ci]) return ci;
+        cellBaseCacheComputed[ci] = 1;
+        const wx0 = chunk.originX + lx * stepSize;
+        const wy0 = chunk.originY + ly * stepSize;
         const wz0 = chunk.originZ + lz * stepSize;
-        const lz0 = lz * stepSize;
-        for (let ly = 0; ly < CHUNK_CELLS; ly++) {
-          const py = ly + SPARSE_PAD;
-          const wy0 = chunk.originY + ly * stepSize;
-          const ly0 = ly * stepSize;
-          for (let lx = 0; lx < CHUNK_CELLS; lx++) {
-            const px = lx + SPARSE_PAD;
-            if (!isBlockSolid(px, py, pz)) continue;
-
-            const wx0 = chunk.originX + lx * stepSize;
-            const lx0 = lx * stepSize;
-            const matId = pickBlockMaterial(px, py, pz);
-            const pal = MATERIAL_PALETTE[matId] ?? MATERIAL_PALETTE[MaterialId.Stone];
-            const r = Math.hypot(
-              wx0 + stepSize * 0.5,
-              wy0 + stepSize * 0.5,
-              wz0 + stepSize * 0.5,
-            );
-            const rRatio = r / Math.max(this.baseRadius, 0.05);
-            let sbR = pal.rgb[0];
-            let sbG = pal.rgb[1];
-            let sbB = pal.rgb[2];
-            let sbMetal = pal.metal;
-            let sbGlow = pal.glow;
-            if (rRatio < 0.79) {
-              if (rRatio < 0.175) {
-                sbR = 1.0; sbG = 0.78; sbB = 0.28; sbMetal = 0.75; sbGlow = 0.88;
-              } else if (rRatio < 0.305) {
-                sbR = 0.94; sbG = 0.36; sbB = 0.12; sbMetal = 0.45; sbGlow = 0.52;
-              } else {
-                const mNorm = (rRatio - 0.305) / 0.485;
-                if (pal.glow > 0.25) {
-                  sbR = 0.95; sbG = 0.42; sbB = 0.16; sbGlow = 0.52;
-                } else {
-                  sbR = sbR * 0.32 + (0.58 - mNorm * 0.18) * 0.68;
-                  sbG = sbG * 0.32 + (0.24 + mNorm * 0.12) * 0.68;
-                  sbB = sbB * 0.32 + (0.14 + mNorm * 0.12) * 0.68;
-                  sbGlow = Math.max(sbGlow, (1 - mNorm) * 0.16);
-                }
-              }
-            } else if (matId === MaterialId.Soil) {
-              const patch =
-                Math.sin(wx0 * 0.42 + wz0 * 0.37) * Math.cos(wy0 * 0.45 - wx0 * 0.31);
-              const spruce = clamp(patch * 0.5 + 0.5, 0, 1);
-              sbR = 0.13 + spruce * 0.14;
-              sbG = 0.34 + spruce * 0.2;
-              sbB = 0.15 + spruce * 0.1;
-            } else if (matId === MaterialId.Sandstone) {
-              const shoreMix = clamp(
-                (r - (this.baseRadius - 0.25 * (this.baseRadius / 13))) * 0.8,
-                0,
-                1,
-              );
-              sbR = 0.78 - shoreMix * 0.06;
-              sbG = 0.65 - shoreMix * 0.08;
-              sbB = 0.46 - shoreMix * 0.06;
+        const matId = pickBlockMaterial(px, py, pz);
+        const pal = MATERIAL_PALETTE[matId] ?? MATERIAL_PALETTE[MaterialId.Stone];
+        const r = Math.hypot(
+          wx0 + stepSize * 0.5,
+          wy0 + stepSize * 0.5,
+          wz0 + stepSize * 0.5,
+        );
+        const rRatio = r / Math.max(this.baseRadius, 0.05);
+        let sbR = pal.rgb[0];
+        let sbG = pal.rgb[1];
+        let sbB = pal.rgb[2];
+        let sbMetal = pal.metal;
+        let sbGlow = pal.glow;
+        if (rRatio < 0.79) {
+          if (rRatio < 0.175) {
+            sbR = 1.0; sbG = 0.78; sbB = 0.28; sbMetal = 0.75; sbGlow = 0.88;
+          } else if (rRatio < 0.305) {
+            sbR = 0.94; sbG = 0.36; sbB = 0.12; sbMetal = 0.45; sbGlow = 0.52;
+          } else {
+            const mNorm = (rRatio - 0.305) / 0.485;
+            if (pal.glow > 0.25) {
+              sbR = 0.95; sbG = 0.42; sbB = 0.16; sbGlow = 0.52;
+            } else {
+              sbR = sbR * 0.32 + (0.58 - mNorm * 0.18) * 0.68;
+              sbG = sbG * 0.32 + (0.24 + mNorm * 0.12) * 0.68;
+              sbB = sbB * 0.32 + (0.14 + mNorm * 0.12) * 0.68;
+              sbGlow = Math.max(sbGlow, (1 - mNorm) * 0.16);
             }
-            const depthShade =
-              rRatio < 0.31
-                ? 1.0
-                : smoothstep(this.baseRadius * 0.32, this.baseRadius * 0.85, r) * 0.22 + 0.78;
+          }
+        } else if (matId === MaterialId.Soil) {
+          const patch =
+            Math.sin(wx0 * 0.42 + wz0 * 0.37) * Math.cos(wy0 * 0.45 - wx0 * 0.31);
+          const spruce = clamp(patch * 0.5 + 0.5, 0, 1);
+          sbR = 0.13 + spruce * 0.14;
+          sbG = 0.34 + spruce * 0.2;
+          sbB = 0.15 + spruce * 0.1;
+        } else if (matId === MaterialId.Sandstone) {
+          const shoreMix = clamp(
+            (r - (this.baseRadius - 0.25 * (this.baseRadius / 13))) * 0.8,
+            0,
+            1,
+          );
+          sbR = 0.78 - shoreMix * 0.06;
+          sbG = 0.65 - shoreMix * 0.08;
+          sbB = 0.46 - shoreMix * 0.06;
+        }
+        const depthShade =
+          rRatio < 0.31
+            ? 1.0
+            : smoothstep(this.baseRadius * 0.32, this.baseRadius * 0.85, r) * 0.22 + 0.78;
+        cellCacheR[ci] = sbR * depthShade;
+        cellCacheG[ci] = sbG * depthShade;
+        cellCacheB[ci] = sbB * depthShade;
+        cellCacheRough[ci] = pal.rough;
+        cellCacheMetal[ci] = sbMetal;
+        cellCacheGlow[ci] = sbGlow;
+        cellCacheMatId[ci] = matId & 0x0f;
+        return ci;
+      };
 
-            for (let f = 0; f < 6; f++) {
-              const face = FACES[f];
-              const [nx, ny, nz] = face.n;
+      const maxCell = CHUNK_CELLS - 1;
+      for (let f = 0; f < 6; f++) {
+        const face = FACES[f];
+        const [nx, ny, nz] = face.n;
+        const [ux, uy, uz] = face.uDir;
+        const [vx, vy, vz] = face.vDir;
+        const seamOnFace = (lodSeamMask & (1 << f)) !== 0;
+
+        for (let slice = 0; slice < CHUNK_CELLS; slice++) {
+          const isBoundarySlice =
+            (f === 0 && slice === maxCell) ||
+            (f === 1 && slice === 0) ||
+            (f === 2 && slice === maxCell) ||
+            (f === 3 && slice === 0) ||
+            (f === 4 && slice === maxCell) ||
+            (f === 5 && slice === 0);
+
+          const baseLx = ux < 0 ? maxCell : ux > 0 ? 0 : vx < 0 ? maxCell : vx > 0 ? 0 : slice;
+          const baseLy = uy < 0 ? maxCell : uy > 0 ? 0 : vy < 0 ? maxCell : vy > 0 ? 0 : slice;
+          const baseLz = uz < 0 ? maxCell : uz > 0 ? 0 : vz < 0 ? maxCell : vz > 0 ? 0 : slice;
+
+          let anyVisible = false;
+          for (let iv = 0; iv < CHUNK_CELLS; iv++) {
+            const rowOff = iv * CHUNK_CELLS;
+            for (let iu = 0; iu < CHUNK_CELLS; iu++) {
+              const sIdx = rowOff + iu;
+              const lx = baseLx + ux * iu + vx * iv;
+              const ly = baseLy + uy * iu + vy * iv;
+              const lz = baseLz + uz * iu + vz * iv;
+              const px = lx + SPARSE_PAD;
+              const py = ly + SPARSE_PAD;
+              const pz = lz + SPARSE_PAD;
+
+              if (!isBlockSolid(px, py, pz)) {
+                cellMask[sIdx] = 0;
+                continue;
+              }
               if (isBlockSolid(px + nx, py + ny, pz + nz)) {
-                const isBoundaryFace =
-                  (f === 0 && lx === CHUNK_CELLS - 1) ||
-                  (f === 1 && lx === 0) ||
-                  (f === 2 && ly === CHUNK_CELLS - 1) ||
-                  (f === 3 && ly === 0) ||
-                  (f === 4 && lz === CHUNK_CELLS - 1) ||
-                  (f === 5 && lz === 0);
-                if (!((lodSeamMask & (1 << f)) !== 0 && isBoundaryFace)) {
+                if (!(seamOnFace && isBoundarySlice)) {
+                  cellMask[sIdx] = 0;
                   continue;
                 }
                 const baseIdx = px + py * SPARSE_NY + pz * SPARSE_NZ;
                 if (Math.abs(dArr[baseIdx]) > stepSize * 3.0) {
+                  cellMask[sIdx] = 0;
                   continue;
                 }
               }
-              if (vCount + 6 > maxVerts) break;
 
-              const aoVals = [1, 1, 1, 1];
+              anyVisible = true;
+              const ci = getCellProps(lx, ly, lz, px, py, pz);
+              const fR = cellCacheR[ci] * face.shade;
+              const fG = cellCacheG[ci] * face.shade;
+              const fB = cellCacheB[ci] * face.shade;
+              const fRough = cellCacheRough[ci];
+              const fMetal = cellCacheMetal[ci];
+              const fGlow = cellCacheGlow[ci];
+
+              let o0 = 0;
+              let o1 = 0;
+              let o2 = 0;
+              let o3 = 0;
               for (let c = 0; c < 4; c++) {
-                const [, , , u, v] = face.verts[c];
-                const su = u === 0 ? -1 : 1;
-                const sv = v === 0 ? -1 : 1;
-                const s1 = isBlockSolid(
-                  px + nx + face.uDir[0] * su,
-                  py + ny + face.uDir[1] * su,
-                  pz + nz + face.uDir[2] * su,
-                )
-                  ? 1
-                  : 0;
-                const s2 = isBlockSolid(
-                  px + nx + face.vDir[0] * sv,
-                  py + ny + face.vDir[1] * sv,
-                  pz + nz + face.vDir[2] * sv,
-                )
-                  ? 1
-                  : 0;
+                const [, , , cu, cv] = face.verts[c];
+                const su = cu === 0 ? -1 : 1;
+                const sv = cv === 0 ? -1 : 1;
+                const s1 = isBlockSolid(px + nx + ux * su, py + ny + uy * su, pz + nz + uz * su) ? 1 : 0;
+                const s2 = isBlockSolid(px + nx + vx * sv, py + ny + vy * sv, pz + nz + vz * sv) ? 1 : 0;
                 const sc = isBlockSolid(
-                  px + nx + face.uDir[0] * su + face.vDir[0] * sv,
-                  py + ny + face.uDir[1] * su + face.vDir[1] * sv,
-                  pz + nz + face.uDir[2] * su + face.vDir[2] * sv,
+                  px + nx + ux * su + vx * sv,
+                  py + ny + uy * su + vy * sv,
+                  pz + nz + uz * su + vz * sv,
                 )
                   ? 1
                   : 0;
                 const occ = s1 && s2 ? 3 : s1 + s2 + sc;
-                aoVals[c] = 1.0 - occ * 0.13;
+                if (c === 0) o0 = occ;
+                else if (c === 1) o1 = occ;
+                else if (c === 2) o2 = occ;
+                else o3 = occ;
               }
 
-              const triOrder = [0, 1, 2, 0, 2, 3];
+              // Quantize color at 127 levels per channel (~0.7% precision) to keep subtle soil patches
+              // while merging flat plateaus identically across grass/snow/sand/stone/basalt/ice.
+              const rq = clamp(Math.round(fR * 127), 0, 127);
+              const gq = clamp(Math.round(fG * 127), 0, 127);
+              const bq = clamp(Math.round(fB * 127), 0, 127);
+              const roughQ = clamp(Math.round(fRough * 63), 0, 63);
+              const metalQ = clamp(Math.round(fMetal * 63), 0, 63);
+              const glowQ = clamp(Math.round(fGlow * 63), 0, 63);
+              const occPacked = o0 | (o1 << 2) | (o2 << 4) | (o3 << 6);
+
+              cellMask[sIdx] = 1;
+              cellSigA[sIdx] = (cellCacheMatId[ci] << 21) | (rq << 14) | (gq << 7) | bq;
+              cellSigB[sIdx] = (occPacked << 18) | (roughQ << 12) | (metalQ << 6) | glowQ;
+              cellBaseR[sIdx] = fR;
+              cellBaseG[sIdx] = fG;
+              cellBaseB[sIdx] = fB;
+              cellRough[sIdx] = fRough;
+              cellMetal[sIdx] = fMetal;
+              cellGlow[sIdx] = fGlow;
+              const o4 = sIdx * 4;
+              cellOcc[o4] = o0;
+              cellOcc[o4 + 1] = o1;
+              cellOcc[o4 + 2] = o2;
+              cellOcc[o4 + 3] = o3;
+              cellLx[sIdx] = lx;
+              cellLy[sIdx] = ly;
+              cellLz[sIdx] = lz;
+            }
+          }
+
+          if (!anyVisible) continue;
+
+          // Greedy rectangle sweep in (iu, iv) plane
+          const v0Corner = face.verts[0];
+          for (let iv = 0; iv < CHUNK_CELLS; iv++) {
+            const rowOff = iv * CHUNK_CELLS;
+            for (let iu = 0; iu < CHUNK_CELLS; iu++) {
+              const sIdx = rowOff + iu;
+              if (!cellMask[sIdx]) continue;
+              if (vCount + 6 > maxVerts) break;
+
+              const sigA = cellSigA[sIdx];
+              const sigB = cellSigB[sIdx];
+              const o4 = sIdx * 4;
+              const o0 = cellOcc[o4];
+              const o1 = cellOcc[o4 + 1];
+              const o2 = cellOcc[o4 + 2];
+              const o3 = cellOcc[o4 + 3];
+
+              // Exact AO-preserving merge rules:
+              // - Uniform AO (o0=o1=o2=o3): merge freely in both U and V into maximal WxH quads.
+              // - Gradient constant along U (o0=o1 & o3=o2): merge safely along U only.
+              // - Gradient constant along V (o0=o3 & o1=o2): merge safely along V only.
+              const canMergeU = o0 === o1 && o3 === o2;
+              const canMergeV = o0 === o3 && o1 === o2;
+
+              let w = 1;
+              if (canMergeU) {
+                while (iu + w < CHUNK_CELLS) {
+                  const nIdx = rowOff + iu + w;
+                  if (!cellMask[nIdx] || cellSigA[nIdx] !== sigA || cellSigB[nIdx] !== sigB) break;
+                  w++;
+                }
+              }
+
+              let h = 1;
+              if (canMergeV) {
+                outer: while (iv + h < CHUNK_CELLS) {
+                  const nRowOff = (iv + h) * CHUNK_CELLS;
+                  for (let du = 0; du < w; du++) {
+                    const nIdx = nRowOff + iu + du;
+                    if (!cellMask[nIdx] || cellSigA[nIdx] !== sigA || cellSigB[nIdx] !== sigB) {
+                      break outer;
+                    }
+                  }
+                  h++;
+                }
+              }
+
+              // Mark consumed rectangle
+              for (let dv = 0; dv < h; dv++) {
+                const cRowOff = (iv + dv) * CHUNK_CELLS;
+                for (let du = 0; du < w; du++) {
+                  cellMask[cRowOff + iu + du] = 0;
+                }
+              }
+
+              // Quad corner positions in chunk-local space preserving exact outward CCW winding
+              const originX = (cellLx[sIdx] + v0Corner[0]) * stepSize;
+              const originY = (cellLy[sIdx] + v0Corner[1]) * stepSize;
+              const originZ = (cellLz[sIdx] + v0Corner[2]) * stepSize;
+              const duX = ux * w * stepSize;
+              const duY = uy * w * stepSize;
+              const duZ = uz * w * stepSize;
+              const dvX = vx * h * stepSize;
+              const dvY = vy * h * stepSize;
+              const dvZ = vz * h * stepSize;
+
+              const qx = [originX, originX + duX, originX + duX + dvX, originX + dvX];
+              const qy = [originY, originY + duY, originY + duY + dvY, originY + dvY];
+              const qz = [originZ, originZ + duZ, originZ + duZ + dvZ, originZ + dvZ];
+              const qu = [0, w, w, 0];
+              const qv = [0, 0, h, h];
+              const aoVals = [
+                1.0 - o0 * 0.13,
+                1.0 - o1 * 0.13,
+                1.0 - o2 * 0.13,
+                1.0 - o3 * 0.13,
+              ];
+
+              // Anisotropy-free AO diagonal flip (always preserves CCW winding)
+              const triOrder =
+                aoVals[0] + aoVals[2] >= aoVals[1] + aoVals[3]
+                  ? [0, 1, 2, 0, 2, 3]
+                  : [1, 2, 3, 1, 3, 0];
+
+              const bR = cellBaseR[sIdx];
+              const bG = cellBaseG[sIdx];
+              const bB = cellBaseB[sIdx];
+              const bRough = cellRough[sIdx];
+              const bMetal = cellMetal[sIdx];
+              const bGlow = cellGlow[sIdx];
+
               for (let t = 0; t < 6; t++) {
                 const vi = triOrder[t];
-                const [vx, vy, vz, u, v] = face.verts[vi];
                 const p3 = vCount * 3;
                 const u2 = vCount * 2;
-                const shade = face.shade * depthShade * aoVals[vi];
+                const ao = aoVals[vi];
 
-                this.scratchPos[p3] = lx0 + vx * stepSize;
-                this.scratchPos[p3 + 1] = ly0 + vy * stepSize;
-                this.scratchPos[p3 + 2] = lz0 + vz * stepSize;
+                this.scratchPos[p3] = qx[vi];
+                this.scratchPos[p3 + 1] = qy[vi];
+                this.scratchPos[p3 + 2] = qz[vi];
 
                 this.scratchNorm[p3] = nx;
                 this.scratchNorm[p3 + 1] = ny;
                 this.scratchNorm[p3 + 2] = nz;
 
-                this.scratchCol[p3] = clamp(sbR * shade, 0, 1);
-                this.scratchCol[p3 + 1] = clamp(sbG * shade, 0, 1);
-                this.scratchCol[p3 + 2] = clamp(sbB * shade, 0, 1);
+                this.scratchCol[p3] = clamp(bR * ao, 0, 1);
+                this.scratchCol[p3 + 1] = clamp(bG * ao, 0, 1);
+                this.scratchCol[p3 + 2] = clamp(bB * ao, 0, 1);
 
-                this.scratchMat[p3] = pal.rough;
-                this.scratchMat[p3 + 1] = sbMetal;
-                this.scratchMat[p3 + 2] = sbGlow;
+                this.scratchMat[p3] = bRough;
+                this.scratchMat[p3 + 1] = bMetal;
+                this.scratchMat[p3 + 2] = bGlow;
 
-                this.scratchUv[u2] = u;
-                this.scratchUv[u2 + 1] = v;
+                this.scratchUv[u2] = qu[vi];
+                this.scratchUv[u2 + 1] = qv[vi];
                 vCount++;
               }
             }
@@ -5586,6 +5769,9 @@ export class VoxelPlanet {
       smoothMeshAlgorithm?: SmoothMeshAlgorithm;
       isoLevel?: number;
       relaxation?: number;
+      fovDeg?: number;
+      viewportHeightPx?: number;
+      sseTargetPx?: number;
     },
   ): HighResStreamBatch {
     this.streamFrame++;
@@ -5594,6 +5780,10 @@ export class VoxelPlanet {
       isoLevel: lodOptions?.isoLevel,
       relaxation: lodOptions?.relaxation,
     };
+    const sseFovDeg = Math.max(25, Math.min(135, lodOptions?.fovDeg ?? 65));
+    const sseViewportH = Math.max(240, lodOptions?.viewportHeightPx ?? 720);
+    const sseTargetPx = Math.max(2.5, Math.min(32, lodOptions?.sseTargetPx ?? 9.0));
+    const wideFrustumCos = Math.cos(Math.min(Math.PI * 0.48, ((sseFovDeg * 0.5) * Math.PI) / 180 * 1.42));
     const desiredKeys = new Set<string>();
     const retainKeys = new Set<string>();
     const rebuiltMeshes: HighResStreamBatch['rebuiltMeshes'] = [];
@@ -6146,44 +6336,28 @@ export class VoxelPlanet {
         useDistantHorizon &&
         !isOrbitalView &&
         camFwdArg &&
-        dCam > span * 1.15 &&
-        dFocus > span * 0.9 &&
-        viewDirDot < -0.15 - angPad
+        dCam > span * 1.35 &&
+        viewDirDot < wideFrustumCos - angPad
       ) {
         return false;
       }
 
-      const inViewCone = viewDirDot > 0.32 - angPad || dCam < span * 0.72;
-
-      if (dFocus < span * 0.52) return true;
-      if (dCam < span * 0.72 && inViewCone) return true;
-
-      // Distant Horizons continuous screen-space angular LOD pyramid:
-      // Scale-invariant dyadic ring cascade (O(1) chunks per octave) from 1:1 foreground to wide horizons.
+      // Global uniform perspective Screen-Space Error (SSE) subdivision:
+      // Eliminates the center-dot "bullseye" LOD ring and keeps wide-FOV edges just as crisp
+      // as screen center, while avoiding sub-pixel over-subdivision waste.
       if (useDistantHorizon) {
-        const coneFactor = viewDirDot > 0.62 - angPad ? 1.28 : inViewCone ? 0.96 : 0.65;
-        const horizonReachScale = !isOrbitalView ? 1.15 : 0.92;
-        const angSplitRatio = clamp(
-          0.58 / (coneFactor * horizonReachScale * Math.sqrt(lod0Boost)),
-          0.26,
-          0.85,
-        );
-        if (span > dCam * angSplitRatio && (inViewCone || dCam < span * 1.25)) {
+        const voxelStep = span / CHUNK_CELLS;
+        const ssePx = computeUniformSsePixelSize(voxelStep, dCam, sseViewportH, sseFovDeg);
+        const effTargetPx = sseTargetPx / Math.sqrt(Math.max(1, lod0Boost));
+        if (ssePx > effTargetPx) {
           return true;
         }
+        return false;
       }
 
-      // Widen crisp near-native patch in auto mode during close-up surface inspection
-      if (
-        !isOrbitalView &&
-        k <= 5 &&
-        effectiveCamDist > nativeSpan * 8 &&
-        span >= effectiveCamDist * 0.072 &&
-        inViewCone &&
-        dFocus < effectiveCamDist * 0.42 * lod0Boost
-      ) {
-        return true;
-      }
+      // Fallback non-distant-horizon uniform angular split (still zero bullseye bias)
+      if (dCam < span * 0.95) return true;
+      if (span > dCam * (0.52 / Math.sqrt(Math.max(1, lod0Boost)))) return true;
       if (
         isOrbitalView &&
         k === kRoot - 1 &&

@@ -248,6 +248,7 @@ import {
 import {
   MobileCompactBottomDock,
   MobileCompactTopBar,
+  MobileRenderQuickStrip,
   MobileControlWidgetRack,
   MobileLandscapeLeftDeck,
   MobileSheetKind,
@@ -3593,31 +3594,38 @@ export default function App() {
       {showStudioProChrome && <StudioProTopChrome ctrl={studioCtrl} />}
 
       {showMobileWorkstationChrome && !isMobileLandscape && (
-        <MobileCompactTopBar
-          telemetry={telemetry}
-          config={config}
-          kidSafeGuard={companionProgress.kidSafeGuard}
-          mapsOpen={mapsOpen}
-          directorOpen={directorOpen}
-          directorPreviewing={directorPreviewing}
-          activeSheet={mobileSheet}
-          iconOnlyMode={effectiveIconOnlyMode}
-          fullscreenMode={browserAdapt.fullscreenMode}
-          onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
-          onOpenShare={() => setShareModalOpen(true)}
-          onToggleIconOnlyMode={handleToggleIconOnlyMode}
-          onChangeActiveSheet={setMobileSheet}
-          onSelectRightTab={setRightTab}
-          onUpdateConfig={handleUpdateConfig}
-          onChangeLocomotionMode={handleChangeLocomotionMode}
-          onOpenSeedModal={() => setSeedModalOpen(true)}
-          onToggleMaps={() => setMapsOpen((v) => !v)}
-          onToggleDirector={() => setDirectorOpen((v) => !v)}
-          onQuickScreenshot={() => void handleQuickScreenshot()}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          onStopDirectorPreview={handleStopDirectorPreview}
-        />
+        <>
+          <MobileCompactTopBar
+            telemetry={telemetry}
+            config={config}
+            kidSafeGuard={companionProgress.kidSafeGuard}
+            mapsOpen={mapsOpen}
+            directorOpen={directorOpen}
+            directorPreviewing={directorPreviewing}
+            activeSheet={mobileSheet}
+            iconOnlyMode={effectiveIconOnlyMode}
+            fullscreenMode={browserAdapt.fullscreenMode}
+            onToggleFullscreen={() => void browserAdapt.toggleFullscreen()}
+            onOpenShare={() => setShareModalOpen(true)}
+            onToggleIconOnlyMode={handleToggleIconOnlyMode}
+            onChangeActiveSheet={setMobileSheet}
+            onSelectRightTab={setRightTab}
+            onUpdateConfig={handleUpdateConfig}
+            onChangeLocomotionMode={handleChangeLocomotionMode}
+            onOpenSeedModal={() => setSeedModalOpen(true)}
+            onToggleMaps={() => setMapsOpen((v) => !v)}
+            onToggleDirector={() => setDirectorOpen((v) => !v)}
+            onQuickScreenshot={() => void handleQuickScreenshot()}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onStopDirectorPreview={handleStopDirectorPreview}
+          />
+          <MobileRenderQuickStrip
+            config={config}
+            telemetry={telemetry}
+            onUpdateConfig={handleUpdateConfig}
+          />
+        </>
       )}
 
       {/* Main Docked Middle Workstation Area (Canvas stays continuously mounted) */}

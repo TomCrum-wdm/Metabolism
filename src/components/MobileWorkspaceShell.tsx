@@ -83,6 +83,14 @@ import {
   resolveFluidRenderStyle,
   resolveSmoothMeshAlgorithm,
 } from '../engine/renderStyle';
+import {
+  resolveVisualStyleMode,
+  VISUAL_STYLE_OPTIONS,
+} from '../engine/macroPlanetShell';
+import {
+  resolveSseLodPreset,
+  SSE_LOD_PRESETS,
+} from '../engine/asyncChunkMesher';
 import { AppUpdateControl } from './AppUpdateControl';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { NumericCadInput } from './NumericCadInput';
@@ -98,6 +106,177 @@ import {
   getToolButtonMarkerColors,
   typesToMarkerColors,
 } from '../engine/buttonColorMarkers';
+
+export interface MobileRenderQuickStripProps {
+  config: SandboxConfig;
+  telemetry: SandboxTelemetry;
+  onUpdateConfig: (partial: Partial<SandboxConfig>) => void;
+}
+
+/**
+ * Collapsible floating quick debug strip directly below the mobile/tablet top bar.
+ * Surfaces the 4 WebGPU rendering pipelines, uniform SSE LOD presets, LOD heatmap toggle,
+ * and clean inline frame telemetry with zero static pills and zero backdrop-blur over WebGL.
+ */
+export const MobileRenderQuickStrip: React.FC<MobileRenderQuickStripProps> = ({
+  config,
+  telemetry,
+  onUpdateConfig,
+}) => {
+  const [collapsed, setCollapsed] = useState(false);
+  const visualStyle = resolveVisualStyleMode(config.visualStyle);
+  const ssePreset = resolveSseLodPreset(config.sseLodPreset);
+  const heatmapOn = Boolean(config.lodHeatmapEnabled) || config.terrainOverlay === 'lod';
+  const fps = Math.max(0, Math.round(telemetry.fps || 0));
+  const kTri = Math.max(0, (telemetry.terrainVertices || 0) / 3000);
+  const chunks = Math.max(0, telemetry.activeChunks || 0);
+  const fpsTone =
+    fps >= 50 ? 'text-emerald-300' : fps >= 28 ? 'text-amber-300' : 'text-rose-300';
+
+  if (collapsed) {
+    return (
+      <div
+        data-testid="mobile-render-quick-strip-collapsed"
+        className="w-full h-6 px-2 flex items-center justify-between gap-2 bg-[#07090E]/92 border-b border-[#1E293B] text-[10px] shrink-0 select-none z-30"
+      >
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-quick-strip-expand-btn"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            setCollapsed(false);
+          }}
+          className="h-4.5 px-1.5 rounded-xs border border-slate-700/80 bg-[#0B0E17] text-cyan-300 hover:border-cyan-400 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+        >
+          <ChevronDown className="w-3 h-3 shrink-0" />
+          <span>画质·LOD</span>
+        </button>
+        <span className="font-mono tabular-nums text-[9.5px] text-slate-300 whitespace-nowrap truncate">
+          <span className={fpsTone}>{fps} FPS</span>
+          <span className="text-slate-600 mx-1">·</span>
+          <span>{kTri.toFixed(kTri >= 100 ? 0 : 1)}K tri</span>
+          <span className="text-slate-600 mx-1">·</span>
+          <span>{chunks}块</span>
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="mobile-render-quick-strip"
+      className="w-full px-2 py-1 bg-[#07090E]/94 border-b border-[#1E293B] flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[10px] shrink-0 select-none z-30"
+    >
+      {/* 4 WebGPU Rendering Pipelines */}
+      <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="渲染管线">
+        {VISUAL_STYLE_OPTIONS.map((opt) => {
+          const active = visualStyle === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              tabIndex={-1}
+              data-testid={`mobile-quick-style-${opt.id}`}
+              aria-pressed={active}
+              title={opt.label}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUpdateConfig({ visualStyle: opt.id });
+              }}
+              className={`h-6 px-1.5 rounded-xs border text-[9.5px] leading-none cursor-pointer whitespace-nowrap transition-colors ${
+                active
+                  ? 'border-amber-400 bg-amber-950/75 text-amber-100 font-semibold'
+                  : 'border-[#1E293B] bg-[#0B0E17] text-slate-300 hover:border-slate-600'
+              }`}
+            >
+              {opt.shortLabel}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Uniform SSE LOD Presets + Heatmap Debug Toggle */}
+      <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="LOD 分级">
+        {SSE_LOD_PRESETS.map((p) => {
+          const active = ssePreset === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              tabIndex={-1}
+              data-testid={`mobile-quick-sse-${p.id}`}
+              aria-pressed={active}
+              title={p.desc}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUpdateConfig({ sseLodPreset: p.id, sseTargetPx: p.targetPx });
+              }}
+              className={`h-6 px-1.5 rounded-xs border text-[9.5px] leading-none cursor-pointer whitespace-nowrap transition-colors ${
+                active
+                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100 font-semibold'
+                  : 'border-[#1E293B] bg-[#0B0E17] text-slate-300 hover:border-slate-600'
+              }`}
+            >
+              {p.label}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-quick-lod-heatmap-btn"
+          aria-pressed={heatmapOn}
+          title="切换 LOD 八叉树分级热力着色（青1x / 绿2x / 黄4x / 橙8x / 红16x）"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            const next = !heatmapOn;
+            onUpdateConfig({
+              lodHeatmapEnabled: next,
+              ...(config.terrainOverlay === 'lod' && !next
+                ? { terrainOverlay: 'material' }
+                : {}),
+            });
+          }}
+          className={`h-6 px-1.5 ml-0.5 rounded-xs border text-[9.5px] leading-none cursor-pointer whitespace-nowrap transition-colors ${
+            heatmapOn
+              ? 'border-emerald-400 bg-emerald-950/80 text-emerald-100 font-semibold'
+              : 'border-[#1E293B] bg-[#0B0E17] text-slate-300 hover:border-slate-600'
+          }`}
+        >
+          热力
+        </button>
+      </div>
+
+      {/* Inline Telemetry + Collapse */}
+      <div className="flex items-center gap-1.5 ml-auto shrink-0">
+        <span
+          data-testid="mobile-quick-telemetry"
+          className="font-mono tabular-nums text-[9.5px] text-slate-300 whitespace-nowrap"
+        >
+          <span className={fpsTone}>{fps} FPS</span>
+          <span className="text-slate-600 mx-1">·</span>
+          <span>{kTri.toFixed(kTri >= 100 ? 0 : 1)}K tri</span>
+          <span className="text-slate-600 mx-1">·</span>
+          <span>{chunks}块</span>
+        </span>
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-quick-strip-collapse-btn"
+          title="收起快捷条"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            setCollapsed(true);
+          }}
+          className="h-6 px-1 rounded-xs border border-[#1E293B] bg-[#0B0E17] text-slate-400 hover:text-slate-100 hover:border-slate-600 flex items-center cursor-pointer"
+        >
+          <ChevronUp className="w-3 h-3" />
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export type MobileSheetKind =
   | null

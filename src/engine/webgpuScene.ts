@@ -292,8 +292,12 @@ import {
   computeMacroShellBlend,
   computeSmartLodWithHysteresis,
   FrameBudgetMeshingTracker,
+  getLodHeatmapRgb,
+  resolveSseLodPreset,
+  resolveSseTargetPx,
   scoreChunkWorkPriority,
   shouldChunkCastShadow,
+  SseLodPresetId,
 } from './asyncChunkMesher';
 
 export interface CosmosPlacementHudState {
@@ -712,6 +716,9 @@ export interface SandboxConfig {
   cosmosMoveWithChildren?: boolean;
   visualStyle?: VisualStyleMode;
   macroShellEnabled?: boolean;
+  sseLodPreset?: SseLodPresetId;
+  sseTargetPx?: number;
+  lodHeatmapEnabled?: boolean;
   gravityTimeScale?: number;
   gravitySubsteps?: number;
   gravityLaunchSpeedMult?: number;
@@ -957,6 +964,10 @@ export class PlanetarySandboxEngine {
   private readonly lastStreamFocusCheck = new THREE.Vector3(NaN, NaN, NaN);
   private lastStreamLodMode: LodMode | null = null;
   private lastStreamLod0Dist = -1;
+  private lastStreamSseTargetPx = -1;
+  private lastStreamFovDeg = -1;
+  private lastStreamViewportH = -1;
+  private lastLodHeatmapActive = false;
   private lastStreamRenderMode: TerrainRenderMode | null = null;
   private lastStreamSmoothAlgo: SmoothMeshAlgorithm | null = null;
   private lastStreamVoxelRevision = -1;
@@ -1745,6 +1756,8 @@ export class PlanetarySandboxEngine {
     showKeplerOrbits: true,
     visualStyle: 'original',
     macroShellEnabled: true,
+    sseLodPreset: 'uniform',
+    lodHeatmapEnabled: false,
     gravityTimeScale: 1.0,
     gravitySubsteps: 2,
     gravityLaunchSpeedMult: 1.0,
@@ -3499,6 +3512,50 @@ export class PlanetarySandboxEngine {
     this.couplingZoneLines.geometry.setDrawRange(0, v);
   }
 
+  private applyLodHeatmapToMesh(
+    mesh: THREE.Mesh,
+    scaleMult: number,
+    enabled: boolean,
+  ): void {
+    const colAttr = mesh.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
+    if (!colAttr) return;
+    const colArr = colAttr.array as Float32Array;
+    if (!mesh.userData.baseColors || (mesh.userData.baseColors as Float32Array).length !== colArr.length) {
+      mesh.userData.baseColors = new Float32Array(colArr);
+    }
+    const base = mesh.userData.baseColors as Float32Array;
+    if (!enabled) {
+      colArr.set(base);
+      colAttr.needsUpdate = true;
+      return;
+    }
+    const [hr, hg, hb] = getLodHeatmapRgb(scaleMult);
+    // Preserve per-vertex luminance (AO + face shading) so 3D relief stays crystal clear in heatmap view
+    for (let i = 0; i < colArr.length; i += 3) {
+      const lum = Math.max(0.28, Math.min(1.0, (base[i] * 0.299 + base[i + 1] * 0.587 + base[i + 2] * 0.114) * 1.15));
+      colArr[i] = hr * lum;
+      colArr[i + 1] = hg * lum;
+      colArr[i + 2] = hb * lum;
+    }
+    colAttr.needsUpdate = true;
+  }
+
+  private syncLodHeatmapOverlayIfChanged(): void {
+    const active = Boolean(this.config.lodHeatmapEnabled) || this.config.terrainOverlay === 'lod';
+    if (active === this.lastLodHeatmapActive) return;
+    this.lastLodHeatmapActive = active;
+    for (const mesh of this.highResMeshes.values()) {
+      const scaleMult = typeof mesh.userData.lodScaleMult === 'number' ? mesh.userData.lodScaleMult : 1;
+      if (active) {
+        this.applyLodHeatmapToMesh(mesh, scaleMult, true);
+      } else if (this.config.terrainOverlay === 'metabolism') {
+        this.applyFvmColorsToMesh(mesh, true, this.config.metabolismChannel ?? 'species');
+      } else {
+        this.applyLodHeatmapToMesh(mesh, scaleMult, false);
+      }
+    }
+  }
+
   private applyFvmColorsToMesh(
     mesh: THREE.Mesh,
     paintMetabolism: boolean,
@@ -3779,7 +3836,10 @@ export class PlanetarySandboxEngine {
       this.cartoonOutlineThicknessNode = built.thicknessNode;
     }
     if (this.cartoonOutlineThicknessNode) {
-      this.cartoonOutlineThicknessNode.value = Math.max(0.08, this.planet.baseRadius * 0.011);
+      const camDist = this.camera ? this.camera.position.length() : this.planet.baseRadius * 2.5;
+      const baseThick = Math.max(0.06, this.planet.baseRadius * 0.0085);
+      const distScaled = Math.max(baseThick * 0.55, Math.min(this.planet.baseRadius * 0.045, camDist * 0.0042));
+      this.cartoonOutlineThicknessNode.value = distScaled;
     }
     this.cartoonOutlineGroup.visible = true;
 
@@ -5085,6 +5145,14 @@ export class PlanetarySandboxEngine {
           : this.planet.baseRadius * 2.0;
 
     const activeLodMode = explicitOverride?.lodModeOverride ?? this.config.lodMode;
+    const activeSseTargetPx = resolveSseTargetPx(
+      this.config.sseTargetPx ?? resolveSseLodPreset(this.config.sseLodPreset),
+    );
+    const activeFovDeg = this.camera ? this.camera.fov : this.config.perspectiveFov;
+    const activeViewportH = Math.max(
+      240,
+      this.container?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720),
+    );
     const posMoveTol = Math.max(this.planet.nativeVoxelSize * 0.5, camDistToFocus * 0.008);
     const focusMoveTol = Math.max(this.planet.nativeVoxelSize * 0.5, camDistToFocus * 0.01);
     const angDotTol = this.lastStreamPendingTotal === 0 ? 0.992 : 0.9985;
@@ -5095,6 +5163,9 @@ export class PlanetarySandboxEngine {
       this.highResMeshes.size > 0 &&
       this.lastStreamLodMode === activeLodMode &&
       this.lastStreamLod0Dist === this.config.lod0Dist &&
+      Math.abs(this.lastStreamSseTargetPx - activeSseTargetPx) < 0.05 &&
+      Math.abs(this.lastStreamFovDeg - activeFovDeg) < 0.5 &&
+      Math.abs(this.lastStreamViewportH - activeViewportH) < 4 &&
       this.lastStreamRenderMode === this.config.terrainRenderMode &&
       this.lastStreamSmoothAlgo === smoothAlgo &&
       this.lastStreamVoxelRevision === this.planet.voxelRevision &&
@@ -5127,6 +5198,9 @@ export class PlanetarySandboxEngine {
         smoothMeshAlgorithm: smoothAlgo,
         isoLevel: clampIsoSurfaceLevel(this.config.isoSurfaceLevel),
         relaxation: clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation),
+        fovDeg: activeFovDeg,
+        viewportHeightPx: activeViewportH,
+        sseTargetPx: activeSseTargetPx,
       },
     );
 
@@ -5142,6 +5216,9 @@ export class PlanetarySandboxEngine {
     if (camFwdArr) this.lastStreamCamFwd.set(camFwdArr[0], camFwdArr[1], camFwdArr[2]);
     this.lastStreamLodMode = activeLodMode;
     this.lastStreamLod0Dist = this.config.lod0Dist;
+    this.lastStreamSseTargetPx = activeSseTargetPx;
+    this.lastStreamFovDeg = activeFovDeg;
+    this.lastStreamViewportH = activeViewportH;
     this.lastStreamRenderMode = this.config.terrainRenderMode;
     this.lastStreamSmoothAlgo = smoothAlgo;
     this.lastStreamVoxelRevision = this.planet.voxelRevision;
@@ -5194,6 +5271,7 @@ export class PlanetarySandboxEngine {
       const shouldCastShadow =
         item.tier === 'globe' || item.tier === 'hemi' || voxelSpan >= 0.04 * scale;
 
+      const lodHeatmapOn = Boolean(this.config.lodHeatmapEnabled) || this.config.terrainOverlay === 'lod';
       if (existing) {
         existing.geometry.dispose();
         existing.geometry = geo;
@@ -5201,7 +5279,10 @@ export class PlanetarySandboxEngine {
         existing.position.set(ox, oy, oz);
         existing.castShadow = shouldCastShadow;
         existing.userData.baseColors = undefined;
-        if (this.config.terrainOverlay === 'metabolism') {
+        existing.userData.lodScaleMult = item.scaleMult;
+        if (lodHeatmapOn) {
+          this.applyLodHeatmapToMesh(existing, item.scaleMult, true);
+        } else if (this.config.terrainOverlay === 'metabolism') {
           this.applyFvmColorsToMesh(existing, true, this.config.metabolismChannel ?? 'species');
         }
       } else {
@@ -5209,13 +5290,17 @@ export class PlanetarySandboxEngine {
         mesh.position.set(ox, oy, oz);
         mesh.castShadow = shouldCastShadow;
         mesh.receiveShadow = true;
-        if (this.config.terrainOverlay === 'metabolism') {
+        mesh.userData.lodScaleMult = item.scaleMult;
+        if (lodHeatmapOn) {
+          this.applyLodHeatmapToMesh(mesh, item.scaleMult, true);
+        } else if (this.config.terrainOverlay === 'metabolism') {
           this.applyFvmColorsToMesh(mesh, true, this.config.metabolismChannel ?? 'species');
         }
         this.highResGroup.add(mesh);
         this.highResMeshes.set(item.key, mesh);
       }
     }
+    this.syncLodHeatmapOverlayIfChanged();
 
     const gpuVoxelMeshOn = this.isAnyGpuVoxelMeshActive();
     const showMacro = !gpuVoxelMeshOn && !batch.hideMacro;
@@ -11651,6 +11736,20 @@ export class PlanetarySandboxEngine {
     }
     if (partial.visualStyle !== undefined) {
       this.applyVisualStylePipeline(resolveVisualStyleMode(this.config.visualStyle));
+    }
+    if (
+      partial.lodHeatmapEnabled !== undefined ||
+      partial.terrainOverlay !== undefined
+    ) {
+      this.syncLodHeatmapOverlayIfChanged();
+    }
+    if (
+      partial.sseLodPreset !== undefined ||
+      partial.sseTargetPx !== undefined ||
+      partial.perspectiveFov !== undefined
+    ) {
+      this.highResStreamDirty = true;
+      this.lastStreamPendingTotal = Math.max(this.lastStreamPendingTotal, 1);
     }
 
     if (this.terrainMaterial && this.config.wireframe !== prevWireframe) {

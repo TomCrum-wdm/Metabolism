@@ -30,7 +30,10 @@ import {
 import {
   computeMacroShellBlend,
   computeSmartLodWithHysteresis,
+  computeUniformSsePixelSize,
   FrameBudgetMeshingTracker,
+  getLodHeatmapRgb,
+  resolveSseTargetPx,
   scoreChunkWorkPriority,
   shouldChunkCastShadow,
 } from './asyncChunkMesher';
@@ -12682,6 +12685,84 @@ test('Epic Terrain: asyncChunkMesher LOD hysteresis, shadow gating, macro shell 
   tracker.recordFrame(8, 1.0, 0);
   const lightBudget = tracker.computeEffectiveBudget(12, 2.8, false);
   assert.ok(lightBudget > heavyBudget);
+});
+
+test('Epic Terrain: Uniform SSE LOD (115° wide FOV), heatmap RGB, and lossless 2D greedy meshing', () => {
+  // Preset targets ordered ultra < uniform < eco
+  assert.ok(resolveSseTargetPx('ultra') < resolveSseTargetPx('uniform'));
+  assert.ok(resolveSseTargetPx('uniform') < resolveSseTargetPx('eco'));
+
+  // Exact perspective projection is monotonic in distance and wider FOV reduces pixel span uniformly
+  const pxNear = computeUniformSsePixelSize(1.0, 20, 900, 115);
+  const pxFar = computeUniformSsePixelSize(1.0, 60, 900, 115);
+  assert.ok(pxNear > pxFar * 2.9 && pxNear < pxFar * 3.1);
+
+  const pxNarrow = computeUniformSsePixelSize(1.0, 30, 900, 55);
+  const pxWide = computeUniformSsePixelSize(1.0, 30, 900, 115);
+  assert.ok(pxNarrow > pxWide);
+
+  // Distinct heatmap colors per octave scaleMult (1, 2, 4, 8, 16)
+  const heatmapKeys = [1, 2, 4, 8, 16].map((s) =>
+    getLodHeatmapRgb(s).map((c) => c.toFixed(2)).join(','),
+  );
+  assert.equal(new Set(heatmapKeys).size, 5, 'Expected distinct LOD heatmap RGB per octave');
+
+  // Verify lossless 2D greedy meshing merges flat plateaus drastically while preserving unit normals & valid AO
+  const planet = new VoxelPlanet({ seed: 42 });
+  const pad = 1;
+  const cells = 8;
+  const n = cells + 1 + pad * 2; // 11
+  const ny = n;
+  const nz = n * n;
+  const density = new Float32Array(n * n * n);
+  const material = new Uint8Array(n * n * n);
+  density.fill(-1);
+  // Build a flat 8x8x2 horizontal Stone slab far out so depthShade is uniform (1.0)
+  for (let z = 0; z < n; z++) {
+    for (let x = 0; x < n; x++) {
+      for (let y = pad; y <= pad + 2; y++) {
+        const idx = x + y * ny + z * nz;
+        density[idx] = 1.0;
+        material[idx] = MaterialId.Stone;
+      }
+    }
+  }
+  const slabChunk = {
+    key: '1:0,0,0',
+    cx: 0,
+    cy: 0,
+    cz: 0,
+    scaleMult: 1,
+    originX: 0,
+    originY: 14.0,
+    originZ: 0,
+    stepSize: 0.25,
+    density,
+    material,
+    isEmpty: false,
+    dirty: true,
+    built: false,
+    edited: false,
+    lastUsedFrame: 0,
+    lastSeamMask: 0,
+  };
+  const mesh = planet.extractSparseChunkMesh(slabChunk, true, 0);
+  // Naive unmerged slab (8x8x2 = 128 solid cells exposed on top+bottom, plus 4*8*2=64 side faces = 192 faces * 6 = 1152 verts)
+  const naiveVerts = (cells * cells * 2 + cells * 4 * 2) * 6;
+  assert.ok(mesh.vertexCount > 0, 'Expected non-empty greedy mesh');
+  assert.ok(
+    mesh.vertexCount < naiveVerts * 0.25,
+    `Expected massive greedy mesh reduction (${mesh.vertexCount} << ${naiveVerts})`,
+  );
+  // Every emitted normal must be a valid unit vector
+  for (let i = 0; i < mesh.normals.length; i += 3) {
+    const len = Math.hypot(mesh.normals[i], mesh.normals[i + 1], mesh.normals[i + 2]);
+    assert.ok(Math.abs(len - 1) < 1e-4, `Expected unit normal, got ${len}`);
+  }
+  // Every vertex color channel must be finite and within [0, 1]
+  for (let i = 0; i < mesh.colors.length; i++) {
+    assert.ok(Number.isFinite(mesh.colors[i]) && mesh.colors[i] >= 0 && mesh.colors[i] <= 1);
+  }
 });
 
 

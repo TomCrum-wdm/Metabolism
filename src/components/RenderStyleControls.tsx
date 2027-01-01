@@ -36,6 +36,10 @@ import {
   resolveVisualStyleMode,
   VISUAL_STYLE_OPTIONS,
 } from '../engine/macroPlanetShell';
+import {
+  resolveSseLodPreset,
+  SSE_LOD_PRESETS,
+} from '../engine/asyncChunkMesher';
 import { SandboxConfig } from '../engine/webgpuScene';
 import { NumericCadInput } from './NumericCadInput';
 import { SmartRangeSlider } from './SmartRangeSlider';
@@ -74,6 +78,8 @@ export const RenderStyleControls: React.FC<RenderStyleControlsProps> = ({
   const visualStyle = resolveVisualStyleMode(config.visualStyle);
   const activeVisualMeta = getVisualStyleMeta(visualStyle);
   const macroShellEnabled = config.macroShellEnabled !== false;
+  const ssePreset = resolveSseLodPreset(config.sseLodPreset);
+  const lodHeatmapOn = Boolean(config.lodHeatmapEnabled) || config.terrainOverlay === 'lod';
 
   const btnH = compact ? 'h-6 text-[9.5px]' : 'h-7 text-[10px]';
 
@@ -159,6 +165,68 @@ export const RenderStyleControls: React.FC<RenderStyleControlsProps> = ({
             {macroShellEnabled ? '已启用' : '已关闭'}
           </span>
         </button>
+
+        {/* Uniform SSE Screen-Space Error LOD Presets & Heatmap Debug */}
+        <div className="pt-1 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[9.5px] text-slate-300 whitespace-nowrap">
+              SSE 均匀分级 LOD
+            </span>
+            <span className="text-[9px] font-mono tabular-nums text-cyan-300">
+              {SSE_LOD_PRESETS.find((p) => p.id === ssePreset)?.targetPx.toFixed(1)} px
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {SSE_LOD_PRESETS.map((p) => {
+              const active = ssePreset === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  tabIndex={-1}
+                  data-testid={`${testIdPrefix}-sse-${p.id}`}
+                  aria-pressed={active}
+                  title={p.desc}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onUpdateConfig({ sseLodPreset: p.id, sseTargetPx: p.targetPx });
+                  }}
+                  className={`${btnH} px-1 rounded-xs border transition-colors cursor-pointer whitespace-nowrap truncate ${
+                    active
+                      ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100 font-semibold'
+                      : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid={`${testIdPrefix}-lod-heatmap`}
+              aria-pressed={lodHeatmapOn}
+              title="按八叉树层级着色（青1x/绿2x/黄4x/橙8x/红16x），验证无中心靶心圈"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                const next = !lodHeatmapOn;
+                onUpdateConfig({
+                  lodHeatmapEnabled: next,
+                  ...(config.terrainOverlay === 'lod' && !next
+                    ? { terrainOverlay: 'material' }
+                    : {}),
+                });
+              }}
+              className={`${btnH} px-1 rounded-xs border transition-colors cursor-pointer whitespace-nowrap truncate ${
+                lodHeatmapOn
+                  ? 'border-emerald-400 bg-emerald-950/80 text-emerald-100 font-semibold'
+                  : 'border-slate-800 bg-[#080c15] text-slate-300 hover:border-slate-600'
+              }`}
+            >
+              热力
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Terrain Base Mode Switch */}

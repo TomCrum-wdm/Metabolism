@@ -4,7 +4,7 @@ export interface AppVersionInfo {
   buildTime: string;
 }
 
-export const DEFAULT_APP_VERSION = '0.2.0';
+export const DEFAULT_APP_VERSION = '0.2.1';
 
 export const APP_VERSION: string =
   typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : DEFAULT_APP_VERSION;
@@ -134,6 +134,18 @@ export interface VersionReleaseEntry {
  * Built-in chronological release notes displayed directly inside Version Management.
  */
 export const APP_RELEASE_NOTES: ReadonlyArray<VersionReleaseEntry> = [
+  {
+    version: '0.2.1',
+    title: '零损耗多级几何缓存与实时视距切换提速',
+    date: '2027-01-01',
+    summary: '根治切换视角后重新构建地形块、反复执行噪声判定与高频 GC 卡顿的核心瓶颈，在零画质损失前提下实现真正的 360° 实时缓存复用。',
+    highlights: [
+      '新增持久化多接缝 GPU BufferGeometry LRU 缓存：同一地形块不同 seamMask 接缝版本均驻留缓存，回看或旋转视角 0 毫秒直接命中，彻底告别“换视角白加载”',
+      '新增八叉树表面包围盒缓存与已构建子节点滞回保护：消除每帧重复 9 次 3D 噪声求值与背向节点折叠导致的接缝抖动重建',
+      '贪心网格 22 个临时类型化数组全部复用至类级缓冲，消除构建期堆内存分配与 GC 掉帧，并修复稀疏块淘汰与全量扫描瓶颈',
+      '启用真实阴影投射分级（远景 globe/hemi 块关闭实时阴影投射）与 O(visible) 可见集合遍历，大幅降低帧耗',
+    ],
+  },
   {
     version: '0.2.0',
     title: '四套独立 WebGPU 渲染管线与高精宏观行星壳层',

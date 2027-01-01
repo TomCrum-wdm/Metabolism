@@ -37,6 +37,7 @@ import {
   max,
   min,
   mix,
+  normalWorld,
   normalize,
   positionWorld,
   pow,
@@ -56,9 +57,16 @@ import {
 import type Node from 'three/src/nodes/core/Node.js';
 import type ComputeNode from 'three/src/nodes/gpgpu/ComputeNode.js';
 import { MaterialId, MATERIAL_PALETTE, TerrainOverlayMode, VoxelPlanet } from './voxelPlanet';
+import {
+  VISUAL_STYLE_ID,
+  VisualStyleMode,
+  buildCartoonNprColorNode,
+  buildCinematicEpicColorNode,
+  buildRealisticRadiativeColorNode,
+} from './macroPlanetShell';
 
-export const MAX_GPU_VOXEL_AXIS = 72;
-export const MAX_GPU_SURFACE_INSTANCES = 131072;
+export const MAX_GPU_VOXEL_AXIS = 96;
+export const MAX_GPU_SURFACE_INSTANCES = 196608;
 
 export interface GpuVoxelTelemetry {
   readonly enabled: boolean;
@@ -329,6 +337,7 @@ export class GpuVoxelPipeline {
   private readonly uCutawayActive = uniform(0.0);
   private readonly uLiveInstanceCount = uniform(0.0);
   private readonly uGpuOverlayMode = uniform(0.0); // 0=material, 1=temp, 2=density, 3=metab, 4=pressure
+  private readonly uVisualStyle = uniform(0.0); // 0=original, 1=cartoon, 2=cinematic, 3=realistic
   private readonly uVoxelEdges = uniform(1.0);
   private readonly uVoxelEdgeWidth = uniform(0.068);
   private readonly uBloomBoost = uniform(0.0);
@@ -358,15 +367,17 @@ export class GpuVoxelPipeline {
 
   private readbackInFlight = false;
   private lastReadbackAtMs = -1000;
-  public readonly readbackCooldownMs = 140;
+  public readonly readbackCooldownMs = 45;
   private thermoDirty = true;
   private lastThermoDispatchMs = -1000;
-  public readonly thermoMinIntervalMs = 110;
+  public readonly thermoMinIntervalMs = 0;
   private prevThermoKey = '';
   private thermoDispatchCount = 0;
   private surfaceExtractDispatchCount = 0;
   private skippedIdleFrames = 0;
   private readbackCount = 0;
+  private consecutiveDispatchErrors = 0;
+  public readonly errorFaultThreshold = 5;
 
   public gpuHealthy = true;
   public liveVisibleInstances = 0;
@@ -374,6 +385,7 @@ export class GpuVoxelPipeline {
   public livePeakPressureAtm = 1.0;
   public lastDispatchMs = 0;
   public needsSurfaceExtract = true;
+  public onSurfaceCountReady?: (visibleCount: number) => void;
 
   constructor(
     planet: VoxelPlanet,
@@ -664,6 +676,56 @@ export class GpuVoxelPipeline {
       return attribute('position', 'vec3').mul(sc).add(posScale.xyz);
     })();
 
+    const applyVoxelVisualStyle = (
+      rawRgb: Node<'vec3'>,
+      worldNorm: Node<'vec3'>,
+      worldPos: Node<'vec3'>,
+      matF: Node<'float'>,
+    ): Node<'vec3'> => {
+      const viewDir = normalize(cameraPosition.sub(worldPos));
+      const sunDir = normalize(this.uSunDir);
+      const isIceOrCrystal = smoothstep(3.5, 4.0, matF).mul(float(1.0).sub(smoothstep(5.5, 6.0, matF)));
+      const rough = mix(float(0.84), float(0.24), isIceOrCrystal);
+
+      const isCartoon = smoothstep(0.5, 1.0, this.uVisualStyle).mul(
+        float(1.0).sub(smoothstep(1.5, 2.0, this.uVisualStyle)),
+      );
+      const isCinematic = smoothstep(1.5, 2.0, this.uVisualStyle).mul(
+        float(1.0).sub(smoothstep(2.5, 3.0, this.uVisualStyle)),
+      );
+      const isRealistic = smoothstep(2.5, 3.0, this.uVisualStyle);
+
+      const cartoonCol = buildCartoonNprColorNode({
+        baseRgb: rawRgb,
+        worldNormal: worldNorm,
+        viewDir,
+        sunDir,
+        oceanMask: isIceOrCrystal,
+      });
+      const cinematicCol = buildCinematicEpicColorNode({
+        baseRgb: rawRgb,
+        worldNormal: worldNorm,
+        viewDir,
+        sunDir,
+        worldPos,
+        oceanMask: float(0.0),
+      });
+      const realisticCol = buildRealisticRadiativeColorNode({
+        baseRgb: rawRgb,
+        worldNormal: worldNorm,
+        viewDir,
+        sunDir,
+        roughness: rough,
+        oceanMask: float(0.0),
+      });
+
+      let styled = rawRgb;
+      styled = mix(styled, cartoonCol, isCartoon);
+      styled = mix(styled, cinematicCol, isCinematic);
+      styled = mix(styled, realisticCol, isRealistic);
+      return styled;
+    };
+
     const evaluateVoxelColor = (includeBevelAndFvm: boolean): Node<'vec3'> => {
       const instPos = vInstPosScale.xyz;
       const meta = vInstMeta;
@@ -697,6 +759,9 @@ export class GpuVoxelPipeline {
       bbCol = mix(bbCol, bbYellow, smoothstep(0.65, 1.0, tNorm));
       baseCol = mix(baseCol, max(cMagmaHot, bbCol), max(isMagmaMat, smoothstep(820.0, 1300.0, tempK).mul(0.85)));
 
+      // Apply 4 distinct rendering style pipelines on material surface channel
+      const styledBase = applyVoxelVisualStyle(baseCol.mul(aoRaw), normalize(normalWorld), positionWorld, matF);
+
       // Thermal overlay (1)
       const tempC = tempK.sub(273.15);
       let thermCol = mix(color(0x2840b8), color(0x22d3ee), smoothstep(-70.0, -5.0, tempC));
@@ -726,12 +791,12 @@ export class GpuVoxelPipeline {
       const isM = smoothstep(2.5, 3.0, ov).mul(float(1.0).sub(smoothstep(3.5, 4.0, ov)));
       const isP = smoothstep(3.5, 4.0, ov);
 
-      let outRgb = baseCol.mul(aoRaw);
+      let outRgb = styledBase;
       outRgb = mix(outRgb, thermCol, isT);
       outRgb = mix(outRgb, densCol, isD);
       if (includeBevelAndFvm && fvmColorSamplerFn && fvmActiveNode && fvmChannelNode) {
         const fvmSample = fvmColorSamplerFn(instPos, fvmChannelNode);
-        outRgb = mix(outRgb, mix(baseCol, fvmSample, fvmActiveNode), isM);
+        outRgb = mix(outRgb, mix(styledBase, fvmSample, fvmActiveNode), isM);
       }
       outRgb = mix(outRgb, pressCol, isP);
 
@@ -947,6 +1012,24 @@ export class GpuVoxelPipeline {
       const tempK = ts.x;
       const pressAtm = ts.y;
       const hitWorld = evaluateDdaWorldPos();
+      const fCode = hit.z;
+      const ddaWorldNorm = select(
+        fCode.lessThan(0.5),
+        vec3(1.0, 0.0, 0.0),
+        select(
+          fCode.lessThan(1.5),
+          vec3(-1.0, 0.0, 0.0),
+          select(
+            fCode.lessThan(2.5),
+            vec3(0.0, 1.0, 0.0),
+            select(
+              fCode.lessThan(3.5),
+              vec3(0.0, -1.0, 0.0),
+              select(fCode.lessThan(4.5), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0)),
+            ),
+          ),
+        ),
+      );
 
       const cSoil = color(0x307336);
       const cStone = color(0x757d8a);
@@ -967,6 +1050,7 @@ export class GpuVoxelPipeline {
       let bbCol = mix(color(0x991b1b), color(0xf97316), smoothstep(0.15, 0.65, tNorm));
       bbCol = mix(bbCol, color(0xfef08a), smoothstep(0.65, 1.0, tNorm));
       baseCol = mix(baseCol, max(cMagmaHot, bbCol), max(isMagmaMat, smoothstep(820.0, 1300.0, tempK).mul(0.85)));
+      const styledBase = applyVoxelVisualStyle(baseCol, ddaWorldNorm, hitWorld, matF);
 
       const tempC = tempK.sub(273.15);
       let thermCol = mix(color(0x2840b8), color(0x22d3ee), smoothstep(-70.0, -5.0, tempC));
@@ -991,7 +1075,7 @@ export class GpuVoxelPipeline {
       const isD = smoothstep(1.5, 2.0, ov).mul(float(1.0).sub(smoothstep(2.5, 3.0, ov)));
       const isP = smoothstep(3.5, 4.0, ov);
 
-      let outRgb = baseCol;
+      let outRgb = styledBase;
       outRgb = mix(outRgb, thermCol, isT);
       outRgb = mix(outRgb, densCol, isD);
       outRgb = mix(outRgb, pressCol, isP);
@@ -1002,7 +1086,6 @@ export class GpuVoxelPipeline {
 
       // Compute face-aligned UV for crisp DDA voxel edge lines
       const frac = fract(hitWorld.sub(vec3(ddaBoxMin)).div(hVal));
-      const fCode = hit.z;
       const faceUv = select(
         fCode.lessThan(1.5),
         vec2(frac.z, frac.y),
@@ -1070,11 +1153,20 @@ export class GpuVoxelPipeline {
     this.ddaMesh.visible = false;
   }
 
+  public resetFault(): void {
+    this.consecutiveDispatchErrors = 0;
+    this.gpuHealthy = true;
+  }
+
   /**
    * Syncs full planet density & material grids into GPU StorageBuffers.
-   * Handles both 1:1 macro resolution and resampled super-res grids cleanly.
+   * When a live WebGPU renderer is provided, thermal pressure & surface extraction execute
+   * directly on GPU Compute shaders instead of looping over all voxels on CPU.
    */
-  public uploadFromPlanet(planet: VoxelPlanet): void {
+  public uploadFromPlanet(
+    planet: VoxelPlanet,
+    renderer?: THREE.WebGPURenderer | null,
+  ): void {
     const gN = planet.gridN;
     const gpuN = this.axisSize;
     const densArr = this.densityAttr.array as Float32Array;
@@ -1107,7 +1199,36 @@ export class GpuVoxelPipeline {
       }
     }
 
-    // Seed initial thermo-pressure baseline synchronously so first frame has valid pressure
+    this.densityAttr.needsUpdate = true;
+    this.materialAttr.needsUpdate = true;
+
+    if (renderer && this.gpuHealthy) {
+      // Zero thermoStress so thermoPressurePassNode initializes baseline fields directly on GPU
+      tsArr.fill(0);
+      this.thermoStressAttr.needsUpdate = true;
+      try {
+        renderer.compute([
+          this.resetCountersNode,
+          this.thermoPressurePassNode,
+          this.extractSurfaceNode,
+        ]);
+        this.consecutiveDispatchErrors = 0;
+        this.surfaceExtractDispatchCount++;
+        this.thermoDispatchCount++;
+        this.needsSurfaceExtract = false;
+        this.thermoDirty = false;
+        this.lastThermoDispatchMs = performance.now();
+        this.scheduleCountersReadback(renderer, true);
+        return;
+      } catch {
+        this.consecutiveDispatchErrors++;
+        if (this.consecutiveDispatchErrors >= this.errorFaultThreshold) {
+          this.gpuHealthy = false;
+        }
+      }
+    }
+
+    // Synchronous CPU fallback path (unit tests or non-WebGPU execution)
     for (let iz = 0; iz < gpuN; iz++) {
       const wz = -half + iz * step;
       for (let iy = 0; iy < gpuN; iy++) {
@@ -1135,12 +1256,39 @@ export class GpuVoxelPipeline {
       }
     }
 
-    this.densityAttr.needsUpdate = true;
-    this.materialAttr.needsUpdate = true;
     this.thermoStressAttr.needsUpdate = true;
     this.rebuildSurfaceCpu(Number(this.uCutawayActive.value) > 0.5);
     this.needsSurfaceExtract = true;
     this.thermoDirty = true;
+  }
+
+  public rebuildSurfaceGpu(
+    renderer: THREE.WebGPURenderer,
+    cutawayActive = Number(this.uCutawayActive.value) > 0.5,
+  ): boolean {
+    if (!this.gpuHealthy) return false;
+    this.uCutawayActive.value = cutawayActive ? 1.0 : 0.0;
+    try {
+      renderer.compute([
+        this.resetCountersNode,
+        this.thermoPressurePassNode,
+        this.extractSurfaceNode,
+      ]);
+      this.consecutiveDispatchErrors = 0;
+      this.surfaceExtractDispatchCount++;
+      this.thermoDispatchCount++;
+      this.needsSurfaceExtract = false;
+      this.thermoDirty = false;
+      this.lastThermoDispatchMs = performance.now();
+      this.scheduleCountersReadback(renderer, true);
+      return true;
+    } catch {
+      this.consecutiveDispatchErrors++;
+      if (this.consecutiveDispatchErrors >= this.errorFaultThreshold) {
+        this.gpuHealthy = false;
+      }
+      return false;
+    }
   }
 
   /**
@@ -1332,6 +1480,7 @@ export class GpuVoxelPipeline {
     overlayMode: TerrainOverlayMode;
     voxelEdges: boolean;
     bloomEnabled: boolean;
+    visualStyle?: VisualStyleMode;
     ddaMaxSteps?: number;
     ddaDensityThreshold?: number;
     voxelEdgeWidth?: number;
@@ -1341,6 +1490,9 @@ export class GpuVoxelPipeline {
     this.uGravityScale.value = Math.max(0.05, params.gravityScale);
     this.uCoreTempC.value = params.coreTempC;
     this.uSunDir.value.set(params.sunDir[0], params.sunDir[1], params.sunDir[2]);
+    if (params.visualStyle) {
+      this.uVisualStyle.value = VISUAL_STYLE_ID[params.visualStyle];
+    }
     const prevCut = Number(this.uCutawayActive.value) > 0.5;
     if (prevCut !== params.cutawayActive) {
       this.uCutawayActive.value = params.cutawayActive ? 1.0 : 0.0;
@@ -1421,11 +1573,15 @@ export class GpuVoxelPipeline {
         this.thermoDirty = false;
         this.lastThermoDispatchMs = t0;
       }
+      this.consecutiveDispatchErrors = 0;
       this.gpuHealthy = true;
       this.lastDispatchMs = performance.now() - t0;
       this.scheduleCountersReadback(renderer, runExtract);
     } catch {
-      this.gpuHealthy = false;
+      this.consecutiveDispatchErrors++;
+      if (this.consecutiveDispatchErrors >= this.errorFaultThreshold) {
+        this.gpuHealthy = false;
+      }
     }
   }
 
@@ -1443,10 +1599,14 @@ export class GpuVoxelPipeline {
       .then((buf) => {
         const u = new Uint32Array(buf);
         const vis = Math.min(this.maxInstances, u[0] ?? 0);
+        const prevVis = this.liveVisibleInstances;
         if (vis > 0) {
           this.liveVisibleInstances = vis;
           this.uLiveInstanceCount.value = vis;
           this.instancedMesh.count = vis;
+          if (prevVis === 0) {
+            this.onSurfaceCountReady?.(vis);
+          }
         }
         this.liveMagmaVoxels = u[1] ?? 0;
         this.livePeakPressureAtm = Math.max(1.0, (u[2] ?? 10) / 10.0);

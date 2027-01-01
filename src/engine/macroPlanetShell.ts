@@ -7,7 +7,14 @@
 
 import * as THREE from 'three/webgpu';
 import {
+  Break,
   Fn,
+  If,
+  Loop,
+  abs,
+  atomicMax,
+  atomicMin,
+  atomicStore,
   cameraPosition,
   clamp as tslClamp,
   color,
@@ -17,6 +24,7 @@ import {
   float,
   floor,
   fract,
+  instanceIndex,
   length,
   max,
   min,
@@ -32,12 +40,18 @@ import {
   select,
   sin,
   smoothstep,
+  storage,
   texture,
+  textureStore,
+  uint,
   uniform,
   uv,
+  uvec2,
   vec2,
   vec3,
+  vec4,
 } from 'three/tsl';
+import type ComputeNode from 'three/src/nodes/gpgpu/ComputeNode.js';
 import { MaterialId, MATERIAL_PALETTE, VoxelPlanet } from './voxelPlanet';
 
 export type VisualStyleMode = 'original' | 'cartoon' | 'cinematic' | 'realistic';
@@ -486,10 +500,10 @@ export interface MacroShellTextures {
   readonly normalData: Uint8Array;
   readonly heightData: Uint8Array;
   readonly emissiveData: Uint8Array;
-  readonly albedoTex: THREE.DataTexture;
-  readonly normalTex: THREE.DataTexture;
-  readonly heightTex: THREE.DataTexture;
-  readonly emissiveTex: THREE.DataTexture;
+  readonly albedoTex: THREE.Texture;
+  readonly normalTex: THREE.Texture;
+  readonly heightTex: THREE.Texture;
+  readonly emissiveTex: THREE.Texture;
   readonly minRadius: number;
   readonly maxRadius: number;
 }
@@ -780,6 +794,447 @@ export class MacroShellBaker {
     this.textures.normalTex.dispose();
     this.textures.heightTex.dispose();
     this.textures.emissiveTex.dispose();
+  }
+}
+
+export interface GpuMacroShellVoxelSource {
+  readonly axisSize: number;
+  readonly worldHalf: number;
+  readonly voxelSize: number;
+  readonly baseRadius: number;
+  readonly densityReadNode: any;
+  readonly materialReadNode: any;
+}
+
+export const GPU_MACRO_SHELL_WIDTH = 384;
+export const GPU_MACRO_SHELL_HEIGHT = 192;
+
+function createMacroStorageTex(width: number, height: number): THREE.StorageTexture {
+  const tex = new THREE.StorageTexture(width, height);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Full WebGPU Compute Macro Planet Shell Baker.
+ * Raymarches all 384x192 equirectangular spherical texels in parallel directly on GPU
+ * from GpuVoxelPipeline storage buffers into zero-readback StorageTextures.
+ */
+export class GpuMacroShellBaker {
+  public readonly width: number;
+  public readonly height: number;
+  public readonly textures: MacroShellTextures;
+  public readonly albedoTex: THREE.StorageTexture;
+  public readonly normalTex: THREE.StorageTexture;
+  public readonly heightTex: THREE.StorageTexture;
+  public readonly emissiveTex: THREE.StorageTexture;
+
+  private readonly rawHeightsAttr: THREE.StorageBufferAttribute;
+  private readonly surfacePackAttr: THREE.StorageBufferAttribute;
+  private readonly minmaxAtomicAttr: THREE.StorageBufferAttribute;
+
+  private readonly uBaseRadius = uniform(13.0);
+  private readonly uSeaLevelR = uniform(12.9);
+  private readonly uOuterR = uniform(18.0);
+
+  private readonly resetMinMaxNode: ComputeNode;
+  private readonly bakeSurfaceNode: ComputeNode;
+  private readonly bakeHeightNormalNode: ComputeNode;
+
+  private bakedRevision = -1;
+  private passId = 0;
+  private readbackInFlight = false;
+  public lastBakeMs = 0;
+  public readonly source: GpuMacroShellVoxelSource;
+
+  constructor(
+    source: GpuMacroShellVoxelSource,
+    width = GPU_MACRO_SHELL_WIDTH,
+    height = GPU_MACRO_SHELL_HEIGHT,
+  ) {
+    this.source = source;
+    this.width = Math.max(128, Math.min(1024, Math.floor(width)));
+    this.height = Math.max(64, Math.min(512, Math.floor(height)));
+    const pixelCount = this.width * this.height;
+
+    this.uBaseRadius.value = source.baseRadius;
+    this.uSeaLevelR.value = source.baseRadius * 0.992;
+    this.uOuterR.value = Math.max(source.worldHalf * 1.15, source.baseRadius * 1.45);
+
+    this.albedoTex = createMacroStorageTex(this.width, this.height);
+    this.normalTex = createMacroStorageTex(this.width, this.height);
+    this.heightTex = createMacroStorageTex(this.width, this.height);
+    this.emissiveTex = createMacroStorageTex(this.width, this.height);
+
+    const emptyBytes = new Uint8Array(0);
+    this.textures = {
+      width: this.width,
+      height: this.height,
+      albedoData: emptyBytes,
+      normalData: emptyBytes,
+      heightData: emptyBytes,
+      emissiveData: emptyBytes,
+      albedoTex: this.albedoTex,
+      normalTex: this.normalTex,
+      heightTex: this.heightTex,
+      emissiveTex: this.emissiveTex,
+      minRadius: source.baseRadius * 0.9,
+      maxRadius: source.baseRadius * 1.1,
+    };
+
+    this.rawHeightsAttr = new THREE.StorageBufferAttribute(new Float32Array(pixelCount), 1);
+    this.surfacePackAttr = new THREE.StorageBufferAttribute(new Float32Array(pixelCount * 4), 4);
+    this.minmaxAtomicAttr = new THREE.StorageBufferAttribute(new Uint32Array([999999999, 0]), 1);
+
+    const rawHeightsWrite = storage(this.rawHeightsAttr, 'float', pixelCount);
+    const rawHeightsRead = storage(this.rawHeightsAttr, 'float', pixelCount).toReadOnly();
+    const surfacePackWrite = storage(this.surfacePackAttr, 'vec4', pixelCount);
+    const surfacePackRead = storage(this.surfacePackAttr, 'vec4', pixelCount).toReadOnly();
+    const minmaxAtomic = storage(this.minmaxAtomicAttr, 'uint', 2).toAtomic();
+    const minmaxRead = storage(this.minmaxAtomicAttr, 'uint', 2).toReadOnly();
+
+    const wU = uint(this.width);
+    const hU = uint(this.height);
+    const wF = float(this.width);
+    const hF = float(this.height);
+    const axisU = uint(source.axisSize);
+    const axisSqU = uint(source.axisSize * source.axisSize);
+    const axisMaxU = uint(source.axisSize - 1);
+    const axisMaxF = float(source.axisSize - 1);
+    const halfF = float(source.worldHalf);
+    const invStep = float(1.0 / source.voxelSize);
+    const voxStepF = float(source.voxelSize);
+
+    const sampleNearestDensity = (pos: any) => {
+      const gx = uint(tslClamp(floor(pos.x.add(halfF).mul(invStep).add(0.5)), 0.0, axisMaxF));
+      const gy = uint(tslClamp(floor(pos.y.add(halfF).mul(invStep).add(0.5)), 0.0, axisMaxF));
+      const gz = uint(tslClamp(floor(pos.z.add(halfF).mul(invStep).add(0.5)), 0.0, axisMaxF));
+      return source.densityReadNode.element(gx.add(gy.mul(axisU)).add(gz.mul(axisSqU)));
+    };
+
+    const sampleTrilinearDensity = (pos: any) => {
+      const gxF = tslClamp(pos.x.add(halfF).mul(invStep), 0.0, axisMaxF);
+      const gyF = tslClamp(pos.y.add(halfF).mul(invStep), 0.0, axisMaxF);
+      const gzF = tslClamp(pos.z.add(halfF).mul(invStep), 0.0, axisMaxF);
+      const x0 = uint(floor(gxF));
+      const y0 = uint(floor(gyF));
+      const z0 = uint(floor(gzF));
+      const x1 = uint(min(floor(gxF).add(1.0), axisMaxF));
+      const y1 = uint(min(floor(gyF).add(1.0), axisMaxF));
+      const z1 = uint(min(floor(gzF).add(1.0), axisMaxF));
+      const fx = gxF.sub(float(x0));
+      const fy = gyF.sub(float(y0));
+      const fz = gzF.sub(float(z0));
+
+      const at = (ix: any, iy: any, iz: any) =>
+        source.densityReadNode.element(ix.add(iy.mul(axisU)).add(iz.mul(axisSqU)));
+
+      const c00 = mix(at(x0, y0, z0), at(x1, y0, z0), fx);
+      const c10 = mix(at(x0, y1, z0), at(x1, y1, z0), fx);
+      const c01 = mix(at(x0, y0, z1), at(x1, y0, z1), fx);
+      const c11 = mix(at(x0, y1, z1), at(x1, y1, z1), fx);
+      return mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
+    };
+
+    const sampleNearestMat = (pos: any) => {
+      const gx = uint(tslClamp(floor(pos.x.add(halfF).mul(invStep).add(0.5)), 0.0, axisMaxF));
+      const gy = uint(tslClamp(floor(pos.y.add(halfF).mul(invStep).add(0.5)), 0.0, axisMaxF));
+      const gz = uint(tslClamp(floor(pos.z.add(halfF).mul(invStep).add(0.5)), 0.0, axisMaxF));
+      return source.materialReadNode.element(gx.add(gy.mul(axisU)).add(gz.mul(axisSqU)));
+    };
+
+    // Pass 0: Reset min/max radial atomics
+    this.resetMinMaxNode = Fn(() => {
+      If(instanceIndex.equal(uint(0)), () => {
+        atomicStore(minmaxAtomic.element(uint(0)), uint(999999999));
+      });
+      If(instanceIndex.equal(uint(1)), () => {
+        atomicStore(minmaxAtomic.element(uint(1)), uint(0));
+      });
+    })().compute(2, [2]).setName('GpuMacroShellResetMinMax');
+
+    // Pass 1: Parallel spherical raymarch & sRGB->linear PBR albedo/emissive bake
+    this.bakeSurfaceNode = Fn(() => {
+      const idx = instanceIndex;
+      const py = idx.div(wU);
+      const px = idx.sub(py.mul(wU));
+      const uvCoord = uvec2(px, py);
+
+      const u = float(px).add(0.5).div(wF);
+      const v = float(py).add(0.5).div(hF);
+      const phi = float(1.0).sub(v).mul(Math.PI);
+      const theta = u.mul(Math.PI * 2.0);
+      const sinPhi = sin(phi);
+      const cosPhi = cos(phi);
+      const dir = vec3(sinPhi.negate().mul(cos(theta)), cosPhi, sinPhi.mul(sin(theta)));
+
+      // Intersect ray starting at outerR*dir walking inward (-dir) with voxel AABB
+      const ro = dir.mul(this.uOuterR);
+      const rd = dir.negate();
+      const boxMax = vec3(halfF.sub(voxStepF.mul(0.2)));
+      const boxMin = boxMax.negate();
+      const invX = float(1.0).div(select(abs(rd.x).lessThan(1e-5), select(rd.x.greaterThanEqual(0.0), float(1e-5), float(-1e-5)), rd.x));
+      const invY = float(1.0).div(select(abs(rd.y).lessThan(1e-5), select(rd.y.greaterThanEqual(0.0), float(1e-5), float(-1e-5)), rd.y));
+      const invZ = float(1.0).div(select(abs(rd.z).lessThan(1e-5), select(rd.z.greaterThanEqual(0.0), float(1e-5), float(-1e-5)), rd.z));
+      const invRd = vec3(invX, invY, invZ);
+      const t0v = boxMin.sub(ro).mul(invRd);
+      const t1v = boxMax.sub(ro).mul(invRd);
+      const tSmall = min(t0v, t1v);
+      const tBig = max(t0v, t1v);
+      const tStart = max(max(tSmall.x, tSmall.y), max(tSmall.z, float(0.001)));
+      const tEnd = min(min(tBig.x, tBig.y), min(tBig.z, this.uOuterR.mul(1.2)));
+
+      const hitFound = float(0.0).toVar();
+      const tHit = this.uOuterR.sub(this.uSeaLevelR).toVar();
+
+      If(tEnd.greaterThan(tStart), () => {
+        const steps = 48;
+        const dtStep = tEnd.sub(tStart).div(float(steps));
+        const prevT = tStart.toVar();
+        const prevD = sampleNearestDensity(ro.add(rd.mul(tStart))).toVar();
+
+        If(prevD.greaterThan(0.0), () => {
+          hitFound.assign(1.0);
+          tHit.assign(tStart);
+        }).Else(() => {
+          const s = uint(1).toVar();
+          Loop(steps, () => {
+            const curT = tStart.add(float(s).mul(dtStep));
+            const curD = sampleNearestDensity(ro.add(rd.mul(curT)));
+            If(curD.greaterThan(0.0), () => {
+              // Binary bisection refinement using smooth trilinear density field
+              const loT = prevT.toVar();
+              const hiT = curT.toVar();
+              Loop(5, () => {
+                const midT = loT.add(hiT).mul(0.5);
+                const midD = sampleTrilinearDensity(ro.add(rd.mul(midT)));
+                If(midD.greaterThan(0.0), () => {
+                  hiT.assign(midT);
+                }).Else(() => {
+                  loT.assign(midT);
+                });
+              });
+              hitFound.assign(1.0);
+              tHit.assign(loT.add(hiT).mul(0.5));
+              Break();
+            });
+            prevT.assign(curT);
+            s.addAssign(uint(1));
+          });
+        });
+      });
+
+      const outAlbedoLin = vec3(0.005, 0.025, 0.088).toVar();
+      const outEmissiveLin = vec3(0.0, 0.0, 0.0).toVar();
+      const outR = this.uSeaLevelR.toVar();
+      const outIsOcean = float(1.0).toVar();
+      const outRough = float(0.09).toVar();
+      const outMetal = float(0.0).toVar();
+
+      If(hitFound.greaterThan(0.5), () => {
+        const hitPos = ro.add(rd.mul(tHit));
+        const r = length(hitPos);
+        outR.assign(r);
+
+        const inward = max(voxStepF.mul(0.28), float(0.06));
+        const matU = sampleNearestMat(hitPos.sub(dir.mul(inward)));
+        const matF = float(matU);
+
+        // Smooth surface normal from trilinear density gradient
+        const eps = max(voxStepF.mul(0.45), float(0.06));
+        const gx = sampleTrilinearDensity(hitPos.add(vec3(eps, 0.0, 0.0))).sub(
+          sampleTrilinearDensity(hitPos.sub(vec3(eps, 0.0, 0.0))),
+        );
+        const gy = sampleTrilinearDensity(hitPos.add(vec3(0.0, eps, 0.0))).sub(
+          sampleTrilinearDensity(hitPos.sub(vec3(0.0, eps, 0.0))),
+        );
+        const gz = sampleTrilinearDensity(hitPos.add(vec3(0.0, 0.0, eps))).sub(
+          sampleTrilinearDensity(hitPos.sub(vec3(0.0, 0.0, eps))),
+        );
+        // Density > 0 inside, so outward normal is -grad(density)
+        const surfNorm = normalize(vec3(gx, gy, gz).negate().add(dir.mul(0.001)));
+
+        // Match MATERIAL_PALETTE linear/sRGB baseline colors
+        const cSoil = vec3(0.188, 0.451, 0.212);
+        const cStone = vec3(0.459, 0.490, 0.541);
+        const cBasalt = vec3(0.212, 0.231, 0.278);
+        const cCrystal = vec3(0.161, 0.820, 0.878);
+        const cIce = vec3(0.910, 0.949, 0.988);
+        const cSand = vec3(0.749, 0.561, 0.388);
+        const cMagma = vec3(1.0, 0.333, 0.0);
+
+        const palCol = mix(cStone, cSoil, smoothstep(0.5, 1.0, matF).mul(float(1.0).sub(smoothstep(1.5, 2.0, matF)))).toVar();
+        palCol.assign(mix(palCol, cBasalt, smoothstep(2.5, 3.0, matF).mul(float(1.0).sub(smoothstep(3.5, 4.0, matF)))));
+        palCol.assign(mix(palCol, cCrystal, smoothstep(3.5, 4.0, matF).mul(float(1.0).sub(smoothstep(4.5, 5.0, matF)))));
+        palCol.assign(mix(palCol, cIce, smoothstep(4.5, 5.0, matF).mul(float(1.0).sub(smoothstep(5.5, 6.0, matF)))));
+        palCol.assign(mix(palCol, cSand, smoothstep(5.5, 6.0, matF).mul(float(1.0).sub(smoothstep(6.5, 7.0, matF)))));
+        const isMagma = smoothstep(6.5, 7.0, matF);
+        palCol.assign(mix(palCol, cMagma, isMagma));
+
+        const isCrystal = smoothstep(3.5, 4.0, matF).mul(float(1.0).sub(smoothstep(4.5, 5.0, matF)));
+        const isIce = smoothstep(4.5, 5.0, matF).mul(float(1.0).sub(smoothstep(5.5, 6.0, matF)));
+        const palRough = mix(float(0.84), float(0.24), max(isCrystal, isIce)).toVar();
+        palRough.assign(mix(palRough, float(0.35), isMagma));
+        const palMetal = isCrystal.mul(0.25);
+        const palGlow = isCrystal.mul(0.65).add(isMagma.mul(1.55));
+
+        const isOcean = r.lessThan(this.uSeaLevelR);
+        outIsOcean.assign(select(isOcean, float(1.0), float(0.0)));
+
+        const baseR = max(this.uBaseRadius, float(0.1));
+        const rr = palCol.x.toVar();
+        const gg = palCol.y.toVar();
+        const bb = palCol.z.toVar();
+        const roughV = palRough.toVar();
+
+        If(isOcean, () => {
+          const depthFrac = tslClamp(this.uSeaLevelR.sub(r).div(max(float(0.5), baseR.mul(0.12))), 0.0, 1.0);
+          rr.assign(rr.mul(0.25).add(float(0.04).add(float(1.0).sub(depthFrac).mul(0.08)).mul(0.75)));
+          gg.assign(gg.mul(0.25).add(float(0.14).add(float(1.0).sub(depthFrac).mul(0.26)).mul(0.75)));
+          bb.assign(bb.mul(0.25).add(float(0.28).add(float(1.0).sub(depthFrac).mul(0.34)).mul(0.75)));
+          roughV.assign(float(0.08).add(depthFrac.mul(0.08)));
+        }).Else(() => {
+          const latAbs = abs(dir.y);
+          const relAlt = r.sub(baseR).div(max(float(0.5), baseR.mul(0.14)));
+          const slope = float(1.0).sub(max(float(0.0), dot(surfNorm, dir)));
+          If(relAlt.greaterThan(0.35).or(latAbs.greaterThan(0.84)), () => {
+            const snow = tslClamp(
+              max(relAlt.sub(0.35).mul(1.4), latAbs.sub(0.84).mul(5.0)).mul(float(1.0).sub(slope.mul(0.8))),
+              0.0,
+              1.0,
+            );
+            rr.assign(mix(rr, float(0.92), snow));
+            gg.assign(mix(gg, float(0.95), snow));
+            bb.assign(mix(bb, float(0.99), snow));
+            roughV.assign(mix(roughV, float(0.32), snow));
+          }).ElseIf(slope.greaterThan(0.32), () => {
+            const rock = tslClamp(slope.sub(0.32).mul(2.2), 0.0, 1.0);
+            rr.assign(mix(rr, float(0.36), rock));
+            gg.assign(mix(gg, float(0.35), rock));
+            bb.assign(mix(bb, float(0.38), rock));
+          });
+        });
+
+        // StorageTexture uses NoColorSpace -> convert sRGB-authored material RGB to linear
+        outAlbedoLin.assign(pow(tslClamp(vec3(rr, gg, bb), 0.0, 1.0), vec3(2.2)));
+        outEmissiveLin.assign(pow(tslClamp(palCol.mul(palGlow), 0.0, 1.0), vec3(2.2)));
+        outRough.assign(roughV);
+        outMetal.assign(palMetal);
+      });
+
+      rawHeightsWrite.element(idx).assign(outR);
+      surfacePackWrite.element(idx).assign(vec4(outIsOcean, outRough, outMetal, 0.0));
+      const rMm = uint(tslClamp(outR.mul(1000.0), 1.0, 999999000.0));
+      atomicMin(minmaxAtomic.element(uint(0)), rMm);
+      atomicMax(minmaxAtomic.element(uint(1)), rMm);
+
+      textureStore(this.albedoTex, uvCoord, vec4(outAlbedoLin, 1.0)).toWriteOnly();
+      textureStore(this.emissiveTex, uvCoord, vec4(outEmissiveLin, 1.0)).toWriteOnly();
+    })().compute(pixelCount, [64]).setName('GpuMacroShellSurfaceBake');
+
+    // Pass 2: Normalized radial heightmap + tangent-space relief normal map bake
+    this.bakeHeightNormalNode = Fn(() => {
+      const idx = instanceIndex;
+      const py = idx.div(wU);
+      const px = idx.sub(py.mul(wU));
+      const uvCoord = uvec2(px, py);
+
+      const minR = float(minmaxRead.element(uint(0))).div(1000.0);
+      const maxR = max(minR.add(0.05), float(minmaxRead.element(uint(1))).div(1000.0));
+      const span = maxR.sub(minR);
+
+      const xm = px.add(wU).sub(uint(1)).mod(wU);
+      const xp = px.add(uint(1)).mod(wU);
+      const ym = select(py.greaterThan(uint(0)), py.sub(uint(1)), uint(0));
+      const yp = uint(min(float(py).add(1.0), hF.sub(1.0)));
+
+      const hC = rawHeightsRead.element(idx);
+      const hL = rawHeightsRead.element(py.mul(wU).add(xm));
+      const hR = rawHeightsRead.element(py.mul(wU).add(xp));
+      const hD = rawHeightsRead.element(ym.mul(wU).add(px));
+      const hUVal = rawHeightsRead.element(yp.mul(wU).add(px));
+
+      const hNorm = tslClamp(hC.sub(minR).div(span), 0.0, 1.0);
+      const pack = surfacePackRead.element(idx);
+      textureStore(this.heightTex, uvCoord, vec4(hNorm, pack.x, pack.y, pack.z)).toWriteOnly();
+
+      const slopeScale = float(1.6).div(max(float(0.08), this.uBaseRadius.mul(Math.PI * 2.0).div(wF)));
+      const nVec = normalize(vec3(hL.sub(hR).mul(slopeScale), hD.sub(hUVal).mul(slopeScale), float(1.0)));
+      textureStore(
+        this.normalTex,
+        uvCoord,
+        vec4(nVec.mul(0.5).add(0.5), 1.0),
+      ).toWriteOnly();
+    })().compute(pixelCount, [64]).setName('GpuMacroShellHeightNormalBake');
+  }
+
+  public get lastBakedRevision(): number {
+    return this.bakedRevision;
+  }
+
+  public get currentPassId(): number {
+    return this.passId;
+  }
+
+  public bake(
+    renderer: THREE.WebGPURenderer,
+    voxelRevision: number,
+    seaLevelR?: number,
+    onBoundsReady?: (minRadius: number, maxRadius: number) => void,
+  ): boolean {
+    const baseR = this.source.baseRadius;
+    this.uBaseRadius.value = baseR;
+    this.uSeaLevelR.value = seaLevelR ?? baseR * 0.992;
+    this.uOuterR.value = Math.max(this.source.worldHalf * 1.15, baseR * 1.45);
+
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    try {
+      renderer.compute([
+        this.resetMinMaxNode,
+        this.bakeSurfaceNode,
+        this.bakeHeightNormalNode,
+      ]);
+      this.bakedRevision = voxelRevision;
+      this.passId++;
+      this.lastBakeMs = typeof performance !== 'undefined' ? performance.now() - t0 : 0;
+
+      if (!this.readbackInFlight) {
+        this.readbackInFlight = true;
+        void renderer
+          .getArrayBufferAsync(this.minmaxAtomicAttr)
+          .then((buf) => {
+            const u = new Uint32Array(buf);
+            const rawMin = (u[0] ?? 0) / 1000.0;
+            const rawMax = (u[1] ?? 0) / 1000.0;
+            const safeMin = rawMin > 0.1 && rawMin < 1e6 ? rawMin : baseR * 0.9;
+            const safeMax = Math.max(safeMin + 0.05, rawMax > 0.1 && rawMax < 1e6 ? rawMax : baseR * 1.1);
+            (this.textures as { minRadius: number }).minRadius = safeMin;
+            (this.textures as { maxRadius: number }).maxRadius = safeMax;
+            onBoundsReady?.(safeMin, safeMax);
+          })
+          .catch(() => {
+            // Safe ignore on dispose
+          })
+          .finally(() => {
+            this.readbackInFlight = false;
+          });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public dispose(): void {
+    this.albedoTex.dispose();
+    this.normalTex.dispose();
+    this.heightTex.dispose();
+    this.emissiveTex.dispose();
   }
 }
 

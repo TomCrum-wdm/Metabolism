@@ -1554,6 +1554,14 @@ export class WebGpuFvmComputeSolver {
     })().compute(N, [64]).setName('MetabolismSyncPingAuxMacroPass');
   }
 
+  private consecutiveDispatchErrors = 0;
+  public readonly errorFaultThreshold = 5;
+
+  public resetFault(): void {
+    this.consecutiveDispatchErrors = 0;
+    this.gpuHealthy = true;
+  }
+
   public updateHypergraphKinetics(hypergraph: CompiledReactionHypergraph): void {
     this.numSpecies = Math.min(MAX_GPU_SPECIES, hypergraph.numSpecies);
     const arr = this.kineticsAttr.array as Float32Array;
@@ -1606,8 +1614,12 @@ export class WebGpuFvmComputeSolver {
 
     try {
       renderer.compute(this.seedPlanetNode);
+      this.consecutiveDispatchErrors = 0;
     } catch {
-      this.gpuHealthy = false;
+      this.consecutiveDispatchErrors++;
+      if (this.consecutiveDispatchErrors >= this.errorFaultThreshold) {
+        this.gpuHealthy = false;
+      }
     }
   }
 
@@ -1640,13 +1652,17 @@ export class WebGpuFvmComputeSolver {
         this.syncPingStatePassNode,
         this.syncPingAuxMacroPassNode,
       ]);
+      this.consecutiveDispatchErrors = 0;
       const elapsed = performance.now() - t0;
       this.lastPassTimingsMs = {
         fluxMs: runFlux ? (runReaction ? elapsed * 0.38 : elapsed) : 0,
         reactionMs: runReaction ? (runFlux ? elapsed * 0.62 : elapsed) : 0,
       };
     } catch {
-      this.gpuHealthy = false;
+      this.consecutiveDispatchErrors++;
+      if (this.consecutiveDispatchErrors >= this.errorFaultThreshold) {
+        this.gpuHealthy = false;
+      }
       this.lastPassTimingsMs = { fluxMs: 0, reactionMs: 0 };
     }
   }

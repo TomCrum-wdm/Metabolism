@@ -282,6 +282,7 @@ import {
   createCartoonOutlineMaterial,
   createMacroPlanetShell,
   getVisualStylePipelineProfile,
+  GpuMacroShellBaker,
   MacroPlanetShellHandle,
   MacroShellBaker,
   resolveVisualStyleMode,
@@ -413,6 +414,7 @@ import {
   DEFAULT_SIM_SUBSYSTEMS,
   GpuAdapterTier,
   HardwareEncoderSupport,
+  isSoftwareAdapterString,
   PerformanceMetricsSnapshot,
   probeHardwareVideoEncoders,
   resolveSimSubsystems,
@@ -478,6 +480,29 @@ import {
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+export type WebGpuUncapturedFaultScope = 'metabolism' | 'voxel' | 'fluid' | 'ignore';
+
+/**
+ * Maps a WebGPU uncaptured validation/error message strictly to its originating subsystem.
+ * Broad generic GPU/pipeline/shader warnings must NEVER force a blanket CPU fallback.
+ */
+export function classifyWebGpuUncapturedFaultScope(msg: string): WebGpuUncapturedFaultScope {
+  if (
+    /Metabolism(?:GpuSeed|ResetAtomic|FluxCorePass|FluxExtraPass|FluxPass|ReactionCorePass|ReactionPass|SyncPingStatePass|SyncPingAuxMacroPass)/i.test(
+      msg,
+    )
+  ) {
+    return 'metabolism';
+  }
+  if (/GpuVoxel|vGpuVoxel|aInstPosScale|aInstMeta|GpuMacroShell/i.test(msg)) {
+    return 'voxel';
+  }
+  if (/GpuFluid|vGpuFluid|aFluidPosPhase|aFluidVelTemp|aFluidThermo/i.test(msg)) {
+    return 'fluid';
+  }
+  return 'ignore';
 }
 
 export type CameraMode =
@@ -814,6 +839,7 @@ export class PlanetarySandboxEngine {
   private legacyAtmoShellScaleNode = uniform(1.0);
   private visualStyleNode = uniform(0.0);
   private macroShellBaker = new MacroShellBaker(384, 192);
+  private gpuMacroShellBaker: GpuMacroShellBaker | null = null;
   private macroPlanetShell: MacroPlanetShellHandle | null = null;
   private chunkMeshingTracker = new FrameBudgetMeshingTracker();
   private lastMacroShellBakeRev = -1;
@@ -953,6 +979,10 @@ export class PlanetarySandboxEngine {
   private highResNativeMaterial!: THREE.MeshPhysicalNodeMaterial | THREE.MeshBasicNodeMaterial;
   private highResGroup!: THREE.Group;
   private highResMeshes = new Map<string, THREE.Mesh>();
+  private highResGeoCache = new Map<string, { geo: THREE.BufferGeometry; vertCount: number; chunkKey: string }>();
+  private highResGeoByChunk = new Map<string, Set<string>>();
+  private lastHighResGeoModeSig = '';
+  private visibleHighResKeys = new Set<string>();
   private highResVertices = 0;
   private highResActiveCount = 0;
   private lastHighResHideMacro = false;
@@ -1026,6 +1056,9 @@ export class PlanetarySandboxEngine {
   private gpuVoxelFaulted = false;
   private gpuFluidFaulted = false;
   private metabolismFaulted = false;
+  private gpuVoxelUncapturedErrorStreak = 0;
+  private gpuFluidUncapturedErrorStreak = 0;
+  private metabolismUncapturedErrorStreak = 0;
   private monitoredWebGpuDevice: GPUDevice | null = null;
   private lifecycleState: PlanetaryLifecycleState = createInitialLifecycleState();
   private effectiveAtmosphere: AtmosphereConfig = { ...DEFAULT_ATMOS_CONFIG };
@@ -1099,44 +1132,50 @@ export class PlanetarySandboxEngine {
 
   private handleWebGpuUncapturedError = (ev: GPUUncapturedErrorEvent): void => {
     const msg = ev?.error?.message ?? '';
-    const isMetabolismError =
-      /Metabolism(?:GpuSeed|ResetAtomic|FluxCorePass|FluxExtraPass|FluxPass|ReactionCorePass|ReactionPass|SyncPingStatePass|SyncPingAuxMacroPass)/i.test(
-        msg,
-      );
-    const isVoxelSpecific = /GpuVoxel|vGpuVoxel|aInstPosScale|aInstMeta/i.test(msg);
-    const isFluidSpecific = /GpuFluid|vGpuFluid|aFluidPosPhase|aFluidVelTemp|aFluidThermo/i.test(msg);
-    const isGenericGpuError = /storage|StorageBuffer|pipeline|compute|fragment|vertex|wgsl|validation/i.test(
-      msg,
-    );
-
-    if (
-      isMetabolismError &&
-      (this.metabolism.computeBackend === 'webgpu' || this.metabolism.gpuSolver)
-    ) {
-      this.fallbackMetabolismToCpuOnFault();
+    const scope = classifyWebGpuUncapturedFaultScope(msg);
+    if (scope === 'ignore') {
       return;
     }
 
     if (
+      scope === 'metabolism' &&
+      (this.metabolism.computeBackend === 'webgpu' || this.metabolism.gpuSolver)
+    ) {
+      this.metabolismUncapturedErrorStreak++;
+      if (this.metabolismUncapturedErrorStreak >= 3) {
+        this.fallbackMetabolismToCpuOnFault();
+      }
+      return;
+    }
+
+    if (
+      scope === 'voxel' &&
       this.gpuVoxelPipeline &&
       this.gpuVoxelPipeline.gpuHealthy &&
-      this.isAnyGpuVoxelMeshActive() &&
-      (isVoxelSpecific || (!isMetabolismError && !isFluidSpecific && isGenericGpuError))
+      this.isAnyGpuVoxelMeshActive()
     ) {
-      this.gpuVoxelFaulted = true;
-      this.gpuVoxelPipeline.gpuHealthy = false;
-      this.syncGpuVoxelMeshVisibility();
-      if (this.hasWorld && this.config.terrainRenderMode === 'blocky') {
-        this.rebuildAllChunks();
+      this.gpuVoxelUncapturedErrorStreak++;
+      if (this.gpuVoxelUncapturedErrorStreak >= 3) {
+        this.gpuVoxelFaulted = true;
+        this.gpuVoxelPipeline.gpuHealthy = false;
+        this.syncGpuVoxelMeshVisibility();
+        if (this.hasWorld && this.config.terrainRenderMode === 'blocky') {
+          this.rebuildAllChunks();
+        }
       }
+      return;
     }
+
     if (
+      scope === 'fluid' &&
       this.gpuMultiphaseFluid &&
       this.gpuMultiphaseFluid.gpuHealthy &&
-      !this.gpuFluidFaulted &&
-      (isFluidSpecific || (!isMetabolismError && !isVoxelSpecific && isGenericGpuError))
+      !this.gpuFluidFaulted
     ) {
-      this.fallbackFluidToCpuOnFault();
+      this.gpuFluidUncapturedErrorStreak++;
+      if (this.gpuFluidUncapturedErrorStreak >= 3) {
+        this.fallbackFluidToCpuOnFault();
+      }
     }
   };
 
@@ -2020,13 +2059,15 @@ export class PlanetarySandboxEngine {
 
     await this.inspectAndRecordBackendDiagnostic();
 
-    const effectiveSoftware = this.isSoftware || this.backendDiagnostic.isSoftwareRenderer;
+    const isWebGpuActive = this.backendDiagnostic.backend === 'WebGPU';
+    const effectiveSoftware =
+      !isWebGpuActive && (this.isSoftware || this.backendDiagnostic.isSoftwareRenderer);
     if (effectiveSoftware && this.config.renderQuality.preset !== 'performance') {
       this.config.renderQuality = resolveDefaultLiveQualityConfig({
         isSoftware: true,
         isMobile: this.isMobileViewport,
       });
-    } else if (!this.hasExplicitRenderQuality && this.isMobileViewport) {
+    } else if (!this.hasExplicitRenderQuality && !isWebGpuActive && this.isMobileViewport) {
       this.config.renderQuality = resolveDefaultLiveQualityConfig({
         isSoftware: false,
         isMobile: true,
@@ -2049,11 +2090,8 @@ export class PlanetarySandboxEngine {
     this.setupSpaceBackdrop();
     this.setupGenerationCoreRig();
 
-    // Auto-select WebGPU Compute (64^3 = 262k voxels) when hardware WebGPU is active and storage limits permit
-    const hardwareWebGpu =
-      this.backendDiagnostic.backend === 'WebGPU' &&
-      !this.isSoftware &&
-      !this.backendDiagnostic.isSoftwareRenderer;
+    // Always enable WebGPU Compute (64^3 = 262k voxels) when WebGPU backend is active and storage limits permit
+    const hardwareWebGpu = isWebGpuActive;
     if (hardwareWebGpu) {
       this.ensureWebGpuDeviceErrorListener();
     }
@@ -2180,14 +2218,13 @@ export class PlanetarySandboxEngine {
             adapterArchitecture = adapter.info.architecture || adapterArchitecture;
             adapterLabel =
               adapter.info.description || adapter.info.device || adapter.info.vendor || adapterLabel;
-            if (adapter.info.isFallbackAdapter) {
-              isSoftwareAdapter = true;
-            }
           }
         } catch {
           // Safe optional metadata lookup
         }
       }
+      // Never mark an active WebGPU device as CPU fallback solely via isFallbackAdapter heuristics
+      isSoftwareAdapter = isSoftwareAdapterString(adapterLabel);
     } else {
       const gl = backendObj?.gl;
       if (gl) {
@@ -3900,8 +3937,27 @@ export class PlanetarySandboxEngine {
       oldVoxMat.dispose();
     }
 
-    // 2. Swap Macro Planet Shell material architecture
+    // 2. Swap Macro Planet Shell & GPU Voxel pipeline visual style
     this.macroPlanetShell?.setStyle(mode);
+    if (this.gpuVoxelPipeline && this.isHardwareWebGpu()) {
+      const effAtmo = this.getEffectiveAtmosphere();
+      const effTh = this.getEffectiveThermal();
+      this.gpuVoxelPipeline.syncUniforms({
+        planetRadius: this.planet.baseRadius,
+        surfaceAtm: effAtmo.surfacePressureAtm,
+        gravityScale: this.config.gravityScale,
+        coreTempC: effTh.coreTempC,
+        sunDir: [this.sunDirUniform.x, this.sunDirUniform.y, this.sunDirUniform.z],
+        cutawayActive: this.planet.isInteriorCutawayEnabled(),
+        overlayMode: this.config.terrainOverlay,
+        voxelEdges: this.config.voxelEdges,
+        bloomEnabled: this.config.renderQuality.bloomEnabled,
+        visualStyle: mode,
+        ddaMaxSteps: clampDdaMaxSteps(this.config.ddaMaxSteps),
+        ddaDensityThreshold: clampDdaDensityThreshold(this.config.ddaDensityThreshold),
+        voxelEdgeWidth: clampVoxelEdgeWidth(this.config.voxelEdgeWidth),
+      });
+    }
 
     // 3. Sync Inverted-Hull Cartoon Outline pass
     this.syncCartoonOutlineMeshes();
@@ -4215,12 +4271,13 @@ export class PlanetarySandboxEngine {
     if (this.planet.isHighResStreaming) {
       this.updateHighResStreaming(null, Math.max(128, res.dirtySparseKeys.length + 48));
       for (const key of res.dirtySparseKeys) {
+        this.invalidateChunkGeoCache(key);
         const sc = this.planet.sparseChunks.get(key);
         const existingMesh = this.highResMeshes.get(key);
         if (sc && sc.dirty && existingMesh) {
-          this.scene?.remove(existingMesh);
-          existingMesh.geometry.dispose();
+          this.highResGroup?.remove(existingMesh);
           this.highResMeshes.delete(key);
+          this.visibleHighResKeys.delete(key);
         }
       }
       this.updateHighResStreaming(null, Math.max(64, res.dirtySparseKeys.length + 16));
@@ -4278,8 +4335,6 @@ export class PlanetarySandboxEngine {
     const { maxComputeStorage, maxFragStorage } = this.getWebGpuStorageLimits();
     const webGpuOk =
       this.backendDiagnostic.backend === 'WebGPU' &&
-      !this.isSoftware &&
-      !this.backendDiagnostic.isSoftwareRenderer &&
       !this.metabolismFaulted &&
       maxComputeStorage >= 8 &&
       maxFragStorage >= FVM_FRAGMENT_STORAGE_BUFFER_COUNT;
@@ -4886,14 +4941,72 @@ export class PlanetarySandboxEngine {
     });
   }
 
+  private invalidateChunkGeoCache(chunkKey: string): void {
+    const cacheKeys = this.highResGeoByChunk.get(chunkKey);
+    if (!cacheKeys) return;
+    for (const ck of cacheKeys) {
+      const entry = this.highResGeoCache.get(ck);
+      if (entry) {
+        entry.geo.dispose();
+        this.highResGeoCache.delete(ck);
+      }
+    }
+    this.highResGeoByChunk.delete(chunkKey);
+  }
+
+  private clearHighResGeoCache(): void {
+    for (const entry of this.highResGeoCache.values()) {
+      entry.geo.dispose();
+    }
+    this.highResGeoCache.clear();
+    this.highResGeoByChunk.clear();
+  }
+
+  private storeChunkGeoCache(chunkKey: string, seamMask: number, geo: THREE.BufferGeometry, vertCount: number): void {
+    const ck = `${chunkKey}|${seamMask}`;
+    const prev = this.highResGeoCache.get(ck);
+    if (prev && prev.geo !== geo) {
+      prev.geo.dispose();
+      this.highResGeoCache.delete(ck);
+    }
+    this.highResGeoCache.set(ck, { geo, vertCount, chunkKey });
+    let set = this.highResGeoByChunk.get(chunkKey);
+    if (!set) {
+      set = new Set<string>();
+      this.highResGeoByChunk.set(chunkKey, set);
+    }
+    set.add(ck);
+  }
+
+  private evictHighResGeoCache(maxEntries = 2800): void {
+    if (this.highResGeoCache.size <= maxEntries) return;
+    let toDrop = this.highResGeoCache.size - maxEntries;
+    for (const [ck, entry] of this.highResGeoCache.entries()) {
+      if (toDrop <= 0) break;
+      const boundMesh = this.highResMeshes.get(entry.chunkKey);
+      if (boundMesh && boundMesh.geometry === entry.geo && this.visibleHighResKeys.has(entry.chunkKey)) {
+        continue;
+      }
+      entry.geo.dispose();
+      this.highResGeoCache.delete(ck);
+      const set = this.highResGeoByChunk.get(entry.chunkKey);
+      if (set) {
+        set.delete(ck);
+        if (set.size === 0) this.highResGeoByChunk.delete(entry.chunkKey);
+      }
+      toDrop--;
+    }
+  }
+
   private clearHighResMeshes(): void {
     if (this.highResMeshes.size > 0) {
       for (const mesh of this.highResMeshes.values()) {
         this.highResGroup?.remove(mesh);
-        mesh.geometry.dispose();
       }
       this.highResMeshes.clear();
     }
+    this.clearHighResGeoCache();
+    this.visibleHighResKeys.clear();
     this.highResVertices = 0;
     this.highResActiveCount = 0;
     this.lastHighResHideMacro = false;
@@ -5155,8 +5268,15 @@ export class PlanetarySandboxEngine {
     );
     const posMoveTol = Math.max(this.planet.nativeVoxelSize * 0.5, camDistToFocus * 0.008);
     const focusMoveTol = Math.max(this.planet.nativeVoxelSize * 0.5, camDistToFocus * 0.01);
-    const angDotTol = this.lastStreamPendingTotal === 0 ? 0.992 : 0.9985;
+    const angDotTol = this.lastStreamPendingTotal === 0 ? 0.985 : 0.9985;
     const smoothAlgo = resolveSmoothMeshAlgorithm(this.config.smoothMeshAlgorithm);
+    const isoLevelClamped = clampIsoSurfaceLevel(this.config.isoSurfaceLevel);
+    const relaxClamped = clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation);
+    const geoModeSig = `${this.config.terrainRenderMode}:${smoothAlgo}:${isoLevelClamped.toFixed(3)}:${relaxClamped.toFixed(3)}:${this.planet.seedConfig.seed}:${this.planet.voxelRadius}`;
+    if (geoModeSig !== this.lastHighResGeoModeSig) {
+      this.lastHighResGeoModeSig = geoModeSig;
+      this.clearHighResGeoCache();
+    }
     const canIdleSkip =
       !this.highResStreamDirty &&
       this.lastStreamPendingTotal === 0 &&
@@ -5196,11 +5316,12 @@ export class PlanetarySandboxEngine {
         timeBudgetMs,
         distantHorizon: true,
         smoothMeshAlgorithm: smoothAlgo,
-        isoLevel: clampIsoSurfaceLevel(this.config.isoSurfaceLevel),
-        relaxation: clampSurfaceNetsRelaxation(this.config.surfaceNetsRelaxation),
+        isoLevel: isoLevelClamped,
+        relaxation: relaxClamped,
         fovDeg: activeFovDeg,
         viewportHeightPx: activeViewportH,
         sseTargetPx: activeSseTargetPx,
+        hasCachedMesh: (key, seamMask) => this.highResGeoCache.has(`${key}|${seamMask}`),
       },
     );
 
@@ -5224,23 +5345,86 @@ export class PlanetarySandboxEngine {
     this.lastStreamVoxelRevision = this.planet.voxelRevision;
     this.lastStreamOverrideActive = Boolean(explicitOverride);
 
-    // Evict only GPU meshes outside retainKeys so standby parent/child meshes stay cached for instant atomic swaps
+    // Remove only mesh scene nodes outside retainKeys; cached BufferGeometries stay alive in highResGeoCache!
     for (const [key, mesh] of this.highResMeshes.entries()) {
       if (!batch.retainKeys.has(key)) {
         this.highResGroup.remove(mesh);
-        mesh.geometry.dispose();
         this.highResMeshes.delete(key);
+        this.visibleHighResKeys.delete(key);
       }
     }
 
-    const scale = this.getPlanetScale();
+    const lodHeatmapOn = Boolean(this.config.lodHeatmapEnabled) || this.config.terrainOverlay === 'lod';
+    const pickTierMat = (tier: 'globe' | 'hemi' | 'midOuter' | 'mid' | 'native') =>
+      tier === 'native'
+        ? this.highResNativeMaterial
+        : tier === 'mid'
+          ? this.highResMidMaterial
+          : tier === 'midOuter'
+            ? this.highResMidOuterMaterial
+            : tier === 'hemi'
+              ? this.highResHemiMaterial
+              : this.highResGlobeMaterial;
+
+    // 1. Apply ZERO-COST cached GPU BufferGeometry hits first (0 ms CPU meshing, 0 GPU upload!)
+    if (batch.cachedHits && batch.cachedHits.length > 0) {
+      for (const hit of batch.cachedHits) {
+        const ck = `${hit.key}|${hit.seamMask}`;
+        const cached = this.highResGeoCache.get(ck);
+        if (!cached) continue;
+        // Move to LRU tail
+        this.highResGeoCache.delete(ck);
+        this.highResGeoCache.set(ck, cached);
+
+        const targetMat = pickTierMat(hit.tier);
+        const shouldCastShadow = shouldChunkCastShadow(
+          hit.tier === 'native' ? 0 : hit.tier === 'mid' ? 1 : 2,
+          camDistToFocus,
+          this.planet.baseRadius,
+          this.macroShellBlendActive,
+        );
+        const existing = this.highResMeshes.get(hit.key);
+        if (existing) {
+          if (existing.geometry !== cached.geo) {
+            existing.geometry = cached.geo;
+            existing.userData.baseColors = undefined;
+          }
+          existing.material = targetMat;
+          existing.position.set(hit.origin[0], hit.origin[1], hit.origin[2]);
+          existing.castShadow = shouldCastShadow;
+          existing.userData.lodScaleMult = hit.scaleMult;
+        } else {
+          const mesh = new THREE.Mesh(cached.geo, targetMat);
+          mesh.position.set(hit.origin[0], hit.origin[1], hit.origin[2]);
+          mesh.castShadow = shouldCastShadow;
+          mesh.receiveShadow = true;
+          mesh.userData.lodScaleMult = hit.scaleMult;
+          this.highResGroup.add(mesh);
+          this.highResMeshes.set(hit.key, mesh);
+        }
+        const activeMesh = this.highResMeshes.get(hit.key)!;
+        if (lodHeatmapOn) {
+          this.applyLodHeatmapToMesh(activeMesh, hit.scaleMult, true);
+          activeMesh.userData.lodHeatmapApplied = true;
+        } else if (this.config.terrainOverlay === 'metabolism') {
+          this.applyFvmColorsToMesh(activeMesh, true, this.config.metabolismChannel ?? 'species');
+          activeMesh.userData.lodHeatmapApplied = false;
+        } else if (activeMesh.userData.lodHeatmapApplied) {
+          this.applyLodHeatmapToMesh(activeMesh, hit.scaleMult, false);
+          activeMesh.userData.lodHeatmapApplied = false;
+        }
+      }
+    }
+
+    // 2. Upload newly built/dirtied meshes and store them in the persistent multi-seam GPU cache
     for (const item of batch.rebuiltMeshes) {
       const existing = this.highResMeshes.get(item.key);
       if (item.mesh.vertexCount === 0) {
+        this.invalidateChunkGeoCache(item.key);
         if (existing) {
           this.highResGroup.remove(existing);
-          existing.geometry.dispose();
           this.highResMeshes.delete(item.key);
+          this.visibleHighResKeys.delete(item.key);
         }
         continue;
       }
@@ -5253,27 +5437,21 @@ export class PlanetarySandboxEngine {
       geo.setAttribute('uv', new THREE.BufferAttribute(item.mesh.uvs, 2));
       geo.computeBoundingSphere();
 
-      const targetMat =
-        item.tier === 'native'
-          ? this.highResNativeMaterial
-          : item.tier === 'mid'
-            ? this.highResMidMaterial
-            : item.tier === 'midOuter'
-              ? this.highResMidOuterMaterial
-              : item.tier === 'hemi'
-                ? this.highResHemiMaterial
-                : this.highResGlobeMaterial;
+      const seamMaskVal = item.seamMask ?? batch.desiredSeamMasks?.get(item.key) ?? 0;
+      this.storeChunkGeoCache(item.key, seamMaskVal, geo, item.mesh.vertexCount);
 
+      const targetMat = pickTierMat(item.tier);
       const ox = item.mesh.origin ? item.mesh.origin[0] : 0;
       const oy = item.mesh.origin ? item.mesh.origin[1] : 0;
       const oz = item.mesh.origin ? item.mesh.origin[2] : 0;
-      const voxelSpan = this.planet.nativeVoxelSize * item.scaleMult;
-      const shouldCastShadow =
-        item.tier === 'globe' || item.tier === 'hemi' || voxelSpan >= 0.04 * scale;
+      const shouldCastShadow = shouldChunkCastShadow(
+        item.tier === 'native' ? 0 : item.tier === 'mid' ? 1 : 2,
+        camDistToFocus,
+        this.planet.baseRadius,
+        this.macroShellBlendActive,
+      );
 
-      const lodHeatmapOn = Boolean(this.config.lodHeatmapEnabled) || this.config.terrainOverlay === 'lod';
       if (existing) {
-        existing.geometry.dispose();
         existing.geometry = geo;
         existing.material = targetMat;
         existing.position.set(ox, oy, oz);
@@ -5300,6 +5478,7 @@ export class PlanetarySandboxEngine {
         this.highResMeshes.set(item.key, mesh);
       }
     }
+    this.evictHighResGeoCache(this.config.lodMode === 0 ? 4800 : 2800);
     this.syncLodHeatmapOverlayIfChanged();
 
     const gpuVoxelMeshOn = this.isAnyGpuVoxelMeshActive();
@@ -5311,19 +5490,29 @@ export class PlanetarySandboxEngine {
       this.highResGroup.visible = !gpuVoxelMeshOn && this.hasWorld;
     }
 
+    // O(visible) visibility update instead of scanning all 5,400–12,000 meshes every frame!
+    for (const prevKey of this.visibleHighResKeys) {
+      if (gpuVoxelMeshOn || !batch.desiredKeys.has(prevKey)) {
+        const pm = this.highResMeshes.get(prevKey);
+        if (pm) pm.visible = false;
+        this.visibleHighResKeys.delete(prevKey);
+      }
+    }
     let verts = 0;
     let activeVis = 0;
     let svoC0 = 0;
     let svoC1 = 0;
     let svoC2 = 0;
-    for (const [key, mesh] of this.highResMeshes.entries()) {
-      const vis = !gpuVoxelMeshOn && batch.desiredKeys.has(key);
-      mesh.visible = vis;
-      if (vis) {
-        verts += mesh.geometry.getAttribute('position').count;
+    if (!gpuVoxelMeshOn) {
+      for (const key of batch.desiredKeys) {
+        const mesh = this.highResMeshes.get(key);
+        if (!mesh) continue;
+        mesh.visible = true;
+        this.visibleHighResKeys.add(key);
+        const posAttr = mesh.geometry.getAttribute('position');
+        verts += posAttr ? posAttr.count : 0;
         activeVis++;
-        const ch = this.planet.sparseChunks.get(key);
-        const sm = ch ? ch.scaleMult : 1;
+        const sm = typeof mesh.userData.lodScaleMult === 'number' ? mesh.userData.lodScaleMult : 1;
         if (sm <= 1) svoC0++;
         else if (sm <= 2) svoC1++;
         else svoC2++;
@@ -5407,12 +5596,66 @@ export class PlanetarySandboxEngine {
       this.planet.dirtyChunks[i] = this.planet.nonUniformChunks[i];
     }
     this.updateChunksWithLod(total, Number.POSITIVE_INFINITY);
-    this.macroShellBaker.scheduleBake(this.planet, this.planet.baseRadius * 0.992);
-    this.lastMacroShellBakeRev = this.planet.voxelRevision;
+    this.scheduleOrBakeMacroShell();
     for (let pass = 0; pass < 36; pass++) {
       const b = this.updateHighResStreaming(null, 48);
       if (!b || b.pendingTotal === 0) break;
     }
+  }
+
+  private ensureMacroPlanetShellCreated(): void {
+    if (!this.hasWorld || this.macroPlanetShell || !this.scene) return;
+    const useGpuTex = Boolean(this.isHardwareWebGpu() && this.gpuMacroShellBaker);
+    const textures = useGpuTex
+      ? this.gpuMacroShellBaker!.textures
+      : this.macroShellBaker.textures;
+    this.macroPlanetShell = createMacroPlanetShell({
+      textures,
+      baseRadius: this.planet.baseRadius,
+      visualStyleNode: this.visualStyleNode,
+      sunDirNode: this.sunDirNode,
+      cutawayActiveNode: this.cutawayActiveNode,
+      initialStyle: resolveVisualStyleMode(this.config.visualStyle),
+    });
+    this.scene.add(this.macroPlanetShell.mesh);
+    this.scene.add(this.macroPlanetShell.outlineMesh);
+  }
+
+  private scheduleOrBakeMacroShell(): void {
+    if (!this.hasWorld) return;
+    this.ensureMacroPlanetShellCreated();
+    const seaLevelR = this.planet.baseRadius * 0.992;
+    if (
+      this.isHardwareWebGpu() &&
+      this.gpuMacroShellBaker &&
+      this.gpuVoxelPipeline?.gpuHealthy &&
+      this.renderer
+    ) {
+      if (this.macroPlanetShell && this.macroPlanetShell.textures !== this.gpuMacroShellBaker.textures) {
+        this.scene?.remove(this.macroPlanetShell.mesh);
+        this.scene?.remove(this.macroPlanetShell.outlineMesh);
+        this.macroPlanetShell.dispose();
+        this.macroPlanetShell = null;
+        this.ensureMacroPlanetShellCreated();
+      }
+      const ok = this.gpuMacroShellBaker.bake(
+        this.renderer,
+        this.planet.voxelRevision,
+        seaLevelR,
+        (minR, maxR) => {
+          if (this.macroPlanetShell && !this.isDisposed) {
+            this.macroPlanetShell.radiusBaseNode.value = minR;
+            this.macroPlanetShell.dispScaleNode.value = Math.max(0.05, maxR - minR);
+          }
+        },
+      );
+      if (ok) {
+        this.lastMacroShellBakeRev = this.planet.voxelRevision;
+        return;
+      }
+    }
+    this.macroShellBaker.scheduleBake(this.planet, seaLevelR);
+    this.lastMacroShellBakeRev = this.planet.voxelRevision;
   }
 
   private updateChunksWithLod(budget = 14, maxTimeMs = 2.8): number {
@@ -10613,7 +10856,7 @@ export class PlanetarySandboxEngine {
       const renderGenFrame = (force = false) => {
         if (!this.renderer || !this.scene || !this.camera || shouldAbort()) return;
         const now = performance.now();
-        if (!force && now - lastPreviewRenderMs < (this.isSoftware ? 160 : 75)) return;
+        if (!force && now - lastPreviewRenderMs < 50) return;
         lastPreviewRenderMs = now;
         this.simTimeSec += 0.04;
         this.simTimeNode.value = this.simTimeSec;
@@ -13206,6 +13449,7 @@ export class PlanetarySandboxEngine {
           overlayMode: effOverlay,
           voxelEdges: wantEdges,
           bloomEnabled: this.config.renderQuality.bloomEnabled,
+          visualStyle: resolveVisualStyleMode(this.config.visualStyle),
           ddaMaxSteps: clampDdaMaxSteps(this.config.ddaMaxSteps),
           ddaDensityThreshold: clampDdaDensityThreshold(this.config.ddaDensityThreshold),
           voxelEdgeWidth: clampVoxelEdgeWidth(this.config.voxelEdgeWidth),
@@ -13272,6 +13516,7 @@ export class PlanetarySandboxEngine {
             overlayMode: this.config.terrainOverlay,
             voxelEdges: this.config.voxelEdges,
             bloomEnabled: this.config.renderQuality.bloomEnabled,
+            visualStyle: resolveVisualStyleMode(this.config.visualStyle),
             ddaMaxSteps: clampDdaMaxSteps(this.config.ddaMaxSteps),
             ddaDensityThreshold: clampDdaDensityThreshold(this.config.ddaDensityThreshold),
             voxelEdgeWidth: clampVoxelEdgeWidth(this.config.voxelEdgeWidth),
@@ -21523,7 +21768,7 @@ export class PlanetarySandboxEngine {
               const wT0 = performance.now();
               this.syncFluidVisualsForCurrentMode(this.hasWorld, false);
               meshBuildMsThisFrame += performance.now() - wT0;
-              this.waterRebuildCooldown = this.isSoftware ? 0.22 : 0.14;
+              this.waterRebuildCooldown = 0.06;
             }
           } else {
             this.syncFluidVisualsForCurrentMode(this.hasWorld, false);
@@ -21546,7 +21791,7 @@ export class PlanetarySandboxEngine {
                 this.rebuildWaterMesh();
                 meshBuildMsThisFrame += performance.now() - wT0;
               }
-              this.waterRebuildCooldown = this.isSoftware ? 0.16 : 0.07;
+              this.waterRebuildCooldown = 0.05;
             }
           }
         }
@@ -22097,31 +22342,25 @@ export class PlanetarySandboxEngine {
     if (runTerrainStreaming) {
       const meshT0 = performance.now();
       if (!gpuInstancingNow) {
-        // Keep Macro Planet Shell baked & smoothly cross-faded for epic far views + zero popping
+        // Keep Macro Planet Shell baked & smoothly cross-faded (GPU compute preferred, CPU fallback)
         if (this.hasWorld && !this.macroPlanetShell) {
-          this.macroPlanetShell = createMacroPlanetShell({
-            textures: this.macroShellBaker.textures,
-            baseRadius: this.planet.baseRadius,
-            visualStyleNode: this.visualStyleNode,
-            sunDirNode: this.sunDirNode,
-            cutawayActiveNode: this.cutawayActiveNode,
-            initialStyle: resolveVisualStyleMode(this.config.visualStyle),
-          });
-          this.scene.add(this.macroPlanetShell.mesh);
-          this.scene.add(this.macroPlanetShell.outlineMesh);
-          this.macroShellBaker.scheduleBake(this.planet, this.planet.baseRadius * 0.992);
-          this.lastMacroShellBakeRev = this.planet.voxelRevision;
+          this.scheduleOrBakeMacroShell();
         }
+        const usingGpuBake = Boolean(
+          this.isHardwareWebGpu() && this.gpuMacroShellBaker && this.gpuVoxelPipeline?.gpuHealthy,
+        );
+        const curBakeRev = usingGpuBake
+          ? this.gpuMacroShellBaker!.lastBakedRevision
+          : this.lastMacroShellBakeRev;
         if (
           this.hasWorld &&
-          this.planet.voxelRevision !== this.lastMacroShellBakeRev &&
+          this.planet.voxelRevision !== curBakeRev &&
           !this.macroShellBaker.isBaking
         ) {
-          this.macroShellBaker.scheduleBake(this.planet, this.planet.baseRadius * 0.992);
-          this.lastMacroShellBakeRev = this.planet.voxelRevision;
+          this.scheduleOrBakeMacroShell();
         }
         if (this.macroShellBaker.isBaking) {
-          const bakeRes = this.macroShellBaker.stepBake(this.isSoftware ? 10 : 22, 2.2);
+          const bakeRes = this.macroShellBaker.stepBake(48, 6.0);
           if (bakeRes.finished && this.macroPlanetShell) {
             this.macroPlanetShell.radiusBaseNode.value = bakeRes.minRadius;
             this.macroPlanetShell.dispScaleNode.value = Math.max(
@@ -22132,16 +22371,16 @@ export class PlanetarySandboxEngine {
         }
 
         const camDistFromOrigin = this.camera.position.length();
-        const camMovedFast =
-          this.camera.position.distanceToSquared(this.lastCamPosForLod) >
-          Math.max(0.2, this.planet.baseRadius * 0.08);
         this.lastCamPosForLod.copy(this.camera.position);
 
+        const macroShellReady =
+          (this.gpuMacroShellBaker?.lastBakedRevision ?? -1) >= 0 ||
+          this.macroShellBaker.lastBakedRevision >= 0;
         const blend = computeMacroShellBlend(
           camDistFromOrigin,
           this.planet.baseRadius,
           this.config.macroShellEnabled !== false,
-          this.macroShellBaker.lastBakedRevision >= 0,
+          macroShellReady,
           this.cutawayActiveNode.value > 0.5,
         );
         const macroTakeover = blend.showMacroShell && !blend.showVoxelChunks;
@@ -22180,46 +22419,14 @@ export class PlanetarySandboxEngine {
             !this.lastHighResHideMacro ||
             this.highResActiveCount === 0)
         ) {
-          const baseChunkBudget = this.isSoftware ? 6 : 12;
-          const effBudget = this.chunkMeshingTracker.computeEffectiveBudget(
-            baseChunkBudget,
-            this.isSoftware ? 2.2 : 2.8,
-            camMovedFast,
-          );
-          this.updateChunksWithLod(effBudget, this.isSoftware ? 2.2 : 2.8);
+          const effBudget = this.chunkMeshingTracker.computeEffectiveBudget(24, 6.5, false);
+          this.updateChunksWithLod(effBudget, 6.5);
         }
-        const smoothFrameMs = this.frameTimeSmooth;
-        const underStress = smoothFrameMs > 24;
-        const severeStress = smoothFrameMs > 38;
         const streamScale = clamp(this.config.horizonStreamBudget ?? 1.0, 0.25, 3.0);
-        const baseStreamBudget =
-          this.config.lodMode === 0
-            ? this.isSoftware
-              ? 16
-              : severeStress
-                ? 18
-                : 40
-            : this.isSoftware
-              ? 10
-              : severeStress
-                ? 8
-                : underStress
-                  ? 14
-                  : 24;
-        const streamBudget = clamp(Math.round(baseStreamBudget * streamScale), 6, 96);
-        const baseTimeBudgetMs =
-          this.config.lodMode === 0
-            ? this.isSoftware
-              ? 4.0
-              : 7.5
-            : this.isSoftware
-              ? 2.8
-              : severeStress
-                ? 2.5
-                : underStress
-                  ? 3.8
-                  : 5.5;
-        const streamTimeBudgetMs = clamp(baseTimeBudgetMs * streamScale, 1.5, 18.0);
+        const baseStreamBudget = this.config.lodMode === 0 ? 56 : 40;
+        const streamBudget = clamp(Math.round(baseStreamBudget * streamScale), 12, 128);
+        const baseTimeBudgetMs = this.config.lodMode === 0 ? 11.0 : 8.5;
+        const streamTimeBudgetMs = clamp(baseTimeBudgetMs * streamScale, 4.0, 20.0);
         let previewStreamOverride:
           | {
               focus: readonly [number, number, number];
@@ -22261,33 +22468,9 @@ export class PlanetarySandboxEngine {
       }
     }
 
-    // Lightweight adaptive DPR guard: prevents fill-rate collapse on mobile/integrated GPUs under sustained stress
-    if (
-      this.phase === 'playing' &&
-      (this.config.adaptiveResolutionEnabled ?? true) &&
-      !this.isSoftware &&
-      !this.backendDiagnostic.isSoftwareRenderer
-    ) {
-      if (this.frameTimeSmooth > 28) {
-        this.stressAccumSec += dt;
-        this.recoveryAccumSec = 0;
-        if (this.stressAccumSec >= 1.2 && this.adaptiveDprScale > 0.72) {
-          this.adaptiveDprScale = this.adaptiveDprScale > 0.86 ? 0.85 : 0.72;
-          this.stressAccumSec = 0;
-          this.applyEffectivePixelRatio();
-        }
-      } else if (this.frameTimeSmooth < 18 && this.adaptiveDprScale < 0.99) {
-        this.recoveryAccumSec += dt;
-        this.stressAccumSec = 0;
-        if (this.recoveryAccumSec >= 3.2) {
-          this.adaptiveDprScale = Math.min(1.0, this.adaptiveDprScale + 0.13);
-          this.recoveryAccumSec = 0;
-          this.applyEffectivePixelRatio();
-        }
-      } else {
-        this.stressAccumSec = Math.max(0, this.stressAccumSec - dt * 0.5);
-        this.recoveryAccumSec = Math.max(0, this.recoveryAccumSec - dt * 0.5);
-      }
+    if (this.adaptiveDprScale !== 1.0) {
+      this.adaptiveDprScale = 1.0;
+      this.applyEffectivePixelRatio();
     }
 
     const activeFocusDist = Math.max(
@@ -22996,18 +23179,12 @@ export class PlanetarySandboxEngine {
   }
 
   private isHardwareWebGpu(): boolean {
-    return (
-      Boolean(this.renderer) &&
-      this.backendDiagnostic.backend === 'WebGPU' &&
-      !this.isSoftware &&
-      !this.backendDiagnostic.isSoftwareRenderer
-    );
+    return Boolean(this.renderer) && this.backendDiagnostic.backend === 'WebGPU';
   }
 
   private isGpuVoxelInstancingActive(): boolean {
     return (
       this.hasWorld &&
-      !this.planet.isHighResStreaming &&
       !this.gpuVoxelFaulted &&
       Boolean(this.gpuVoxelPipeline?.gpuHealthy) &&
       (this.gpuVoxelPipeline?.liveVisibleInstances ?? 0) > 0 &&
@@ -23093,6 +23270,10 @@ export class PlanetarySandboxEngine {
 
   private initGpuVoxelAndFluidPipelines(): void {
     if (!this.scene || !this.isHardwareWebGpu()) return;
+    if (this.gpuMacroShellBaker) {
+      this.gpuMacroShellBaker.dispose();
+      this.gpuMacroShellBaker = null;
+    }
     if (this.gpuVoxelPipeline) {
       this.scene.remove(this.gpuVoxelPipeline.instancedMesh);
       this.scene.remove(this.gpuVoxelPipeline.ddaMesh);
@@ -23127,11 +23308,18 @@ export class PlanetarySandboxEngine {
       this.gpuFvmActiveNode,
       this.gpuFvmChannelNode,
     );
+    this.gpuVoxelPipeline.onSurfaceCountReady = () => {
+      if (!this.isDisposed) {
+        this.syncGpuVoxelMeshVisibility();
+      }
+    };
     if (this.gpuVoxelFaulted) {
       this.gpuVoxelPipeline.gpuHealthy = false;
     }
     this.scene.add(this.gpuVoxelPipeline.instancedMesh);
     this.scene.add(this.gpuVoxelPipeline.ddaMesh);
+
+    this.gpuMacroShellBaker = new GpuMacroShellBaker(this.gpuVoxelPipeline);
 
     this.gpuMultiphaseFluid = new GpuMultiphaseFluidSolver(
       this.planet,
@@ -23153,7 +23341,6 @@ export class PlanetarySandboxEngine {
     const blockyAlgo = resolveBlockyRenderAlgorithm(this.config.blockyRenderAlgorithm);
     if (
       this.hasWorld &&
-      !this.planet.isHighResStreaming &&
       this.config.terrainRenderMode === 'blocky' &&
       blockyAlgo === 'gpu_instanced' &&
       this.gpuVoxelPipeline?.gpuHealthy &&
@@ -23161,7 +23348,17 @@ export class PlanetarySandboxEngine {
       (this.config.gpuVoxelPipelineEnabled ?? true) &&
       this.isHardwareWebGpu()
     ) {
-      this.gpuVoxelPipeline.rebuildSurfaceCpu(this.planet.isInteriorCutawayEnabled());
+      if (this.renderer) {
+        const dispatched = this.gpuVoxelPipeline.rebuildSurfaceGpu(
+          this.renderer,
+          this.planet.isInteriorCutawayEnabled(),
+        );
+        if (!dispatched) {
+          this.gpuVoxelPipeline.rebuildSurfaceCpu(this.planet.isInteriorCutawayEnabled());
+        }
+      } else {
+        this.gpuVoxelPipeline.rebuildSurfaceCpu(this.planet.isInteriorCutawayEnabled());
+      }
     }
     const gpuInstancingOn = this.isGpuVoxelInstancingActive();
     const gpuDdaOn = this.isGpuVoxelDdaActive();
@@ -23185,6 +23382,7 @@ export class PlanetarySandboxEngine {
           overlayMode: this.config.terrainOverlay,
           voxelEdges: this.config.voxelEdges,
           bloomEnabled: this.config.renderQuality.bloomEnabled,
+          visualStyle: resolveVisualStyleMode(this.config.visualStyle),
           ddaMaxSteps: clampDdaMaxSteps(this.config.ddaMaxSteps),
           ddaDensityThreshold: clampDdaDensityThreshold(this.config.ddaDensityThreshold),
           voxelEdgeWidth: clampVoxelEdgeWidth(this.config.voxelEdgeWidth),
@@ -23223,8 +23421,9 @@ export class PlanetarySandboxEngine {
       this.rebuildTerrainMaterialBindings();
     }
     if (this.gpuVoxelPipeline) {
-      this.gpuVoxelPipeline.uploadFromPlanet(this.planet);
+      this.gpuVoxelPipeline.uploadFromPlanet(this.planet, this.renderer);
     }
+    this.scheduleOrBakeMacroShell();
     if (this.gpuMultiphaseFluid && !this.gpuFluidFaulted && !options?.skipFluidReseed) {
       this.gpuMultiphaseFluid.seedLakesFromPlanet(this.planet);
       if (
@@ -23317,6 +23516,7 @@ export class PlanetarySandboxEngine {
         overlayMode: this.config.terrainOverlay,
         voxelEdges: this.config.voxelEdges,
         bloomEnabled: this.config.renderQuality.bloomEnabled,
+        visualStyle: resolveVisualStyleMode(this.config.visualStyle),
         ddaMaxSteps: clampDdaMaxSteps(this.config.ddaMaxSteps),
         ddaDensityThreshold: clampDdaDensityThreshold(this.config.ddaDensityThreshold),
         voxelEdgeWidth: clampVoxelEdgeWidth(this.config.voxelEdgeWidth),
@@ -23573,6 +23773,8 @@ export class PlanetarySandboxEngine {
     }
     this.cartoonOutlineMat?.dispose();
     this.cartoonOutlineMat = null;
+    this.gpuMacroShellBaker?.dispose();
+    this.gpuMacroShellBaker = null;
     this.macroShellBaker.dispose();
     this.oceanMaterial?.dispose();
     this.oceanMaterial = null;

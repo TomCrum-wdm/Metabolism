@@ -267,7 +267,7 @@ export class GpuMultiphaseFluidSolver {
   private surfaceSnapshotVersion = 0;
   private surfaceReadbackInFlight = false;
   private lastSurfaceReadbackAtMs = -1000;
-  public readonly surfaceReadbackCooldownMs = 95;
+  public readonly surfaceReadbackCooldownMs = 32;
 
   // Ring-buffer CPU write cursor for injecting bursts into GPU buffer cleanly
   private writeCursor = 0;
@@ -276,15 +276,17 @@ export class GpuMultiphaseFluidSolver {
   private prevActiveSlotCeiling = 0;
   private prevFluidGeoCoupled = false;
   private lastCouplingAtMs = -1000;
-  public readonly couplingIntervalMs = 64;
+  public readonly couplingIntervalMs = 16;
   public didCouplingDispatchLastStep = false;
   private readonly pendingRanges: Array<[number, number]> = [];
 
   // Telemetry & Async Geo Feedback Readback State
   public gpuHealthy = true;
+  private consecutiveDispatchErrors = 0;
+  public readonly errorFaultThreshold = 5;
   private readbackInFlight = false;
   private lastReadbackAtMs = -1000;
-  public readonly readbackCooldownMs = 120;
+  public readonly readbackCooldownMs = 45;
   private fluidStepDispatchCount = 0;
   private couplingDispatchCount = 0;
   private skippedCouplingCount = 0;
@@ -1677,6 +1679,11 @@ export class GpuMultiphaseFluidSolver {
     };
   }
 
+  public resetFault(): void {
+    this.consecutiveDispatchErrors = 0;
+    this.gpuHealthy = true;
+  }
+
   /**
    * Executes one-shot GPU drain / counter recount when simulation stepping is paused.
    */
@@ -1698,6 +1705,7 @@ export class GpuMultiphaseFluidSolver {
     this.ssfrProxyMesh.count = this.activeSlotCeiling;
     try {
       renderer.compute([this.clearGridNode, this.g2pAdvectNode]);
+      this.consecutiveDispatchErrors = 0;
       this.uDrainCenterRad.value.w = -1;
       if (this.pendingRanges.length > 0) {
         this.pendingRanges.length = 0;
@@ -1707,7 +1715,10 @@ export class GpuMultiphaseFluidSolver {
       }
       this.scheduleReadback(renderer);
     } catch {
-      this.gpuHealthy = false;
+      this.consecutiveDispatchErrors++;
+      if (this.consecutiveDispatchErrors >= this.errorFaultThreshold) {
+        this.gpuHealthy = false;
+      }
     } finally {
       this.uRunWater.value = prevW;
       this.uRunMagma.value = prevM;
@@ -1779,6 +1790,7 @@ export class GpuMultiphaseFluidSolver {
 
     try {
       renderer.compute(passes);
+      this.consecutiveDispatchErrors = 0;
       this.fluidStepDispatchCount++;
       if (this.pendingRanges.length > 0) {
         this.pendingRanges.length = 0;
@@ -1794,7 +1806,10 @@ export class GpuMultiphaseFluidSolver {
         this.scheduleReadback(renderer);
       }
     } catch {
-      this.gpuHealthy = false;
+      this.consecutiveDispatchErrors++;
+      if (this.consecutiveDispatchErrors >= this.errorFaultThreshold) {
+        this.gpuHealthy = false;
+      }
       this.didCouplingDispatchLastStep = false;
     }
   }

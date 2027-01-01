@@ -769,11 +769,20 @@ export interface HighResStreamBatch {
   pendingTotal: number;
   desiredKeys: Set<string>;
   retainKeys: Set<string>;
+  desiredSeamMasks?: Map<string, number>;
   rebuiltMeshes: Array<{
     key: string;
     tier: 'globe' | 'hemi' | 'midOuter' | 'mid' | 'native';
     scaleMult: number;
+    seamMask?: number;
     mesh: ChunkMeshData;
+  }>;
+  cachedHits?: Array<{
+    key: string;
+    tier: 'globe' | 'hemi' | 'midOuter' | 'mid' | 'native';
+    scaleMult: number;
+    seamMask: number;
+    origin: [number, number, number];
   }>;
 }
 
@@ -821,6 +830,11 @@ export class VoxelPlanet {
   public nonUniformChunks: Uint8Array;
 
   public readonly sparseChunks = new Map<string, SparseVoxelChunk>();
+  private readonly editedNativeChunkKeys = new Set<string>();
+  private readonly surfaceBoundsCache = new Map<string, boolean>();
+  public lastSurfaceCacheHits = 0;
+  public lastSurfaceCacheMisses = 0;
+  public lastMeshCacheHits = 0;
   public hasSparseEdits = false;
   private brushOps: BrushOpRecord[] = [];
   private svRootBuilt = false;
@@ -829,7 +843,7 @@ export class VoxelPlanet {
   public lastRaycastSteps = 0;
   private genCtx!: AnalyticalContext;
 
-  // Pre-allocated scratch buffers for chunk extraction (zero GC)
+  // Pre-allocated scratch buffers for chunk extraction & 2D greedy meshing (zero GC)
   private readonly cornerDensity = new Float32Array(8);
   private readonly cornerPos = new Float32Array(24);
   private readonly edgeVerts = new Float32Array(36);
@@ -837,6 +851,27 @@ export class VoxelPlanet {
   private readonly edgeCols = new Float32Array(36);
   private readonly edgeMats = new Float32Array(36);
   private readonly edgeComputed = new Uint8Array(12);
+  private readonly greedyMask = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedySigA = new Uint32Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedySigB = new Uint32Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyBaseR = new Float32Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyBaseG = new Float32Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyBaseB = new Float32Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyRough = new Float32Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyMetal = new Float32Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyGlow = new Float32Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyOcc = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS * 4);
+  private readonly greedyLx = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyLy = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyLz = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyCacheComputed = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyCacheR = new Float32Array(CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyCacheG = new Float32Array(CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyCacheB = new Float32Array(CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyCacheRough = new Float32Array(CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyCacheMetal = new Float32Array(CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyCacheGlow = new Float32Array(CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS);
+  private readonly greedyCacheMatId = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS);
   private readonly scratchPos: Float32Array;
   private readonly scratchNorm: Float32Array;
   private readonly scratchCol: Float32Array;
@@ -1856,6 +1891,8 @@ export class VoxelPlanet {
     this.seedConfig = cfg;
     this.updateBoundsForRadius(cfg.radius, cfg.voxelRadius);
     this.sparseChunks.clear();
+    this.editedNativeChunkKeys.clear();
+    this.surfaceBoundsCache.clear();
     this.hasSparseEdits = false;
     this.brushOps = [];
     this.svRootBuilt = false;
@@ -1963,6 +2000,8 @@ export class VoxelPlanet {
     this.seedConfig = cfg;
     this.updateBoundsForRadius(cfg.radius, cfg.voxelRadius);
     this.sparseChunks.clear();
+    this.editedNativeChunkKeys.clear();
+    this.surfaceBoundsCache.clear();
     this.hasSparseEdits = false;
     this.brushOps = [];
     this.svRootBuilt = false;
@@ -2120,12 +2159,17 @@ export class VoxelPlanet {
     this.genCtx = this.buildAnalyticalContext(this.seedConfig);
     this.raycastBoundRadius = this.worldHalf * 1.74;
     this.sparseChunks.clear();
+    this.editedNativeChunkKeys.clear();
+    this.surfaceBoundsCache.clear();
     this.hasSparseEdits = Boolean(snapshot.editedChunks && snapshot.editedChunks.length > 0);
     this.brushOps = [];
     this.svRootBuilt = false;
     this.clearHistory();
     if (snapshot.editedChunks) {
       for (const sc of snapshot.editedChunks) {
+        if (sc.scaleMult <= 1) {
+          this.editedNativeChunkKeys.add(sc.key);
+        }
         const stepSize = this.nativeVoxelSize * sc.scaleMult;
         const chunkSpan = CHUNK_CELLS * stepSize;
         this.sparseChunks.set(sc.key, {
@@ -3335,6 +3379,9 @@ export class VoxelPlanet {
         if (didEdit) {
           deltaVolume += 0.001;
           chunk.edited = true;
+          if (chunk.scaleMult <= 1) {
+            this.editedNativeChunkKeys.add(chunk.key);
+          }
           this.hasSparseEdits = true;
           chunk.dirty = true;
           chunk.built = true;
@@ -4622,7 +4669,10 @@ export class VoxelPlanet {
     const fastFullAir = centerR - halfDiag > maxSurfR && maxExtent <= edgeClip;
     const fastFullSolid = centerR + halfDiag < minEvalR;
 
+    let hasSolid = false;
+    let hasAir = false;
     if (fastFullAir) {
+      hasAir = true;
       for (let lz = 0; lz < SPARSE_N; lz++) {
         const wz = originZ + (lz - SPARSE_PAD) * stepSize;
         const wz2 = wz * wz;
@@ -4632,12 +4682,15 @@ export class VoxelPlanet {
           for (let lx = 0; lx < SPARSE_N; lx++) {
             const wx = originX + (lx - SPARSE_PAD) * stepSize;
             const idx = lx + ly * SPARSE_NY + lz * SPARSE_NZ;
-            density[idx] = this.baseRadius - Math.sqrt(wx * wx + wyz2);
+            const d = this.baseRadius - Math.sqrt(wx * wx + wyz2);
+            density[idx] = d;
+            if (d > 0) hasSolid = true;
             material[idx] = MaterialId.Air;
           }
         }
       }
     } else if (fastFullSolid) {
+      hasSolid = true;
       for (let lz = 0; lz < SPARSE_N; lz++) {
         const wz = originZ + (lz - SPARSE_PAD) * stepSize;
         const wz2 = wz * wz;
@@ -4648,7 +4701,9 @@ export class VoxelPlanet {
             const wx = originX + (lx - SPARSE_PAD) * stepSize;
             const idx = lx + ly * SPARSE_NY + lz * SPARSE_NZ;
             const r = Math.sqrt(wx * wx + wyz2);
-            density[idx] = this.baseRadius - r;
+            const d = this.baseRadius - r;
+            density[idx] = d;
+            if (d <= 0) hasAir = true;
             material[idx] =
               r < this.baseRadius * 0.49 ? MaterialId.Basalt : MaterialId.Stone;
           }
@@ -4672,14 +4727,21 @@ export class VoxelPlanet {
               const em = edgeClip - Math.max(ayz, Math.abs(wx));
               if (em < 0) d = Math.min(d, em * 2.0 - 0.5 * rScale);
               density[idx] = d;
+              if (d > 0) hasSolid = true;
+              else hasAir = true;
               material[idx] = MaterialId.Air;
             } else if (r < minEvalR) {
-              density[idx] = this.baseRadius - r;
+              const d = this.baseRadius - r;
+              density[idx] = d;
+              if (d > 0) hasSolid = true;
+              else hasAir = true;
               material[idx] =
                 r < this.baseRadius * 0.49 ? MaterialId.Basalt : MaterialId.Stone;
             } else {
               const res = this.evalAnalyticalAt(wx, wy, wz, true, stepSize);
               density[idx] = res.density;
+              if (res.density > 0) hasSolid = true;
+              else hasAir = true;
               material[idx] = res.material;
             }
           }
@@ -4702,14 +4764,20 @@ export class VoxelPlanet {
       edited: false,
       dirty: true,
       built: false,
-      isEmpty: false,
+      isEmpty: !hasSolid || !hasAir,
       lastSeamMask: -1,
       lastUsedFrame: this.streamFrame,
     };
 
     if (this.brushOps.length > 0) {
+      let touched = false;
       for (let i = 0; i < this.brushOps.length; i++) {
-        this.applyBrushOpToSparseChunk(chunk, this.brushOps[i], false);
+        if (this.applyBrushOpToSparseChunk(chunk, this.brushOps[i], false)) {
+          touched = true;
+        }
+      }
+      if (touched) {
+        chunk.isEmpty = false;
       }
     }
 
@@ -4718,9 +4786,12 @@ export class VoxelPlanet {
   }
 
   private evictUnusedSparseChunks(
-    maxUnedited = 4800,
+    maxUnedited = 3600,
     keepKeys?: Set<string>,
   ): void {
+    // Fast O(1) upper-bound check using editedNativeChunkKeys size estimate
+    if (this.sparseChunks.size <= maxUnedited + this.editedNativeChunkKeys.size) return;
+
     let uneditedCount = 0;
     for (const c of this.sparseChunks.values()) {
       if (!c.edited) uneditedCount++;
@@ -4731,6 +4802,7 @@ export class VoxelPlanet {
     for (const c of this.sparseChunks.values()) {
       if (!c.edited && (!keepKeys || !keepKeys.has(c.key))) evictable.push(c);
     }
+    if (evictable.length === 0) return;
     evictable.sort((a, b) => a.lastUsedFrame - b.lastUsedFrame);
     const toRemove = Math.min(evictable.length, uneditedCount - maxUnedited);
     for (let i = 0; i < toRemove; i++) {
@@ -4876,33 +4948,30 @@ export class VoxelPlanet {
         },
       ];
 
-      // Lossless 6-direction slice-by-slice 2D Greedy Meshing with exact corner AO & diagonal flipping.
-      // Preserves exact material, shaded color (including depthShade), roughness/metal/glow, seam mask, and AO crease fidelity.
-      const sliceArea = CHUNK_CELLS * CHUNK_CELLS;
-      const cellMask = new Uint8Array(sliceArea);
-      const cellSigA = new Uint32Array(sliceArea);
-      const cellSigB = new Uint32Array(sliceArea);
-      const cellBaseR = new Float32Array(sliceArea);
-      const cellBaseG = new Float32Array(sliceArea);
-      const cellBaseB = new Float32Array(sliceArea);
-      const cellRough = new Float32Array(sliceArea);
-      const cellMetal = new Float32Array(sliceArea);
-      const cellGlow = new Float32Array(sliceArea);
-      const cellOcc = new Uint8Array(sliceArea * 4);
-      const cellLx = new Uint8Array(sliceArea);
-      const cellLy = new Uint8Array(sliceArea);
-      const cellLz = new Uint8Array(sliceArea);
+      // Reuse pre-allocated class-level scratch buffers for 2D Greedy Meshing (ZERO heap allocations per chunk!)
+      const cellMask = this.greedyMask;
+      const cellSigA = this.greedySigA;
+      const cellSigB = this.greedySigB;
+      const cellBaseR = this.greedyBaseR;
+      const cellBaseG = this.greedyBaseG;
+      const cellBaseB = this.greedyBaseB;
+      const cellRough = this.greedyRough;
+      const cellMetal = this.greedyMetal;
+      const cellGlow = this.greedyGlow;
+      const cellOcc = this.greedyOcc;
+      const cellLx = this.greedyLx;
+      const cellLy = this.greedyLy;
+      const cellLz = this.greedyLz;
 
-      // Precompute solid occupancy bitmask & per-cell palette only for solid cells once per chunk
-      const totalCells = CHUNK_CELLS * CHUNK_CELLS * CHUNK_CELLS;
-      const cellBaseCacheComputed = new Uint8Array(totalCells);
-      const cellCacheR = new Float32Array(totalCells);
-      const cellCacheG = new Float32Array(totalCells);
-      const cellCacheB = new Float32Array(totalCells);
-      const cellCacheRough = new Float32Array(totalCells);
-      const cellCacheMetal = new Float32Array(totalCells);
-      const cellCacheGlow = new Float32Array(totalCells);
-      const cellCacheMatId = new Uint8Array(totalCells);
+      const cellBaseCacheComputed = this.greedyCacheComputed;
+      cellBaseCacheComputed.fill(0);
+      const cellCacheR = this.greedyCacheR;
+      const cellCacheG = this.greedyCacheG;
+      const cellCacheB = this.greedyCacheB;
+      const cellCacheRough = this.greedyCacheRough;
+      const cellCacheMetal = this.greedyCacheMetal;
+      const cellCacheGlow = this.greedyCacheGlow;
+      const cellCacheMatId = this.greedyCacheMatId;
 
       const getCellProps = (lx: number, ly: number, lz: number, px: number, py: number, pz: number): number => {
         const ci = lx + ly * CHUNK_CELLS + lz * CHUNK_CELLS * CHUNK_CELLS;
@@ -5772,9 +5841,13 @@ export class VoxelPlanet {
       fovDeg?: number;
       viewportHeightPx?: number;
       sseTargetPx?: number;
+      hasCachedMesh?: (key: string, seamMask: number) => boolean;
     },
   ): HighResStreamBatch {
     this.streamFrame++;
+    this.lastSurfaceCacheHits = 0;
+    this.lastSurfaceCacheMisses = 0;
+    this.lastMeshCacheHits = 0;
     const smoothAlgo = lodOptions?.smoothMeshAlgorithm ?? 'marching_cubes';
     const smoothOpts = {
       isoLevel: lodOptions?.isoLevel,
@@ -5784,9 +5857,12 @@ export class VoxelPlanet {
     const sseViewportH = Math.max(240, lodOptions?.viewportHeightPx ?? 720);
     const sseTargetPx = Math.max(2.5, Math.min(32, lodOptions?.sseTargetPx ?? 9.0));
     const wideFrustumCos = Math.cos(Math.min(Math.PI * 0.48, ((sseFovDeg * 0.5) * Math.PI) / 180 * 1.42));
+    const hasCachedMesh = lodOptions?.hasCachedMesh;
     const desiredKeys = new Set<string>();
     const retainKeys = new Set<string>();
+    const desiredSeamMasks = new Map<string, number>();
     const rebuiltMeshes: HighResStreamBatch['rebuiltMeshes'] = [];
+    const cachedHits: NonNullable<HighResStreamBatch['cachedHits']> = [];
     const lodMode = lodOptions?.lodMode ?? 'auto';
     const lod0DistOpt = lodOptions?.lod0Dist;
     const timeBudgetMs = lodOptions?.timeBudgetMs ?? Number.POSITIVE_INFINITY;
@@ -6011,17 +6087,20 @@ export class VoxelPlanet {
         });
       }
     }
-    for (const c of this.sparseChunks.values()) {
-      if (!c.edited || c.scaleMult > 1) continue;
-      const span = CHUNK_CELLS * c.stepSize;
-      editedWorldBoxes.push({
-        minX: c.originX - this.nativeVoxelSize * 2,
-        maxX: c.originX + span + this.nativeVoxelSize * 2,
-        minY: c.originY - this.nativeVoxelSize * 2,
-        maxY: c.originY + span + this.nativeVoxelSize * 2,
-        minZ: c.originZ - this.nativeVoxelSize * 2,
-        maxZ: c.originZ + span + this.nativeVoxelSize * 2,
-      });
+    if (this.editedNativeChunkKeys.size > 0) {
+      for (const ek of this.editedNativeChunkKeys) {
+        const c = this.sparseChunks.get(ek);
+        if (!c || !c.edited || c.scaleMult > 1) continue;
+        const span = CHUNK_CELLS * c.stepSize;
+        editedWorldBoxes.push({
+          minX: c.originX - this.nativeVoxelSize * 2,
+          maxX: c.originX + span + this.nativeVoxelSize * 2,
+          minY: c.originY - this.nativeVoxelSize * 2,
+          maxY: c.originY + span + this.nativeVoxelSize * 2,
+          minZ: c.originZ - this.nativeVoxelSize * 2,
+          maxZ: c.originZ + span + this.nativeVoxelSize * 2,
+        });
+      }
     }
 
     const boxIntersectsEdits = (
@@ -6072,6 +6151,9 @@ export class VoxelPlanet {
 
     const boxMightContainSurface = (
       k: number,
+      cx: number,
+      cy: number,
+      cz: number,
       minX: number,
       maxX: number,
       minY: number,
@@ -6112,6 +6194,23 @@ export class VoxelPlanet {
 
       if (hasEdits || k > kRoot) return true;
 
+      // O(1) persistent cache hit: avoids 9x 3D FBM/ridged noise evals per octree node on every camera rotation!
+      // Returning true for already-built chunks (even empty leaves) lets resolveNodeInto treat them as
+      // covered-empty with zero rebuilds, preventing coarse parent fallback leaks.
+      const sm = levelScaleMult[k];
+      const existingNode = this.sparseChunks.get(`${sm}:${cx},${cy},${cz}`);
+      if (existingNode && existingNode.built) {
+        this.lastSurfaceCacheHits++;
+        return true;
+      }
+      const cacheKey = `${k}:${cx},${cy},${cz}:${useDeepCaves ? 1 : 0}`;
+      const cachedHit = this.surfaceBoundsCache.get(cacheKey);
+      if (cachedHit !== undefined) {
+        this.lastSurfaceCacheHits++;
+        return cachedHit;
+      }
+      this.lastSurfaceCacheMisses++;
+
       const half = span * 0.5;
       const cwx = minX + half;
       const cwy = minY + half;
@@ -6129,6 +6228,7 @@ export class VoxelPlanet {
       const dCenter = this.evalAnalyticalAt(cwx, cwy, cwz, true, stepSize).density;
       const gradScale = k === 0 ? 2.45 : k === 1 ? 1.45 : 1.35;
       if (Math.abs(dCenter) > pHalfDiag * gradScale + curvTol) {
+        this.surfaceBoundsCache.set(cacheKey, false);
         return false;
       }
 
@@ -6151,11 +6251,13 @@ export class VoxelPlanet {
             if (dc < minD) minD = dc;
             if (dc > maxD) maxD = dc;
             if (minD <= curvTol && maxD >= -curvTol) {
+              this.surfaceBoundsCache.set(cacheKey, true);
               return true;
             }
           }
         }
       }
+      this.surfaceBoundsCache.set(cacheKey, false);
       return false;
     };
 
@@ -6237,12 +6339,16 @@ export class VoxelPlanet {
 
     const shouldSubdivideNode = (
       k: number,
+      cx: number,
+      cy: number,
+      cz: number,
       minX: number,
       maxX: number,
       minY: number,
       maxY: number,
       minZ: number,
       maxZ: number,
+      isAlreadyResident: boolean,
     ): boolean => {
       if (k <= effectiveMinK) return false;
       if (k > kRoot) return true;
@@ -6304,12 +6410,33 @@ export class VoxelPlanet {
         return false;
       }
 
+      // Check if any immediate child is already built in cache — NEVER collapse already-built LODs
+      // just because the camera turned away! WebGPU frustum-culls offscreen meshes instantly and
+      // preserving them prevents seamMask ping-pong & rebuild thrashing on 360° camera rotation.
+      const hasBuiltChild = (() => {
+        if (k <= 0) return false;
+        const csm = levelScaleMult[k - 1];
+        const cx2 = cx * 2;
+        const cy2 = cy * 2;
+        const cz2 = cz * 2;
+        for (let dz = 0; dz < 2; dz++) {
+          for (let dy = 0; dy < 2; dy++) {
+            for (let dx = 0; dx < 2; dx++) {
+              const ch = this.sparseChunks.get(`${csm}:${cx2 + dx},${cy2 + dy},${cz2 + dz}`);
+              if (ch && ch.built) return true;
+            }
+          }
+        }
+        return false;
+      })();
+
       if (k === kRoot) {
+        if (hasBuiltChild) return true;
         if (
           useDistantHorizon &&
           !isOrbitalView &&
           camFwdArg &&
-          dCam > span * 1.15 &&
+          dCam > span * 1.35 &&
           viewDirDot < -0.15 - angPad
         ) {
           return false;
@@ -6332,11 +6459,13 @@ export class VoxelPlanet {
         return false;
       }
 
+      // Only frustum-cull nodes that do NOT already have built children in cache!
       if (
+        !hasBuiltChild &&
         useDistantHorizon &&
         !isOrbitalView &&
         camFwdArg &&
-        dCam > span * 1.35 &&
+        dCam > span * 1.85 &&
         viewDirDot < wideFrustumCos - angPad
       ) {
         return false;
@@ -6349,7 +6478,8 @@ export class VoxelPlanet {
         const voxelStep = span / CHUNK_CELLS;
         const ssePx = computeUniformSsePixelSize(voxelStep, dCam, sseViewportH, sseFovDeg);
         const effTargetPx = sseTargetPx / Math.sqrt(Math.max(1, lod0Boost));
-        if (ssePx > effTargetPx) {
+        // Slight hysteresis (0.85x) for nodes whose children are already built so tiny camera moves don't thrash
+        if (ssePx > (hasBuiltChild ? effTargetPx * 0.85 : effTargetPx)) {
           return true;
         }
         return false;
@@ -6383,7 +6513,7 @@ export class VoxelPlanet {
       const minZ = cz * span;
       const maxZ = minZ + span;
 
-      if (!boxMightContainSurface(k, minX, maxX, minY, maxY, minZ, maxZ)) {
+      if (!boxMightContainSurface(k, cx, cy, cz, minX, maxX, minY, maxY, minZ, maxZ)) {
         return null;
       }
 
@@ -6394,7 +6524,19 @@ export class VoxelPlanet {
         existing.lastUsedFrame = this.streamFrame;
       }
 
-      const wantsSubdivide = shouldSubdivideNode(k, minX, maxX, minY, maxY, minZ, maxZ);
+      const wantsSubdivide = shouldSubdivideNode(
+        k,
+        cx,
+        cy,
+        cz,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        minZ,
+        maxZ,
+        Boolean(existing && existing.built),
+      );
       const half = span * 0.5;
       const cwx = minX + half;
       const cwy = minY + half;
@@ -6512,15 +6654,7 @@ export class VoxelPlanet {
         }
         const w = wantBuildQueue[i];
         const ch = w.existing ?? this.getOrCreateSparseChunk(w.cx, w.cy, w.cz, w.scaleMult);
-        let hasSolid = false;
-        let hasAir = false;
-        const dArr = ch.density;
-        for (let j = 0; j < dArr.length; j++) {
-          if (dArr[j] > 0) hasSolid = true;
-          else hasAir = true;
-          if (hasSolid && hasAir) break;
-        }
-        ch.isEmpty = !hasSolid || !hasAir;
+        // isEmpty was already computed inline inside getOrCreateSparseChunk (zero extra loop)
         ch.built = true;
         ch.lastUsedFrame = this.streamFrame;
         builtThisFrame++;
@@ -6662,7 +6796,21 @@ export class VoxelPlanet {
         }
       }
 
+      desiredSeamMasks.set(ch.key, seamMask);
       if (ch.dirty || ch.lastSeamMask !== seamMask) {
+        // Check persistent GPU geometry cache before running expensive CPU mesh extraction!
+        if (!ch.dirty && hasCachedMesh && hasCachedMesh(ch.key, seamMask)) {
+          this.lastMeshCacheHits++;
+          ch.lastSeamMask = seamMask;
+          cachedHits.push({
+            key: ch.key,
+            tier: lf.tier,
+            scaleMult: ch.scaleMult,
+            seamMask,
+            origin: [ch.originX, ch.originY, ch.originZ],
+          });
+          continue;
+        }
         if (
           Number.isFinite(timeBudgetMs) &&
           !ch.dirty &&
@@ -6676,23 +6824,22 @@ export class VoxelPlanet {
           key: ch.key,
           tier: lf.tier,
           scaleMult: ch.scaleMult,
+          seamMask,
           mesh: this.extractSparseChunkMesh(ch, blocky, seamMask, smoothAlgo, smoothOpts),
         });
       }
     }
 
-    // Retain already-built GPU meshes inside our sparse chunk cache so zoom transitions never allocate needlessly
-    for (const c of this.sparseChunks.values()) {
-      if (c.edited || c.built) {
-        retainKeys.add(c.key);
-      }
-    }
-    this.evictUnusedSparseChunks(isForcedLod0 ? 12000 : 5400, retainKeys);
+    // Proper LRU eviction: ONLY protect active/desired/edited/fallback keys so sparseChunks
+    // stays bounded & fast while keeping a generous 360° cache of recently visited chunks.
+    this.evictUnusedSparseChunks(isForcedLod0 ? 6400 : 3600, retainKeys);
 
-    // Sync retainKeys to the surviving sparseChunks after eviction
-    for (const key of retainKeys) {
-      if (!this.sparseChunks.has(key)) {
-        retainKeys.delete(key);
+    // Trim surfaceBoundsCache only if huge to guarantee bounded memory
+    if (this.surfaceBoundsCache.size > 48000) {
+      let drop = 16000;
+      for (const k of this.surfaceBoundsCache.keys()) {
+        this.surfaceBoundsCache.delete(k);
+        if (--drop <= 0) break;
       }
     }
 
@@ -6728,7 +6875,9 @@ export class VoxelPlanet {
       pendingTotal,
       desiredKeys,
       retainKeys,
+      desiredSeamMasks,
       rebuiltMeshes,
+      cachedHits,
     };
   }
 }

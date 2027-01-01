@@ -725,7 +725,6 @@ export const ScifiFractalPlanetViewer: React.FC<ScifiFractalPlanetViewerProps> =
     let rafId = 0;
     let lastTs = performance.now();
     let syncAccum = 0;
-    let softwareThrottleAccum = 0;
 
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
@@ -738,14 +737,7 @@ export const ScifiFractalPlanetViewer: React.FC<ScifiFractalPlanetViewerProps> =
 
       const st = stateRef.current;
       stepFractalFlight6DoF(st, inputRef.current, dt, autoOrbitRef.current);
-
-      const isSoftware = wgslStatusRef.current !== 'active';
-      softwareThrottleAccum += dt;
-
-      if (!isSoftware || softwareThrottleAccum >= 0.045) {
-        softwareThrottleAccum = 0;
-        renderFrameOnce();
-      }
+      renderFrameOnce();
 
       syncAccum += dt;
       if (syncAccum >= 0.08) {

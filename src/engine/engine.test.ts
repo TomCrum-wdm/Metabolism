@@ -297,10 +297,13 @@ import {
   GALAXY_MORPHOLOGY_SPECS,
   clampMorphologyMode,
 } from './galaxyMorphology';
+import * as THREE from 'three/webgpu';
 import {
   computeVoxelLithostaticPressureAtm,
   evaluateBlackbodyMagmaRgb,
   GpuVoxelPipeline,
+  MAX_GPU_SURFACE_INSTANCES,
+  MAX_GPU_VOXEL_AXIS,
   pressureAtmToRgb,
   raymarchVoxelGridDda,
 } from './gpuVoxelPipeline';
@@ -310,10 +313,17 @@ import {
   computeMultiphaseCellPressureAtm,
   evaluateArrheniusMagmaViscosity,
   evaluateMagmaBlackbodyColor,
+  FLUID_COUNTERS_FEEDBACK_TOTAL,
   FluidPhase,
   GPU_FLUID_COMPUTE_PASS_STORAGE_COUNTS,
   GpuMultiphaseFluidSolver,
 } from './gpuMultiphaseFluid';
+import {
+  GPU_MACRO_SHELL_HEIGHT,
+  GPU_MACRO_SHELL_WIDTH,
+  GpuMacroShellBaker,
+} from './macroPlanetShell';
+import { classifyWebGpuUncapturedFaultScope } from './webgpuScene';
 import {
   computeFlightTelemetryAttitude,
   computeVectorFlightVelocityStep,
@@ -4578,7 +4588,7 @@ test('AppVersion comparison & remote version manifest parsing handle semver, bui
   });
 
   // 4. Sequential versioning increments patch step by step
-  assert.equal(DEFAULT_APP_VERSION, '0.2.0');
+  assert.equal(DEFAULT_APP_VERSION, '0.2.1');
   assert.equal(getNextSequentialVersion('0.1.6'), '0.1.7');
   assert.equal(getNextSequentialVersion('0.1.5'), '0.1.6');
   assert.equal(getNextSequentialVersion('0.1.4'), '0.1.5');
@@ -5884,14 +5894,19 @@ test('GpuMultiphaseFluid compute passes stay within WebGPU 8-storage-buffer base
       fluidGeoCoupling: false,
       cutawayActive: false,
     });
+    for (let i = 0; i < fluid.errorFaultThreshold - 1; i++) {
+      fluid.dispatchStep(throwingRenderer, 0.016, true);
+      assert.equal(fluid.gpuHealthy, true, 'Transient dispatch errors (< threshold) should preserve gpuHealthy');
+    }
     fluid.dispatchStep(throwingRenderer, 0.016, true);
-    assert.equal(fluid.gpuHealthy, false, 'Failed compute dispatch must set gpuHealthy = false');
+    assert.equal(fluid.gpuHealthy, false, 'Repeated compute dispatch faults must set gpuHealthy = false');
     assert.equal(fluid.getTelemetry(true).active, false, 'Telemetry should report inactive once faulted');
 
     // Subsequent dispatches & preSettle must safely no-op without invoking compute again
+    const callsAtFault = computeCalls;
     fluid.dispatchStep(throwingRenderer, 0.016, true);
     fluid.preSettle(throwingRenderer, 4);
-    assert.equal(computeCalls, 1);
+    assert.equal(computeCalls, callsAtFault);
     assert.equal(fluid.particleMesh.visible, false);
   } finally {
     fluid.dispose();
@@ -6858,35 +6873,38 @@ test('WebGpuFvmComputeSolver compute passes stay within 8-storage-buffer baselin
     },
   } as unknown as Parameters<WebGpuFvmComputeSolver['dispatchStep']>[0];
 
-  solver.dispatchStep(throwingRenderer, {
+  const stepParams = {
     dtSec: 0.02,
-    boundaryMode: 'open',
+    boundaryMode: 'open' as const,
     feedRatePerSec: 0.3,
     exhaustRatePerSec: 0.2,
     feedConcentrationMolM3: 2.0,
     ambientTempK: 300,
-  });
-  assert.equal(solver.gpuHealthy, false, 'Failed FVM compute dispatch must mark gpuHealthy = false');
+  };
+  for (let i = 0; i < solver.errorFaultThreshold - 1; i++) {
+    solver.dispatchStep(throwingRenderer, stepParams);
+    assert.equal(solver.gpuHealthy, true, 'Transient FVM errors (< threshold) must preserve gpuHealthy');
+  }
+  solver.dispatchStep(throwingRenderer, stepParams);
+  assert.equal(solver.gpuHealthy, false, 'Repeated FVM compute dispatch faults must mark gpuHealthy = false');
   const prevCalls = computeCalls;
-  solver.dispatchStep(throwingRenderer, {
-    dtSec: 0.02,
-    boundaryMode: 'open',
-    feedRatePerSec: 0.3,
-    exhaustRatePerSec: 0.2,
-    feedConcentrationMolM3: 2.0,
-    ambientTempK: 300,
-  });
+  solver.dispatchStep(throwingRenderer, stepParams);
   assert.equal(computeCalls, prevCalls, 'Faulted FVM solver must not dispatch again');
+  solver.resetFault();
+  assert.equal(solver.gpuHealthy, true, 'resetFault() must restore FVM gpuHealthy');
 
-  // Verify MetabolismSimRunner automatically falls back to CPU on unhealthy GPU solver
+  // Verify MetabolismSimRunner tolerates transient faults and automatically falls back to CPU after errorFaultThreshold
   const runner = new MetabolismSimRunner('open_autocatalytic');
   const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, radius: 8, voxelRadius: 12 });
   runner.bindToPlanet(planet);
   runner.configureComputeBackend(true, 24, 'webgpu', throwingRenderer);
-  assert.equal(runner.computeBackend, 'cpu', 'Seeding failure must revert runner backend to CPU');
+  // seed + 1 immediate step = 2 errors (< 5 threshold), stays on webgpu until threshold reached
+  let tel = runner.stepOnce(0.02);
+  for (let i = 0; i < 4 && runner.computeBackend === 'webgpu'; i++) {
+    tel = runner.stepOnce(0.02);
+  }
+  assert.equal(runner.computeBackend, 'cpu', 'Repeated compute failures must revert runner backend to CPU');
   assert.equal(runner.gpuSolver, null);
-
-  const tel = runner.stepOnce(0.02);
   assert.ok(tel.activeCellCount > 0, 'CPU fallback stepOnce must continue advancing simulation');
 });
 
@@ -12763,7 +12781,206 @@ test('Epic Terrain: Uniform SSE LOD (115° wide FOV), heatmap RGB, and lossless 
   for (let i = 0; i < mesh.colors.length; i++) {
     assert.ok(Number.isFinite(mesh.colors[i]) && mesh.colors[i] >= 0 && mesh.colors[i] <= 1);
   }
+
+  // Consecutive extraction using hoisted scratch buffers must be bit-for-bit identical
+  const mesh2 = planet.extractSparseChunkMesh(slabChunk, true, 0);
+  assert.equal(mesh2.vertexCount, mesh.vertexCount);
+  assert.deepEqual(mesh2.positions, mesh.positions);
+  assert.deepEqual(mesh2.normals, mesh.normals);
 });
+
+test('Epic Terrain: persistent surfaceBoundsCache and multi-seam mesh cache eliminate view-change rebuilds', () => {
+  const planet = new VoxelPlanet({ seed: 202611, voxelRadius: 128 });
+  const r = planet.baseRadius;
+  const mockGpuCache = new Set<string>();
+  const hasCached = (key: string, seamMask: number) => mockGpuCache.has(`${key}|${seamMask}`);
+
+  const loadViewToComplete = (
+    fx: number, fy: number, fz: number,
+    cx: number, cy: number, cz: number,
+    dx: number, dy: number, dz: number,
+  ) => {
+    for (let i = 0; i < 60; i++) {
+      const b = planet.streamHighResAround(fx, fy, fz, 'blocky', 64, r * 0.85, [cx, cy, cz], [dx, dy, dz], {
+        distantHorizon: true,
+        fovDeg: 115,
+        viewportHeightPx: 900,
+        sseTargetPx: 9.0,
+        hasCachedMesh: hasCached,
+      });
+      for (const item of b.rebuiltMeshes) {
+        const sm = item.seamMask ?? b.desiredSeamMasks?.get(item.key) ?? 0;
+        mockGpuCache.add(`${item.key}|${sm}`);
+      }
+      if (b.pendingTotal === 0) return b;
+    }
+    throw new Error('View failed to finish streaming within 60 passes');
+  };
+
+  // 1. Fully load view A (+Y)
+  loadViewToComplete(0, r, 0, 0, r * 1.85, 0, 0, -1, 0);
+  assert.ok(mockGpuCache.size > 0, 'Expected cached GPU chunk geometries after loading view A');
+
+  // 2. Rotate away and fully load view B (+X)
+  loadViewToComplete(r, 0, 0, r * 1.85, 0, 0, -1, 0, 0);
+  assert.ok(planet.lastSurfaceCacheHits > 0, 'Expected surfaceBoundsCache hits on rotated camera traversal');
+
+  // 3. Rotate back to view A — ZERO CPU re-meshes! Everything comes straight from cache.
+  const bBack = planet.streamHighResAround(0, r, 0, 'blocky', 64, r * 0.85, [0, r * 1.85, 0], [0, -1, 0], {
+    distantHorizon: true,
+    fovDeg: 115,
+    viewportHeightPx: 900,
+    sseTargetPx: 9.0,
+    hasCachedMesh: hasCached,
+  });
+  assert.equal(bBack.pendingTotal, 0, 'Expected zero pending builds when returning to cached view A');
+  assert.equal(
+    bBack.rebuiltMeshes.length,
+    0,
+    `Expected ZERO CPU re-meshes when rotating back to cached view A, got ${bBack.rebuiltMeshes.length}`,
+  );
+  assert.ok(planet.lastSurfaceCacheHits > 0, 'Expected surfaceBoundsCache hits when returning to view A');
+});
+
+test('classifyWebGpuUncapturedFaultScope ignores generic warnings and isolates subsystem faults', () => {
+  assert.equal(classifyWebGpuUncapturedFaultScope('StorageBuffer validation warning'), 'ignore');
+  assert.equal(classifyWebGpuUncapturedFaultScope('pipeline compile notice: unused binding'), 'ignore');
+  assert.equal(classifyWebGpuUncapturedFaultScope('wgsl hint: implicit derivative'), 'ignore');
+
+  assert.equal(classifyWebGpuUncapturedFaultScope('Compute pipeline error in GpuVoxelExtractSurface'), 'voxel');
+  assert.equal(classifyWebGpuUncapturedFaultScope('Texture error in GpuMacroShellSurfaceBake'), 'voxel');
+  assert.equal(classifyWebGpuUncapturedFaultScope('Validation error in GpuFluidG2PAdvect'), 'fluid');
+  assert.equal(classifyWebGpuUncapturedFaultScope('BindGroup error in MetabolismFluxCorePass'), 'metabolism');
+});
+
+test('GpuVoxelPipeline enforces GPU offload budgets, zero thermo throttling, and consecutive error tolerance', async () => {
+  assert.ok(MAX_GPU_VOXEL_AXIS >= 96, `Expected MAX_GPU_VOXEL_AXIS >= 96, got ${MAX_GPU_VOXEL_AXIS}`);
+  assert.ok(
+    MAX_GPU_SURFACE_INSTANCES >= 196608,
+    `Expected MAX_GPU_SURFACE_INSTANCES >= 196608, got ${MAX_GPU_SURFACE_INSTANCES}`,
+  );
+
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, seed: 4242, voxelRadius: 12, radius: 13 });
+  const pipeline = new GpuVoxelPipeline(planet, 8192);
+  try {
+    assert.equal(pipeline.thermoMinIntervalMs, 0);
+    assert.ok(pipeline.readbackCooldownMs <= 45);
+    assert.equal(pipeline.errorFaultThreshold, 5);
+
+    let computeCalls = 0;
+    let shouldThrow = false;
+    const mockRenderer = {
+      compute: () => {
+        computeCalls++;
+        if (shouldThrow) throw new Error('Transient GPU compute error');
+      },
+      getArrayBufferAsync: async () => new Uint32Array([12, 2, 1000, 12]).buffer,
+    } as unknown as THREE.WebGPURenderer;
+
+    // uploadFromPlanet with renderer dispatches directly on GPU instead of running CPU surface rebuild
+    pipeline.uploadFromPlanet(planet, mockRenderer);
+    assert.equal(computeCalls, 1);
+
+    // Transient dispatch errors (< threshold) keep gpuHealthy = true
+    shouldThrow = true;
+    for (let i = 0; i < pipeline.errorFaultThreshold - 1; i++) {
+      pipeline.dispatchStep(mockRenderer, 0.016, true);
+      assert.equal(pipeline.gpuHealthy, true);
+    }
+
+    // Reaching threshold trips gpuHealthy = false, and resetFault() restores it
+    pipeline.dispatchStep(mockRenderer, 0.016, true);
+    assert.equal(pipeline.gpuHealthy, false);
+    pipeline.resetFault();
+    assert.equal(pipeline.gpuHealthy, true);
+  } finally {
+    pipeline.dispose();
+  }
+});
+
+test('GpuMultiphaseFluidSolver uses low-latency intervals and recovers from transient dispatch failures', () => {
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, seed: 5150, voxelRadius: 12, radius: 13 });
+  const voxelPipeline = new GpuVoxelPipeline(planet, 4096);
+  const solver = new GpuMultiphaseFluidSolver(planet, voxelPipeline, 256);
+  try {
+    assert.ok(solver.couplingIntervalMs <= 16);
+    assert.ok(solver.surfaceReadbackCooldownMs <= 32);
+    assert.ok(solver.readbackCooldownMs <= 45);
+    assert.equal(solver.errorFaultThreshold, 5);
+
+    solver.importFromCpuSnapshot({
+      activeCount: 4,
+      positions: new Float32Array([0, 13.5, 0, 0.2, 13.5, 0, 0, 13.5, 0.2, -0.2, 13.5, 0]),
+      velocities: new Float32Array(12),
+    });
+
+    const mockFailingRenderer = {
+      compute: () => {
+        throw new Error('Transient fluid compute fault');
+      },
+      getArrayBufferAsync: async () => new Uint32Array(FLUID_COUNTERS_FEEDBACK_TOTAL).buffer,
+    } as unknown as THREE.WebGPURenderer;
+
+    for (let i = 0; i < solver.errorFaultThreshold - 1; i++) {
+      solver.dispatchStep(mockFailingRenderer, 0.016, false);
+      assert.equal(solver.gpuHealthy, true);
+    }
+    solver.dispatchStep(mockFailingRenderer, 0.016, false);
+    assert.equal(solver.gpuHealthy, false);
+
+    solver.resetFault();
+    assert.equal(solver.gpuHealthy, true);
+  } finally {
+    solver.dispose();
+    voxelPipeline.dispose();
+  }
+});
+
+test('GpuMacroShellBaker allocates 384x192 NoColorSpace StorageTextures and bakes via compute', async () => {
+  assert.equal(GPU_MACRO_SHELL_WIDTH, 384);
+  assert.equal(GPU_MACRO_SHELL_HEIGHT, 192);
+
+  const planet = new VoxelPlanet({ ...DEFAULT_SEED_CONFIG, seed: 7777, voxelRadius: 12, radius: 13 });
+  const voxelPipeline = new GpuVoxelPipeline(planet, 4096);
+  const baker = new GpuMacroShellBaker(voxelPipeline);
+  try {
+    assert.equal(baker.width, GPU_MACRO_SHELL_WIDTH);
+    assert.equal(baker.height, GPU_MACRO_SHELL_HEIGHT);
+    assert.ok(baker.albedoTex instanceof THREE.StorageTexture);
+    assert.ok(baker.normalTex instanceof THREE.StorageTexture);
+    assert.ok(baker.heightTex instanceof THREE.StorageTexture);
+    assert.ok(baker.emissiveTex instanceof THREE.StorageTexture);
+    assert.equal(baker.albedoTex.colorSpace, THREE.NoColorSpace);
+    assert.equal(baker.normalTex.colorSpace, THREE.NoColorSpace);
+    assert.equal(baker.heightTex.colorSpace, THREE.NoColorSpace);
+    assert.equal(baker.emissiveTex.colorSpace, THREE.NoColorSpace);
+
+    let computePasses = 0;
+    let resolvedBounds: [number, number] | null = null;
+    const mockRenderer = {
+      compute: (nodes: unknown) => {
+        computePasses += Array.isArray(nodes) ? nodes.length : 1;
+      },
+      getArrayBufferAsync: async () => new Uint32Array([12200, 14500]).buffer,
+    } as unknown as THREE.WebGPURenderer;
+
+    const ok = baker.bake(mockRenderer, 1, 12.9, (minR, maxR) => {
+      resolvedBounds = [minR, maxR];
+    });
+    assert.equal(ok, true);
+    assert.equal(computePasses, 3);
+    assert.equal(baker.lastBakedRevision, 1);
+
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(resolvedBounds !== null);
+    assert.ok(Math.abs(resolvedBounds[0] - 12.2) < 1e-4);
+    assert.ok(Math.abs(resolvedBounds[1] - 14.5) < 1e-4);
+  } finally {
+    baker.dispose();
+    voxelPipeline.dispose();
+  }
+});
+
 
 
 

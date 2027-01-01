@@ -276,7 +276,12 @@ import {
 } from './crossScaleCoupler';
 import {
   applyVisualStyleTsl,
+  buildCartoonNprColorNode,
+  buildCinematicEpicColorNode,
+  buildRealisticRadiativeColorNode,
+  createCartoonOutlineMaterial,
   createMacroPlanetShell,
+  getVisualStylePipelineProfile,
   MacroPlanetShellHandle,
   MacroShellBaker,
   resolveVisualStyleMode,
@@ -807,6 +812,12 @@ export class PlanetarySandboxEngine {
   private lastMacroShellBakeRev = -1;
   private lastCamPosForLod = new THREE.Vector3(1e9, 1e9, 1e9);
   private macroShellBlendActive = false;
+  private cartoonOutlineGroup: THREE.Group | null = null;
+  private cartoonOutlineMat: THREE.MeshBasicNodeMaterial | null = null;
+  private cartoonOutlineThicknessNode: { value: number } | null = null;
+  private cartoonOutlineMirrors = new Map<THREE.Mesh, THREE.Mesh>();
+  private cartoonOutlineSyncTick = 0;
+  private appliedVisualStylePipeline: VisualStyleMode = 'original';
   private gpuFvmActiveNode = uniform(0.0);
   private gpuFvmChannelNode = uniform(0.0);
   private metabHotspotPos0 = uniform(new THREE.Vector4(0, 0, 0, 1));
@@ -927,12 +938,12 @@ export class PlanetarySandboxEngine {
   private chunkMeshes: Array<THREE.Mesh | null> = [];
   private chunkLod = new Int8Array(343).fill(-1);
   private chunkCenters = new Float32Array(343 * 3);
-  private terrainMaterial!: THREE.MeshPhysicalNodeMaterial;
-  private highResGlobeMaterial!: THREE.MeshPhysicalNodeMaterial;
-  private highResHemiMaterial!: THREE.MeshPhysicalNodeMaterial;
-  private highResMidOuterMaterial!: THREE.MeshPhysicalNodeMaterial;
-  private highResMidMaterial!: THREE.MeshPhysicalNodeMaterial;
-  private highResNativeMaterial!: THREE.MeshPhysicalNodeMaterial;
+  private terrainMaterial!: THREE.MeshPhysicalNodeMaterial | THREE.MeshBasicNodeMaterial;
+  private highResGlobeMaterial!: THREE.MeshPhysicalNodeMaterial | THREE.MeshBasicNodeMaterial;
+  private highResHemiMaterial!: THREE.MeshPhysicalNodeMaterial | THREE.MeshBasicNodeMaterial;
+  private highResMidOuterMaterial!: THREE.MeshPhysicalNodeMaterial | THREE.MeshBasicNodeMaterial;
+  private highResMidMaterial!: THREE.MeshPhysicalNodeMaterial | THREE.MeshBasicNodeMaterial;
+  private highResNativeMaterial!: THREE.MeshPhysicalNodeMaterial | THREE.MeshBasicNodeMaterial;
   private highResGroup!: THREE.Group;
   private highResMeshes = new Map<string, THREE.Mesh>();
   private highResVertices = 0;
@@ -1192,7 +1203,7 @@ export class PlanetarySandboxEngine {
   private prevCorotFrameId: string | null = null;
   private prevCorotAxisAngle = 0;
   private gravityVoxelGroup!: THREE.Group;
-  private gravityVoxelSolidMat!: THREE.MeshStandardNodeMaterial;
+  private gravityVoxelSolidMat!: THREE.MeshStandardNodeMaterial | THREE.MeshBasicNodeMaterial;
   private gravityVoxelEmissiveMat!: THREE.MeshBasicNodeMaterial;
   private gravityVoxelRingMat!: THREE.MeshStandardNodeMaterial;
   private gravityVoxelCache = new Map<
@@ -2632,8 +2643,12 @@ export class PlanetarySandboxEngine {
     this.scene.add(this.genCoreGroup);
   }
 
-  private createTerrainMaterial(): THREE.MeshPhysicalNodeMaterial {
-    const mat = new THREE.MeshPhysicalNodeMaterial();
+  private createTerrainMaterial(): THREE.MeshPhysicalNodeMaterial | THREE.MeshBasicNodeMaterial {
+    const activeStyle = resolveVisualStyleMode(this.config.visualStyle);
+    const mat =
+      activeStyle === 'cartoon'
+        ? new THREE.MeshBasicNodeMaterial()
+        : new THREE.MeshPhysicalNodeMaterial();
     mat.vertexColors = true;
     mat.wireframe = this.config.wireframe;
 
@@ -2864,13 +2879,32 @@ export class PlanetarySandboxEngine {
       strataCol = mix(strataCol, cCrust, smoothstep(0.77, 0.81, rRatio));
       const densityCol = strataCol.add(vec3(ringLine)).mul(blockBorderShade);
 
-      const styledTerrainBase = applyVisualStyleTsl({
-        baseRgb: subVoxelPbrStyled,
-        worldNormal: normalWorld,
-        viewDir: normalize(cameraPosition.sub(positionWorld)),
-        sunDir: this.sunDirNode,
-        styleModeNode: this.visualStyleNode,
-      });
+      const viewDirW = normalize(cameraPosition.sub(positionWorld));
+      const styledTerrainBase =
+        activeStyle === 'cartoon'
+          ? buildCartoonNprColorNode({
+              baseRgb: subVoxelPbrStyled,
+              worldNormal: normalWorld,
+              viewDir: viewDirW,
+              sunDir: this.sunDirNode,
+            })
+          : activeStyle === 'cinematic'
+            ? buildCinematicEpicColorNode({
+                baseRgb: subVoxelPbrStyled,
+                worldNormal: normalWorld,
+                viewDir: viewDirW,
+                sunDir: this.sunDirNode,
+                worldPos: positionWorld,
+              })
+            : activeStyle === 'realistic'
+              ? buildRealisticRadiativeColorNode({
+                  baseRgb: subVoxelPbrStyled,
+                  worldNormal: normalWorld,
+                  viewDir: viewDirW,
+                  sunDir: this.sunDirNode,
+                  roughness: pbrBundle.roughnessNode,
+                })
+              : subVoxelPbrStyled;
 
       let outCol = mix(styledTerrainBase, thermalCol, isThermal);
       outCol = mix(outCol, densityCol, isDensity);
@@ -2879,35 +2913,45 @@ export class PlanetarySandboxEngine {
       return outCol.saturate();
     })();
 
-    mat.normalNode = pbrBundle.normalNode;
-    mat.aoNode = pbrBundle.aoNode;
-    mat.roughnessNode = pbrBundle.roughnessNode;
-    mat.metalnessNode = matPropsAttr.y;
-    mat.clearcoatNode = pbrBundle.clearcoatNode;
-    mat.clearcoatRoughnessNode = float(0.07);
-    mat.emissiveNode = Fn(() => {
-      const crystalGlow = vertexColor()
-        .mul(matPropsAttr.z)
-        .mul(pbrBundle.emissiveBoostNode)
-        .mul(float(1.0).add(bloomEnabledNode.mul(0.8)));
-      const isThermal = smoothstep(0.5, 1.0, overlayModeNode).mul(
-        float(1.0).sub(smoothstep(1.5, 2.0, overlayModeNode)),
-      );
-      const isMetabolism = smoothstep(2.5, 3.0, overlayModeNode).mul(
-        float(1.0).sub(smoothstep(3.5, 4.0, overlayModeNode)),
-      );
-      const isPressure = smoothstep(3.5, 4.0, overlayModeNode);
-      const metabEmCol = gpuSamplerNode
-        ? mix(vertexColor().rgb, gpuSamplerNode, this.gpuFvmActiveNode)
-        : vertexColor().rgb;
-      const pressEmCol = gpuPressureNode
-        ? gpuPressureNode.xyz
-        : computeAnalyticPressureColor();
-      let em = mix(crystalGlow, computeThermalColor().mul(0.32), isThermal);
-      em = mix(em, metabEmCol.mul(0.3), isMetabolism);
-      em = mix(em, pressEmCol.mul(0.34), isPressure);
-      return em;
-    })();
+    if (mat instanceof THREE.MeshPhysicalNodeMaterial) {
+      mat.normalNode = pbrBundle.normalNode;
+      mat.aoNode = pbrBundle.aoNode;
+      mat.roughnessNode =
+        activeStyle === 'cinematic'
+          ? pbrBundle.roughnessNode.mul(0.82).saturate()
+          : activeStyle === 'realistic'
+            ? max(float(0.62), pbrBundle.roughnessNode)
+            : pbrBundle.roughnessNode;
+      mat.metalnessNode =
+        activeStyle === 'realistic' ? matPropsAttr.y.mul(0.65) : matPropsAttr.y;
+      mat.clearcoatNode =
+        activeStyle === 'cinematic' ? pbrBundle.clearcoatNode.mul(1.25).saturate() : pbrBundle.clearcoatNode;
+      mat.clearcoatRoughnessNode = float(activeStyle === 'cinematic' ? 0.04 : 0.07);
+      mat.emissiveNode = Fn(() => {
+        const crystalGlow = vertexColor()
+          .mul(matPropsAttr.z)
+          .mul(pbrBundle.emissiveBoostNode)
+          .mul(float(1.0).add(bloomEnabledNode.mul(activeStyle === 'cinematic' ? 1.45 : 0.8)));
+        const isThermal = smoothstep(0.5, 1.0, overlayModeNode).mul(
+          float(1.0).sub(smoothstep(1.5, 2.0, overlayModeNode)),
+        );
+        const isMetabolism = smoothstep(2.5, 3.0, overlayModeNode).mul(
+          float(1.0).sub(smoothstep(3.5, 4.0, overlayModeNode)),
+        );
+        const isPressure = smoothstep(3.5, 4.0, overlayModeNode);
+        const metabEmCol = gpuSamplerNode
+          ? mix(vertexColor().rgb, gpuSamplerNode, this.gpuFvmActiveNode)
+          : vertexColor().rgb;
+        const pressEmCol = gpuPressureNode
+          ? gpuPressureNode.xyz
+          : computeAnalyticPressureColor();
+        const thermalBoost = activeStyle === 'cinematic' ? 0.65 : activeStyle === 'realistic' ? 0.42 : 0.32;
+        let em = mix(crystalGlow, computeThermalColor().mul(thermalBoost), isThermal);
+        em = mix(em, metabEmCol.mul(0.3), isMetabolism);
+        em = mix(em, pressEmCol.mul(0.34), isPressure);
+        return em;
+      })();
+    }
 
     return mat;
   }
@@ -3659,6 +3703,185 @@ export class PlanetarySandboxEngine {
       m.material = this.terrainMaterial;
     }
     oldMat?.dispose();
+  }
+
+  private createGravityVoxelStyleMaterial(
+    mode: VisualStyleMode,
+  ): THREE.MeshStandardNodeMaterial | THREE.MeshBasicNodeMaterial {
+    if (mode === 'cartoon') {
+      const m = new THREE.MeshBasicNodeMaterial();
+      m.vertexColors = true;
+      m.colorNode = buildCartoonNprColorNode({
+        baseRgb: vertexColor().rgb,
+        worldNormal: normalWorld,
+        viewDir: normalize(cameraPosition.sub(positionWorld)),
+        sunDir: this.sunDirNode,
+      });
+      return m;
+    }
+    const m = new THREE.MeshStandardNodeMaterial();
+    m.vertexColors = true;
+    const viewDirW = normalize(cameraPosition.sub(positionWorld));
+    m.colorNode =
+      mode === 'cinematic'
+        ? buildCinematicEpicColorNode({
+            baseRgb: vertexColor().rgb,
+            worldNormal: normalWorld,
+            viewDir: viewDirW,
+            sunDir: this.sunDirNode,
+            worldPos: positionWorld,
+          })
+        : mode === 'realistic'
+          ? buildRealisticRadiativeColorNode({
+              baseRgb: vertexColor().rgb,
+              worldNormal: normalWorld,
+              viewDir: viewDirW,
+              sunDir: this.sunDirNode,
+              roughness: float(0.76),
+            })
+          : vertexColor().rgb;
+    m.roughnessNode = float(mode === 'realistic' ? 0.78 : mode === 'cinematic' ? 0.54 : 0.68);
+    m.metalnessNode = float(mode === 'cinematic' ? 0.24 : 0.14);
+    m.emissiveNode = vertexColor()
+      .rgb.mul(max(float(0), vertexColor().r.sub(0.86)).mul(mode === 'cinematic' ? 3.4 : 2.4));
+    return m;
+  }
+
+  private clearCartoonOutlineMeshes(): void {
+    if (this.cartoonOutlineGroup) {
+      for (const outline of this.cartoonOutlineMirrors.values()) {
+        this.cartoonOutlineGroup.remove(outline);
+      }
+    }
+    this.cartoonOutlineMirrors.clear();
+  }
+
+  private syncCartoonOutlineMeshes(): void {
+    const mode = resolveVisualStyleMode(this.config.visualStyle);
+    const wantOutlines = mode === 'cartoon' && this.hasWorld;
+    if (!wantOutlines) {
+      this.clearCartoonOutlineMeshes();
+      if (this.cartoonOutlineGroup) this.cartoonOutlineGroup.visible = false;
+      return;
+    }
+    if (!this.cartoonOutlineGroup) {
+      this.cartoonOutlineGroup = new THREE.Group();
+      this.cartoonOutlineGroup.name = 'cartoon_inverted_hull_outlines';
+      this.scene.add(this.cartoonOutlineGroup);
+    }
+    if (!this.cartoonOutlineMat) {
+      const built = createCartoonOutlineMaterial({
+        thickness: Math.max(0.08, this.planet.baseRadius * 0.011),
+        inkHex: 0x090d1a,
+        cutawayActiveNode: this.cutawayActiveNode,
+      });
+      this.cartoonOutlineMat = built.material;
+      this.cartoonOutlineThicknessNode = built.thicknessNode;
+    }
+    if (this.cartoonOutlineThicknessNode) {
+      this.cartoonOutlineThicknessNode.value = Math.max(0.08, this.planet.baseRadius * 0.011);
+    }
+    this.cartoonOutlineGroup.visible = true;
+
+    const activeSources = new Set<THREE.Mesh>();
+    if (!this.macroShellBlendActive && !this.isAnyGpuVoxelMeshActive()) {
+      for (const m of this.chunkMeshes) {
+        if (m && m.visible) activeSources.add(m);
+      }
+      for (const m of this.highResMeshes.values()) {
+        if (m && m.visible) activeSources.add(m);
+      }
+    }
+    for (const entry of this.gravityVoxelCache.values()) {
+      if (entry.mesh.visible && !entry.isEmissive) activeSources.add(entry.mesh);
+    }
+
+    for (const [src, outline] of this.cartoonOutlineMirrors.entries()) {
+      if (!activeSources.has(src)) {
+        this.cartoonOutlineGroup.remove(outline);
+        this.cartoonOutlineMirrors.delete(src);
+      } else {
+        outline.geometry = src.geometry;
+        outline.position.copy(src.position);
+        outline.quaternion.copy(src.quaternion);
+        outline.scale.copy(src.scale);
+      }
+    }
+
+    for (const src of activeSources) {
+      if (!this.cartoonOutlineMirrors.has(src)) {
+        const outline = new THREE.Mesh(src.geometry, this.cartoonOutlineMat);
+        outline.castShadow = false;
+        outline.receiveShadow = false;
+        outline.position.copy(src.position);
+        outline.quaternion.copy(src.quaternion);
+        outline.scale.copy(src.scale);
+        this.cartoonOutlineGroup.add(outline);
+        this.cartoonOutlineMirrors.set(src, outline);
+      }
+    }
+  }
+
+  private applyVisualStylePipeline(mode: VisualStyleMode): void {
+    const profile = getVisualStylePipelineProfile(mode);
+    this.visualStyleNode.value = VISUAL_STYLE_ID[mode];
+    this.appliedVisualStylePipeline = mode;
+
+    // 1. Rebuild planet terrain & cosmos body materials with genuinely different shader classes
+    if (this.renderer && this.hasWorld) {
+      this.rebuildTerrainMaterialBindings();
+    }
+    if (this.gravityVoxelSolidMat) {
+      const oldVoxMat = this.gravityVoxelSolidMat;
+      this.gravityVoxelSolidMat = this.createGravityVoxelStyleMaterial(mode);
+      for (const entry of this.gravityVoxelCache.values()) {
+        if (!entry.isEmissive) entry.mesh.material = this.gravityVoxelSolidMat;
+      }
+      oldVoxMat.dispose();
+    }
+
+    // 2. Swap Macro Planet Shell material architecture
+    this.macroPlanetShell?.setStyle(mode);
+
+    // 3. Sync Inverted-Hull Cartoon Outline pass
+    this.syncCartoonOutlineMeshes();
+
+    // 4. Update space backdrop & atmosphere scattering balance
+    if (this.scene) {
+      this.scene.background = new THREE.Color(profile.backdropHex);
+    }
+    this.rayleighNode.value =
+      (this.config.atmosphere.rayleighStrength ?? 1.0) * profile.rayleighMult;
+    this.mieNode.value = (this.config.atmosphere.mieHaze ?? 0.65) * profile.mieMult;
+
+    // 5. Apply dedicated post-processing pipeline (2.39:1 letterbox, grain, vignette, split-tone LUT, bloom)
+    if (!this.directorTimelineLocked && !this.isOfflineRendering) {
+      this.postExposureGainNode.value = profile.exposureGain;
+      this.postContrastNode.value = profile.contrast;
+      this.postSaturationNode.value = profile.saturation;
+      this.postLutIntensityNode.value = profile.lutIntensity;
+      this.postShadowTintNode.value.set(
+        profile.shadowTint[0],
+        profile.shadowTint[1],
+        profile.shadowTint[2],
+      );
+      this.postHighlightTintNode.value.set(
+        profile.highlightTint[0],
+        profile.highlightTint[1],
+        profile.highlightTint[2],
+      );
+      this.postVignetteNode.value = profile.vignette;
+      this.postFilmGrainNode.value = profile.filmGrain;
+      this.activeBloomStrength = profile.bloomStrength;
+      this.postAspectBarFracNode.value.set(0, profile.letterboxBarY);
+      if (this.activeBloomNode) {
+        this.activeBloomNode.strength.value = this.activeBloomStrength;
+      }
+      if (this.activePostGradingEnabled !== profile.enablePostGrading) {
+        this.activePostGradingEnabled = profile.enablePostGrading;
+        this.syncRenderPipeline(this.isOfflineRendering);
+      }
+    }
   }
 
   private applyMetabolismThermalHotspots(metabHotspots: ThermalHotspot[]): void {
@@ -11427,7 +11650,7 @@ export class PlanetarySandboxEngine {
       this.syncGravitySandboxVisuals();
     }
     if (partial.visualStyle !== undefined) {
-      this.visualStyleNode.value = VISUAL_STYLE_ID[resolveVisualStyleMode(this.config.visualStyle)];
+      this.applyVisualStylePipeline(resolveVisualStyleMode(this.config.visualStyle));
     }
 
     if (this.terrainMaterial && this.config.wireframe !== prevWireframe) {
@@ -21783,8 +22006,10 @@ export class PlanetarySandboxEngine {
             visualStyleNode: this.visualStyleNode,
             sunDirNode: this.sunDirNode,
             cutawayActiveNode: this.cutawayActiveNode,
+            initialStyle: resolveVisualStyleMode(this.config.visualStyle),
           });
           this.scene.add(this.macroPlanetShell.mesh);
+          this.scene.add(this.macroPlanetShell.outlineMesh);
           this.macroShellBaker.scheduleBake(this.planet, this.planet.baseRadius * 0.992);
           this.lastMacroShellBakeRev = this.planet.voxelRevision;
         }
@@ -21831,11 +22056,23 @@ export class PlanetarySandboxEngine {
                 (!this.planet.isHighResStreaming || !this.lastHighResHideMacro);
             }
           }
+          if (resolveVisualStyleMode(this.config.visualStyle) === 'cartoon') {
+            this.syncCartoonOutlineMeshes();
+          }
         }
         if (this.macroPlanetShell) {
-          this.macroPlanetShell.mesh.visible =
+          const showShell =
             this.hasWorld && blend.showMacroShell && !this.isAnyGpuVoxelMeshActive();
+          this.macroPlanetShell.mesh.visible = showShell;
+          this.macroPlanetShell.outlineMesh.visible =
+            showShell && resolveVisualStyleMode(this.config.visualStyle) === 'cartoon';
           this.macroPlanetShell.opacityNode.value = blend.macroOpacity;
+        }
+        if (resolveVisualStyleMode(this.config.visualStyle) === 'cartoon') {
+          this.cartoonOutlineSyncTick = (this.cartoonOutlineSyncTick + 1) % 6;
+          if (this.cartoonOutlineSyncTick === 0) {
+            this.syncCartoonOutlineMeshes();
+          }
         }
 
         if (
@@ -23226,9 +23463,17 @@ export class PlanetarySandboxEngine {
     this.waterMetaballMaterial?.dispose();
     if (this.macroPlanetShell) {
       this.scene?.remove(this.macroPlanetShell.mesh);
+      this.scene?.remove(this.macroPlanetShell.outlineMesh);
       this.macroPlanetShell.dispose();
       this.macroPlanetShell = null;
     }
+    this.clearCartoonOutlineMeshes();
+    if (this.cartoonOutlineGroup) {
+      this.scene?.remove(this.cartoonOutlineGroup);
+      this.cartoonOutlineGroup = null;
+    }
+    this.cartoonOutlineMat?.dispose();
+    this.cartoonOutlineMat = null;
     this.macroShellBaker.dispose();
     this.oceanMaterial?.dispose();
     this.oceanMaterial = null;

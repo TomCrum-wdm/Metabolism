@@ -1,7 +1,9 @@
-// High-Detail Baked Macro Planet Shell & 4-Mode Unified TSL Visual Style Pipeline
-// Solves distant LOD ugliness & draw-call overhead by baking live VoxelPlanet surface
-// relief, Sobel normals, material albedo, roughness/ocean mask, and thermal emissive glow
-// into a single GPU-displaced spherical macro shell (1 Draw Call) with smooth cross-fading.
+// High-Detail Baked Macro Planet Shell & 4 Distinct WebGPU Rendering Pipelines
+// Each visual style uses a genuinely different shading architecture & render pass:
+//   - original : Existing MeshPhysicalNodeMaterial PBR voxel/isosurface pipeline
+//   - cartoon  : Unlit MeshBasicNodeMaterial NPR cel-shading + halftone dots + BackSide inverted-hull ink outlines
+//   - cinematic: Dramatic strata/chiaroscuro MeshPhysicalNodeMaterial + 2.39:1 widescreen letterbox + film grain/bloom/split-tone
+//   - realistic: Oren-Nayar rough diffuse + Beer-Lambert atmospheric transmittance + Schlick Fresnel ocean + blackbody emission
 
 import * as THREE from 'three/webgpu';
 import {
@@ -9,22 +11,31 @@ import {
   cameraPosition,
   clamp as tslClamp,
   color,
+  cos,
   dot,
+  exp,
   float,
   floor,
+  fract,
+  length,
   max,
+  min,
   mix,
   normalize,
+  normalLocal,
   normalWorld,
   positionLocal,
   positionWorld,
   pow,
+  screenSize,
+  screenUV,
   select,
   sin,
   smoothstep,
   texture,
   uniform,
   uv,
+  vec2,
   vec3,
 } from 'three/tsl';
 import { MaterialId, MATERIAL_PALETTE, VoxelPlanet } from './voxelPlanet';
@@ -42,6 +53,7 @@ export interface VisualStyleMeta {
   readonly id: VisualStyleMode;
   readonly label: string;
   readonly shortLabel: string;
+  readonly pipelineTag: string;
   readonly desc: string;
   readonly accentHex: string;
 }
@@ -49,33 +61,149 @@ export interface VisualStyleMeta {
 export const VISUAL_STYLE_OPTIONS: ReadonlyArray<VisualStyleMeta> = [
   {
     id: 'original',
-    label: '原版默认',
+    label: '原版 PBR 管线',
     shortLabel: '原版',
-    desc: '完整保留现有体素 PBR 着色效果，零视觉改动',
+    pipelineTag: 'PBR',
+    desc: '保留原始物理材质着色、光影与后处理，零改动基线',
     accentHex: '#94a3b8',
   },
   {
     id: 'cartoon',
-    label: '卡通渲染版',
+    label: '卡通 NPR 描边管线',
     shortLabel: '卡通',
-    desc: '3阶色带明暗、鲜明生态饱和度、锐利边缘轮廓光',
+    pipelineTag: 'NPR+描边',
+    desc: '独立无光照材质 + 3阶硬边赛璐璐 + 45°漫画半色调网点 + 背面外扩墨线描边',
     accentHex: '#38bdf8',
   },
   {
     id: 'cinematic',
-    label: '电影史诗版',
+    label: '电影宽银幕体渲染',
     shortLabel: '电影',
-    desc: '高对比暖日冷影调色、强化山脊浮雕与空气透视雾',
+    pipelineTag: '2.39:1胶片',
+    desc: '岩层微浮雕 + 青橙强反差戏剧布光 + 2.39:1黑边遮幅 + 胶片颗粒与暖色泛光',
     accentHex: '#f59e0b',
   },
   {
     id: 'realistic',
-    label: '物理真实版',
+    label: '物理光学散射管线',
     shortLabel: '真实',
-    desc: '能量守恒微法线细节、瑞利大气散射与海面菲涅尔反光',
+    pipelineTag: 'Oren-Nayar',
+    desc: 'Oren-Nayar粗糙岩体漫反射 + Beer-Lambert大气透射与晨昏散射 + 菲涅尔海面与黑体辉光',
     accentHex: '#10b981',
   },
 ];
+
+export interface VisualStylePipelineProfile {
+  readonly mode: VisualStyleMode;
+  readonly usesUnlitNpr: boolean;
+  readonly enableInvertedHullOutline: boolean;
+  readonly outlineScaleRatio: number;
+  readonly enablePostGrading: boolean;
+  readonly exposureGain: number;
+  readonly contrast: number;
+  readonly saturation: number;
+  readonly lutIntensity: number;
+  readonly shadowTint: readonly [number, number, number];
+  readonly highlightTint: readonly [number, number, number];
+  readonly vignette: number;
+  readonly filmGrain: number;
+  readonly bloomStrength: number;
+  /** Vertical letterbox bar fraction [0..0.15] on top and bottom (2.39:1 cinema frame ≈ 0.085). */
+  readonly letterboxBarY: number;
+  readonly backdropHex: number;
+  readonly rayleighMult: number;
+  readonly mieMult: number;
+}
+
+export function getVisualStylePipelineProfile(mode: VisualStyleMode): VisualStylePipelineProfile {
+  switch (mode) {
+    case 'cartoon':
+      return {
+        mode: 'cartoon',
+        usesUnlitNpr: true,
+        enableInvertedHullOutline: true,
+        outlineScaleRatio: 0.016,
+        enablePostGrading: true,
+        exposureGain: 1.06,
+        contrast: 1.08,
+        saturation: 1.24,
+        lutIntensity: 0.18,
+        shadowTint: [0.92, 0.94, 1.08],
+        highlightTint: [1.05, 1.03, 0.98],
+        vignette: 0.0,
+        filmGrain: 0.0,
+        bloomStrength: 0.08,
+        letterboxBarY: 0.0,
+        backdropHex: 0x101936,
+        rayleighMult: 0.35,
+        mieMult: 0.15,
+      };
+    case 'cinematic':
+      return {
+        mode: 'cinematic',
+        usesUnlitNpr: false,
+        enableInvertedHullOutline: false,
+        outlineScaleRatio: 0,
+        enablePostGrading: true,
+        exposureGain: 1.02,
+        contrast: 1.26,
+        saturation: 1.12,
+        lutIntensity: 0.85,
+        shadowTint: [0.76, 0.92, 1.12],
+        highlightTint: [1.18, 0.98, 0.78],
+        vignette: 0.44,
+        filmGrain: 0.04,
+        bloomStrength: 0.68,
+        letterboxBarY: 0.085,
+        backdropHex: 0x02050c,
+        rayleighMult: 1.15,
+        mieMult: 1.85,
+      };
+    case 'realistic':
+      return {
+        mode: 'realistic',
+        usesUnlitNpr: false,
+        enableInvertedHullOutline: false,
+        outlineScaleRatio: 0,
+        enablePostGrading: true,
+        exposureGain: 0.98,
+        contrast: 1.04,
+        saturation: 0.93,
+        lutIntensity: 0.25,
+        shadowTint: [0.96, 0.98, 1.03],
+        highlightTint: [1.01, 1.0, 0.98],
+        vignette: 0.12,
+        filmGrain: 0.0,
+        bloomStrength: 0.2,
+        letterboxBarY: 0.0,
+        backdropHex: 0x010205,
+        rayleighMult: 1.35,
+        mieMult: 0.95,
+      };
+    case 'original':
+    default:
+      return {
+        mode: 'original',
+        usesUnlitNpr: false,
+        enableInvertedHullOutline: false,
+        outlineScaleRatio: 0,
+        enablePostGrading: false,
+        exposureGain: 1.0,
+        contrast: 1.0,
+        saturation: 1.0,
+        lutIntensity: 0.0,
+        shadowTint: [1.0, 1.0, 1.0],
+        highlightTint: [1.0, 1.0, 1.0],
+        vignette: 0.0,
+        filmGrain: 0.0,
+        bloomStrength: 0.34,
+        letterboxBarY: 0.0,
+        backdropHex: 0x02040a,
+        rayleighMult: 1.0,
+        mieMult: 1.0,
+      };
+  }
+}
 
 export function resolveVisualStyleMode(raw: unknown): VisualStyleMode {
   if (raw === 'cartoon' || raw === 'cinematic' || raw === 'realistic' || raw === 'original') {
@@ -86,6 +214,269 @@ export function resolveVisualStyleMode(raw: unknown): VisualStyleMode {
 
 export function getVisualStyleMeta(mode: VisualStyleMode): VisualStyleMeta {
   return VISUAL_STYLE_OPTIONS.find((o) => o.id === mode) ?? VISUAL_STYLE_OPTIONS[0];
+}
+
+/**
+ * Pipeline 2: CARTOON NPR Cel-Shading + 45° Comic Halftone Dots + Hard Anime Specular + Quantized Palette
+ * Intended for unlit MeshBasicNodeMaterial (bypasses PBR lighting completely!).
+ */
+export function buildCartoonNprColorNode(opts: {
+  baseRgb: any;
+  worldNormal: any;
+  viewDir: any;
+  sunDir: any;
+  oceanMask?: any;
+}): any {
+  const n = normalize(opts.worldNormal);
+  const v = normalize(opts.viewDir);
+  const l = normalize(opts.sunDir);
+  const halfVec = normalize(l.add(v));
+  const nDotL = dot(n, l);
+  const nDotV = tslClamp(dot(n, v), 0.0, 1.0);
+  const nDotH = tslClamp(dot(n, halfVec), 0.0, 1.0);
+
+  // Posterized vivid comic palette (quantized color levels + high chroma)
+  const luma = dot(opts.baseRgb, vec3(0.299, 0.587, 0.114));
+  const vivid = mix(vec3(luma), opts.baseRgb, float(1.62)).saturate();
+  const quantized = floor(vivid.mul(5.0).add(0.5)).div(5.0);
+  const comicBase = mix(vivid, quantized, float(0.65));
+
+  // Hard 3-band Cel Shading (sharp comic step boundaries, zero Lambert falloff)
+  const bandMid = smoothstep(0.06, 0.11, nDotL);
+  const bandLit = smoothstep(0.48, 0.53, nDotL);
+  const shadeDeep = vec3(0.26, 0.30, 0.56);
+  const shadeMid = vec3(0.84, 0.88, 1.0);
+  const shadeBright = vec3(1.26, 1.22, 1.08);
+  const celRamp = mix(shadeDeep, mix(shadeMid, shadeBright, bandLit), bandMid);
+
+  // 45-degree rotated Screen-Space Comic Halftone (Ben-Day dots) inside shadow & terminator bands
+  const px = screenUV.mul(screenSize).mul(0.18);
+  const rotU = px.x.mul(0.7071).sub(px.y.mul(0.7071));
+  const rotV = px.x.mul(0.7071).add(px.y.mul(0.7071));
+  const cell = fract(vec2(rotU, rotV)).sub(0.5);
+  const dotRadius = mix(float(0.32), float(0.11), bandMid);
+  const halftoneDot = float(1.0).sub(smoothstep(dotRadius.sub(0.06), dotRadius.add(0.04), length(cell)));
+  const inShadowOrMid = float(1.0).sub(bandLit);
+  const shadowInkDots = halftoneDot.mul(inShadowOrMid).mul(mix(float(0.42), float(0.18), bandMid));
+
+  // Crisp hard-cut circular anime specular highlight
+  const specThreshold = opts.oceanMask ? mix(float(0.92), float(0.82), opts.oceanMask) : float(0.91);
+  const animeSpec = smoothstep(specThreshold, specThreshold.add(0.02), nDotH).mul(bandMid);
+
+  // Bold cartoon rim light + inner comic ink contour ring
+  const fresnel = float(1.0).sub(nDotV);
+  const rimBand = smoothstep(0.60, 0.65, fresnel).mul(smoothstep(-0.1, 0.25, nDotL));
+  const innerInk = smoothstep(0.78, 0.82, fresnel);
+
+  let out = comicBase.mul(celRamp);
+  out = mix(out, vec3(0.06, 0.08, 0.18), shadowInkDots);
+  out = out.add(color(0xfef9c3).mul(animeSpec.mul(0.82)));
+  out = out.add(color(0x67e8f9).mul(rimBand.mul(0.48)));
+  out = mix(out, vec3(0.04, 0.05, 0.12), innerInk.mul(0.85));
+  return out.saturate();
+}
+
+/**
+ * Pipeline 3: CINEMATIC EPIC — Procedural Geological Strata + Chiaroscuro Teal/Amber + Golden Rim
+ */
+export function buildCinematicEpicColorNode(opts: {
+  baseRgb: any;
+  worldNormal: any;
+  viewDir: any;
+  sunDir: any;
+  worldPos: any;
+  oceanMask?: any;
+}): any {
+  const n = normalize(opts.worldNormal);
+  const v = normalize(opts.viewDir);
+  const l = normalize(opts.sunDir);
+  const p = opts.worldPos;
+  const nDotL = tslClamp(dot(n, l), -1.0, 1.0);
+  const lit = tslClamp(nDotL, 0.0, 1.0);
+  const nDotV = tslClamp(dot(n, v), 0.0, 1.0);
+  const fresnel = pow(float(1.0).sub(nDotV), float(3.4));
+
+  // Procedural multi-scale geological strata & ridge dramatic breakup
+  const strataA = sin(length(p).mul(5.8).add(sin(p.x.mul(1.7)).mul(1.4)));
+  const strataB = sin(p.x.mul(3.1).add(p.z.mul(2.9)).add(cos(p.y.mul(3.5)).mul(1.6)));
+  const ridgeShade = tslClamp(float(0.92).add(strataA.mul(0.11)).add(strataB.mul(0.07)), 0.68, 1.24);
+  const isOcean = opts.oceanMask ?? float(0.0);
+  const landStrata = mix(ridgeShade, float(1.0), isOcean);
+
+  // High-drama blockbuster S-curve albedo + crushed teal shadow vs blazing amber key light
+  const deepAlbedo = pow(max(opts.baseRgb, vec3(0.0001)), vec3(1.28)).mul(landStrata);
+  const shadowTeal = vec3(0.18, 0.34, 0.48);
+  const keyAmber = vec3(1.36, 1.08, 0.78);
+  const filmGrade = mix(shadowTeal, keyAmber, smoothstep(0.02, 0.68, lit));
+
+  // Dramatic golden-hour backlight halo across horizon & mountain ridges
+  const backLightMask = smoothstep(-0.35, 0.55, float(1.0).sub(lit));
+  const goldenRim = fresnel.mul(backLightMask).mul(mix(float(0.95), float(0.55), isOcean));
+  const anamorphicStreak = pow(max(0.0, dot(n.mul(nDotV.mul(2.0)).sub(v), l)), float(42.0))
+    .mul(mix(float(0.28), float(1.45), isOcean));
+
+  // Crisp subtle horizon aerial haze
+  const tealHaze = color(0x38bdf8).mul(fresnel.mul(0.22).mul(smoothstep(-0.2, 0.5, lit)));
+
+  return deepAlbedo
+    .mul(filmGrade)
+    .add(color(0xffb55a).mul(goldenRim.mul(0.62)))
+    .add(color(0xfff0c4).mul(anamorphicStreak))
+    .add(tealHaze)
+    .saturate();
+}
+
+/**
+ * Pipeline 4: PHYSICALLY REALISTIC — Oren-Nayar Rough Diffuse BRDF + Beer-Lambert Transmittance
+ * + Rayleigh/Mie Terminator + Schlick Fresnel Ocean (F0 = 0.02)
+ */
+export function buildRealisticRadiativeColorNode(opts: {
+  baseRgb: any;
+  worldNormal: any;
+  viewDir: any;
+  sunDir: any;
+  roughness?: any;
+  oceanMask?: any;
+}): any {
+  const n = normalize(opts.worldNormal);
+  const v = normalize(opts.viewDir);
+  const l = normalize(opts.sunDir);
+  const nDotL = tslClamp(dot(n, l), 0.0, 1.0);
+  const nDotV = tslClamp(dot(n, v), 0.0, 1.0);
+  const rough = opts.roughness ?? float(0.76);
+  const isOcean = opts.oceanMask ?? float(0.0);
+
+  // Oren-Nayar rough planetary regolith diffuse BRDF (authentic flat limb & opposition surge)
+  const sigma2 = rough.mul(rough).mul(0.85);
+  const A = float(1.0).sub(sigma2.mul(0.5).div(sigma2.add(0.33)));
+  const B = sigma2.mul(0.45).div(sigma2.add(0.09));
+  const vProj = normalize(v.sub(n.mul(nDotV)).add(vec3(0.0001)));
+  const lProj = normalize(l.sub(n.mul(nDotL)).add(vec3(0.0001)));
+  const gamma = max(0.0, dot(vProj, lProj));
+  const sinAlpha = pow(max(0.0, float(1.0).sub(min(nDotL, nDotV).mul(min(nDotL, nDotV)))), float(0.5));
+  const tanBeta = pow(max(0.0, float(1.0).sub(max(nDotL, nDotV).mul(max(nDotL, nDotV)))), float(0.5))
+    .div(max(0.18, max(nDotL, nDotV)));
+  const orenNayar = nDotL.mul(A.add(B.mul(gamma).mul(sinAlpha).mul(tanBeta)));
+
+  // Physically muted true planetary albedo
+  const luma = dot(opts.baseRgb, vec3(0.299, 0.587, 0.114));
+  const naturalAlbedo = mix(vec3(luma), opts.baseRgb, float(0.82)).mul(0.94);
+
+  // Beer-Lambert optical-depth atmospheric transmittance along sun & view ray paths
+  const airMassSun = float(1.0).div(max(0.16, nDotL.add(0.06)));
+  const airMassView = float(1.0).div(max(0.18, nDotV.add(0.04)));
+  const tauRGB = vec3(0.08, 0.19, 0.42); // Rayleigh λ⁻⁴ extinction coefficients
+  const transmittanceSun = vec3(
+    exp(tauRGB.x.negate().mul(airMassSun).mul(0.45)),
+    exp(tauRGB.y.negate().mul(airMassSun).mul(0.45)),
+    exp(tauRGB.z.negate().mul(airMassSun).mul(0.45)),
+  );
+  const scatterDepth = float(1.0).sub(exp(float(-0.26).mul(airMassView)));
+
+  // Rayleigh blue limb + authentic golden-crimson sunset terminator
+  const terminatorWeight = smoothstep(0.0, 0.22, nDotL).mul(float(1.0).sub(smoothstep(0.22, 0.56, nDotL)));
+  const rayleighSky = color(0x4b96ff).mul(scatterDepth.mul(0.42).mul(smoothstep(-0.08, 0.35, nDotL)));
+  const sunsetBand = color(0xff7d42).mul(terminatorWeight.mul(scatterDepth).mul(0.58));
+
+  // Physical Schlick Fresnel (F0 = 0.02 for water) + specular solar glint
+  const fresnelWater = float(0.02).add(float(0.98).mul(pow(float(1.0).sub(nDotV), float(5.0))));
+  const refl = n.mul(nDotV.mul(2.0)).sub(v);
+  const oceanSpecWeight = pow(max(0.0, dot(refl, l)), float(140.0)).mul(float(isOcean)).mul(1.35);
+  const skyMirrorWeight = float(fresnelWater).mul(float(isOcean)).mul(0.85);
+  const skyMirror = vec3(0.62, 0.79, 1.0).mul(skyMirrorWeight);
+
+  const litSurface = naturalAlbedo
+    .mul(mix(vec3(0.03, 0.04, 0.06), transmittanceSun.mul(1.42), orenNayar))
+    .add(skyMirror)
+    .add(vec3(1.0, 0.98, 0.94).mul(oceanSpecWeight));
+
+  return litSurface.add(rayleighSky).add(sunsetBand).saturate();
+}
+
+/**
+ * Legacy helper kept for lightweight consumers; dispatches to distinct style kernels.
+ */
+export function applyVisualStyleTsl(opts: {
+  baseRgb: any;
+  worldNormal: any;
+  viewDir: any;
+  sunDir: any;
+  styleModeNode: any;
+  atmosphereColorHex?: number;
+}): any {
+  const { baseRgb, worldNormal, viewDir, sunDir, styleModeNode } = opts;
+  const isCartoon = smoothstep(0.5, 1.0, styleModeNode).mul(
+    float(1.0).sub(smoothstep(1.5, 2.0, styleModeNode)),
+  );
+  const isCinematic = smoothstep(1.5, 2.0, styleModeNode).mul(
+    float(1.0).sub(smoothstep(2.5, 3.0, styleModeNode)),
+  );
+  const isRealistic = smoothstep(2.5, 3.0, styleModeNode);
+
+  const cartoonCol = buildCartoonNprColorNode({ baseRgb, worldNormal, viewDir, sunDir });
+  const cinemaCol = buildCinematicEpicColorNode({
+    baseRgb,
+    worldNormal,
+    viewDir,
+    sunDir,
+    worldPos: positionWorld,
+  });
+  const realCol = buildRealisticRadiativeColorNode({ baseRgb, worldNormal, viewDir, sunDir });
+
+  let out = baseRgb;
+  out = mix(out, cartoonCol, isCartoon);
+  out = mix(out, cinemaCol, isCinematic);
+  out = mix(out, realCol, isRealistic);
+  return out;
+}
+
+/**
+ * Creates a real BackSide Inverted-Hull Ink Outline MeshBasicNodeMaterial
+ * for Cartoon NPR mode — produces true geometric silhouette outlines!
+ */
+export function createCartoonOutlineMaterial(opts?: {
+  thickness?: number;
+  inkHex?: number;
+  cutawayActiveNode?: any;
+}): {
+  material: THREE.MeshBasicNodeMaterial;
+  thicknessNode: { value: number };
+} {
+  const mat = new THREE.MeshBasicNodeMaterial();
+  const thicknessNode = uniform(opts?.thickness ?? 0.22);
+  mat.side = THREE.BackSide;
+  mat.depthWrite = true;
+  mat.colorNode = color(opts?.inkHex ?? 0x090d1a);
+  mat.positionNode = positionLocal.add(normalize(normalLocal).mul(thicknessNode));
+  if (opts?.cutawayActiveNode) {
+    mat.transparent = true;
+    mat.alphaTest = 0.2;
+    mat.opacityNode = Fn(() => {
+      const inCutaway = opts.cutawayActiveNode
+        .greaterThan(0.5)
+        .and(positionWorld.x.greaterThan(0.0))
+        .and(positionWorld.y.greaterThan(0.0))
+        .and(positionWorld.z.greaterThan(0.0));
+      return select(inCutaway, float(0.0), float(1.0));
+    })();
+  }
+  return { material: mat, thicknessNode };
+}
+
+function createConfiguredDataTex(
+  data: Uint8Array,
+  width: number,
+  height: number,
+  isColor: boolean,
+): THREE.DataTexture {
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 export interface MacroShellTextures {
@@ -105,98 +496,14 @@ export interface MacroShellTextures {
 
 export interface MacroPlanetShellHandle {
   readonly mesh: THREE.Mesh;
-  readonly material: THREE.MeshPhysicalNodeMaterial;
+  readonly outlineMesh: THREE.Mesh;
   readonly textures: MacroShellTextures;
   readonly opacityNode: { value: number };
   readonly radiusBaseNode: { value: number };
   readonly dispScaleNode: { value: number };
   readonly seaLevelNode: { value: number };
+  setStyle(mode: VisualStyleMode): void;
   dispose(): void;
-}
-
-/**
- * Pure TSL 4-mode visual style color grading & lighting stylizer.
- * Controlled at runtime via a single float uniform (0=original, 1=cartoon, 2=cinematic, 3=realistic)
- * with zero shader recompilation when switching styles.
- */
-export function applyVisualStyleTsl(opts: {
-  baseRgb: any;
-  worldNormal: any;
-  viewDir: any;
-  sunDir: any;
-  styleModeNode: any;
-  atmosphereColorHex?: number;
-}): any {
-  const { baseRgb, worldNormal, viewDir, sunDir, styleModeNode } = opts;
-  const n = normalize(worldNormal);
-  const v = normalize(viewDir);
-  const l = normalize(sunDir);
-  const nDotL = tslClamp(dot(n, l), 0.0, 1.0);
-  const nDotV = tslClamp(dot(n, v), 0.0, 1.0);
-  const fresnel = pow(float(1.0).sub(nDotV), float(3.2));
-
-  // Style masks (branchless GPU weights)
-  const isCartoon = smoothstep(0.5, 1.0, styleModeNode).mul(
-    float(1.0).sub(smoothstep(1.5, 2.0, styleModeNode)),
-  );
-  const isCinematic = smoothstep(1.5, 2.0, styleModeNode).mul(
-    float(1.0).sub(smoothstep(2.5, 3.0, styleModeNode)),
-  );
-  const isRealistic = smoothstep(2.5, 3.0, styleModeNode);
-
-  // 1. CARTOON / CEL: quantized 3-band ramp + saturation pop + crisp silhouette rim
-  const luma = dot(baseRgb, vec3(0.299, 0.587, 0.114));
-  const boosted = mix(vec3(luma), baseRgb, float(1.38)).saturate();
-  const celBand = floor(nDotL.mul(3.0).add(0.35)).div(3.0);
-  const celTint = mix(vec3(0.52, 0.60, 0.85), vec3(1.14, 1.12, 1.05), celBand);
-  const inkRim = smoothstep(0.58, 0.78, fresnel);
-  const cartoonRimHighlight = smoothstep(0.45, 0.82, fresnel).mul(smoothstep(0.05, 0.55, nDotL));
-  const cartoonCol = mix(boosted.mul(celTint), vec3(0.06, 0.09, 0.16), inkRim.mul(0.55))
-    .add(color(0xbae6fd).mul(cartoonRimHighlight.mul(0.28)))
-    .saturate();
-
-  // 2. CINEMATIC: high-contrast warm key / cool shadow grade + dramatic backlight rim
-  const cinemaCurve = pow(max(baseRgb, vec3(0.0001)), vec3(1.18)).mul(1.08);
-  const shadowGrade = mix(vec3(0.76, 0.86, 1.08), vec3(1.10, 1.03, 0.94), smoothstep(0.05, 0.75, nDotL));
-  const backRim = pow(float(1.0).sub(nDotV), float(3.8)).mul(
-    smoothstep(0.0, 0.6, float(1.0).sub(nDotL).add(0.25)),
-  );
-  const cinemaCol = cinemaCurve
-    .mul(shadowGrade)
-    .add(color(0xfde68a).mul(backRim.mul(0.26)))
-    .saturate();
-
-  // 3. PHYSICALLY REALISTIC: balanced albedo, Rayleigh horizon scatter & warm terminator
-  const rayleighBlue = color(opts.atmosphereColorHex ?? 0x5aa8ff);
-  const terminatorWarm = color(0xff9c5a);
-  const terminatorBand = smoothstep(0.0, 0.22, nDotL).mul(float(1.0).sub(smoothstep(0.22, 0.52, nDotL)));
-  const atmosScatter = fresnel.mul(mix(rayleighBlue.mul(0.32), terminatorWarm.mul(0.42), terminatorBand));
-  const realCol = baseRgb
-    .mul(mix(vec3(0.92, 0.95, 1.0), vec3(1.04, 1.01, 0.98), nDotL))
-    .add(atmosScatter.mul(smoothstep(0.0, 0.4, nDotL.add(0.18))))
-    .saturate();
-
-  let out = baseRgb;
-  out = mix(out, cartoonCol, isCartoon);
-  out = mix(out, cinemaCol, isCinematic);
-  out = mix(out, realCol, isRealistic);
-  return out;
-}
-
-function createConfiguredDataTex(
-  data: Uint8Array,
-  width: number,
-  height: number,
-  isColor: boolean,
-): THREE.DataTexture {
-  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 /**
@@ -285,10 +592,6 @@ export class MacroShellBaker {
     this.baking = true;
   }
 
-  /**
-   * Advances baking by at most `maxRows` rows or `maxTimeMs` ms.
-   * Returns finished: true on the exact frame the full texture set uploads to GPU.
-   */
   public stepBake(maxRows = 16, maxTimeMs = 2.4): {
     finished: boolean;
     minRadius: number;
@@ -481,8 +784,8 @@ export class MacroShellBaker {
 }
 
 /**
- * Creates the single-draw-call high-detail spherical macro planet shell mesh
- * that seamlessly takes over at mid/far orbit & Cosmos distances.
+ * Creates the single-draw-call high-detail spherical macro planet shell holding
+ * 4 completely distinct materials + a BackSide inverted-hull cartoon ink outline mesh.
  */
 export function createMacroPlanetShell(opts: {
   textures: MacroShellTextures;
@@ -490,9 +793,9 @@ export function createMacroPlanetShell(opts: {
   visualStyleNode: any;
   sunDirNode: any;
   cutawayActiveNode: any;
+  initialStyle?: VisualStyleMode;
 }): MacroPlanetShellHandle {
   const geo = new THREE.SphereGeometry(1, 160, 80);
-  const mat = new THREE.MeshPhysicalNodeMaterial();
 
   const opacityNode = uniform(0.0);
   const radiusBaseNode = uniform(opts.baseRadius);
@@ -504,15 +807,27 @@ export function createMacroPlanetShell(opts: {
   const nTex = texture(opts.textures.normalTex, uv());
   const eTex = texture(opts.textures.emissiveTex, uv());
 
-  // GPU Vertex radial terrain displacement with explicit level(float(0)) for WGSL vertex validity
-  mat.positionNode = Fn(() => {
+  const displacedPos = Fn(() => {
     const dir = normalize(positionLocal);
     const hVal = texture(opts.textures.heightTex, uv()).level(float(0)).r;
     const rad = radiusBaseNode.add(hVal.mul(dispScaleNode));
     return dir.mul(rad);
-  })();
+  });
 
-  mat.colorNode = Fn(() => {
+  const makeCutawayOpacity = () =>
+    Fn(() => {
+      const inCutaway = opts.cutawayActiveNode
+        .greaterThan(0.5)
+        .and(positionWorld.x.greaterThan(0.0))
+        .and(positionWorld.y.greaterThan(0.0))
+        .and(positionWorld.z.greaterThan(0.0));
+      return select(inCutaway, float(0.0), opacityNode);
+    })();
+
+  // 1. Original PBR macro shell
+  const originalMat = new THREE.MeshPhysicalNodeMaterial();
+  originalMat.positionNode = displacedPos();
+  originalMat.colorNode = Fn(() => {
     const baseRgb = aTex.rgb;
     const oceanMask = hTex.g;
     const viewDir = normalize(cameraPosition.sub(positionWorld));
@@ -521,53 +836,134 @@ export function createMacroPlanetShell(opts: {
     const nDotV = tslClamp(dot(n, viewDir), 0.0, 1.0);
     const fresnel = pow(float(1.0).sub(nDotV), float(3.2));
     const refl = n.mul(nDotV.mul(2.0)).sub(viewDir);
-    const oceanGlint = pow(max(0.0, dot(refl, sunDir)), float(72.0))
-      .mul(oceanMask)
-      .mul(0.75);
-
+    const oceanGlint = pow(max(0.0, dot(refl, sunDir)), float(72.0)).mul(oceanMask).mul(0.75);
     const nPerturb = nTex.rgb.mul(2.0).sub(1.0);
     const reliefShade = tslClamp(float(0.88).add(nPerturb.x.mul(0.24)).add(nPerturb.y.mul(0.24)), 0.65, 1.25);
-
-    const p = positionWorld;
-    const macroWave = sin(p.x.mul(0.62)).mul(sin(p.y.mul(0.68))).mul(sin(p.z.mul(0.58))).mul(0.035);
-    const enriched = baseRgb
-      .mul(reliefShade.add(macroWave))
+    return baseRgb
+      .mul(reliefShade)
       .add(color(0xfff4d6).mul(oceanGlint))
-      .add(color(0x6fb8ff).mul(fresnel.mul(0.28).mul(oceanMask.mul(0.6).add(0.4))));
+      .add(color(0x6fb8ff).mul(fresnel.mul(0.28).mul(oceanMask.mul(0.6).add(0.4))))
+      .saturate();
+  })();
+  originalMat.roughnessNode = hTex.b;
+  originalMat.metalnessNode = hTex.a;
+  originalMat.emissiveNode = eTex.rgb;
+  originalMat.opacityNode = makeCutawayOpacity();
+  originalMat.transparent = true;
+  originalMat.depthWrite = true;
+  originalMat.alphaTest = 0.04;
 
-    return applyVisualStyleTsl({
-      baseRgb: enriched.saturate(),
+  // 2. Cartoon NPR unlit MeshBasicNodeMaterial (3-band cel + comic halftone dots + anime glint)
+  const cartoonMat = new THREE.MeshBasicNodeMaterial();
+  cartoonMat.positionNode = displacedPos();
+  cartoonMat.colorNode = Fn(() => {
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const n = normalize(normalWorld);
+    const sunDir = normalize(opts.sunDirNode);
+    const cel = buildCartoonNprColorNode({
+      baseRgb: aTex.rgb,
       worldNormal: n,
       viewDir,
       sunDir,
-      styleModeNode: opts.visualStyleNode,
+      oceanMask: hTex.g,
     });
+    return cel.add(eTex.rgb.mul(1.25)).saturate();
   })();
+  cartoonMat.opacityNode = makeCutawayOpacity();
+  cartoonMat.transparent = true;
+  cartoonMat.depthWrite = true;
+  cartoonMat.alphaTest = 0.04;
 
-  mat.roughnessNode = hTex.b;
-  mat.metalnessNode = hTex.a;
-  mat.emissiveNode = Fn(() => {
+  // 3. Cinematic Epic dramatic MeshPhysicalNodeMaterial (strata + chiaroscuro + golden rim + mirror ocean)
+  const cinematicMat = new THREE.MeshPhysicalNodeMaterial();
+  cinematicMat.positionNode = displacedPos();
+  cinematicMat.colorNode = Fn(() => {
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
     const n = normalize(normalWorld);
     const sunDir = normalize(opts.sunDirNode);
-    const nightMask = smoothstep(0.18, -0.22, dot(n, sunDir));
-    return eTex.rgb.mul(float(0.45).add(nightMask.mul(1.1)));
+    const nPerturb = nTex.rgb.mul(2.0).sub(1.0);
+    const relief = tslClamp(float(0.84).add(nPerturb.x.mul(0.42)).add(nPerturb.y.mul(0.42)), 0.55, 1.38);
+    return buildCinematicEpicColorNode({
+      baseRgb: aTex.rgb.mul(relief),
+      worldNormal: n,
+      viewDir,
+      sunDir,
+      worldPos: positionWorld,
+      oceanMask: hTex.g,
+    });
   })();
-
-  mat.opacityNode = Fn(() => {
-    const inCutaway = opts.cutawayActiveNode
-      .greaterThan(0.5)
-      .and(positionWorld.x.greaterThan(0.0))
-      .and(positionWorld.y.greaterThan(0.0))
-      .and(positionWorld.z.greaterThan(0.0));
-    return select(inCutaway, float(0.0), opacityNode);
+  cinematicMat.roughnessNode = mix(hTex.b, float(0.05), hTex.g);
+  cinematicMat.metalnessNode = mix(hTex.a, float(0.38), hTex.g);
+  cinematicMat.clearcoatNode = hTex.g;
+  cinematicMat.clearcoatRoughnessNode = float(0.04);
+  cinematicMat.emissiveNode = Fn(() => {
+    const n = normalize(normalWorld);
+    const sunDir = normalize(opts.sunDirNode);
+    const nightMask = smoothstep(0.18, -0.25, dot(n, sunDir));
+    return eTex.rgb.mul(vec3(1.5, 0.85, 0.45)).mul(float(0.6).add(nightMask.mul(1.8)));
   })();
+  cinematicMat.opacityNode = makeCutawayOpacity();
+  cinematicMat.transparent = true;
+  cinematicMat.depthWrite = true;
+  cinematicMat.alphaTest = 0.04;
 
-  mat.transparent = true;
-  mat.depthWrite = true;
-  mat.side = THREE.FrontSide;
-  mat.alphaTest = 0.04;
+  // 4. Physically Realistic radiative transfer MeshPhysicalNodeMaterial (Oren-Nayar + Beer-Lambert + Fresnel ocean)
+  const realisticMat = new THREE.MeshPhysicalNodeMaterial();
+  realisticMat.positionNode = displacedPos();
+  realisticMat.colorNode = Fn(() => {
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const n = normalize(normalWorld);
+    const sunDir = normalize(opts.sunDirNode);
+    const nPerturb = nTex.rgb.mul(2.0).sub(1.0);
+    const relief = tslClamp(float(0.92).add(nPerturb.x.mul(0.18)).add(nPerturb.y.mul(0.18)), 0.72, 1.18);
+    return buildRealisticRadiativeColorNode({
+      baseRgb: aTex.rgb.mul(relief),
+      worldNormal: n,
+      viewDir,
+      sunDir,
+      roughness: hTex.b,
+      oceanMask: hTex.g,
+    });
+  })();
+  realisticMat.roughnessNode = mix(max(float(0.65), hTex.b), float(0.06), hTex.g);
+  realisticMat.metalnessNode = float(0.02);
+  realisticMat.clearcoatNode = hTex.g.mul(0.92);
+  realisticMat.clearcoatRoughnessNode = float(0.05);
+  realisticMat.emissiveNode = Fn(() => {
+    const n = normalize(normalWorld);
+    const sunDir = normalize(opts.sunDirNode);
+    const nightMask = smoothstep(0.12, -0.18, dot(n, sunDir));
+    return eTex.rgb.mul(nightMask.mul(1.35));
+  })();
+  realisticMat.opacityNode = makeCutawayOpacity();
+  realisticMat.transparent = true;
+  realisticMat.depthWrite = true;
+  realisticMat.alphaTest = 0.04;
 
-  const mesh = new THREE.Mesh(geo, mat);
+  // Dedicated Inverted-Hull BackSide Outline Shell (Cartoon NPR mode only!)
+  const outlineMat = new THREE.MeshBasicNodeMaterial();
+  outlineMat.side = THREE.BackSide;
+  outlineMat.colorNode = color(0x090d1a);
+  outlineMat.positionNode = Fn(() => {
+    const dir = normalize(positionLocal);
+    const hVal = texture(opts.textures.heightTex, uv()).level(float(0)).r;
+    const rad = radiusBaseNode.add(hVal.mul(dispScaleNode)).add(radiusBaseNode.mul(0.018));
+    return dir.mul(rad);
+  })();
+  outlineMat.opacityNode = makeCutawayOpacity();
+  outlineMat.transparent = true;
+  outlineMat.depthWrite = true;
+  outlineMat.alphaTest = 0.04;
+
+  const mats: Record<VisualStyleMode, THREE.Material> = {
+    original: originalMat,
+    cartoon: cartoonMat,
+    cinematic: cinematicMat,
+    realistic: realisticMat,
+  };
+
+  let activeStyle: VisualStyleMode = opts.initialStyle ?? 'original';
+  const mesh = new THREE.Mesh(geo, mats[activeStyle]);
   mesh.name = 'macro_planet_shell';
   mesh.castShadow = false;
   mesh.receiveShadow = true;
@@ -575,17 +971,34 @@ export function createMacroPlanetShell(opts: {
   mesh.visible = false;
   mesh.renderOrder = -1;
 
+  const outlineMesh = new THREE.Mesh(geo, outlineMat);
+  outlineMesh.name = 'macro_planet_shell_cartoon_outline';
+  outlineMesh.castShadow = false;
+  outlineMesh.receiveShadow = false;
+  outlineMesh.frustumCulled = true;
+  outlineMesh.visible = false;
+  outlineMesh.renderOrder = -2;
+
   return {
     mesh,
-    material: mat,
+    outlineMesh,
     textures: opts.textures,
     opacityNode,
     radiusBaseNode,
     dispScaleNode,
     seaLevelNode,
+    setStyle(mode: VisualStyleMode) {
+      activeStyle = mode;
+      mesh.material = mats[mode];
+      mesh.receiveShadow = mode !== 'cartoon';
+    },
     dispose() {
       geo.dispose();
-      mat.dispose();
+      originalMat.dispose();
+      cartoonMat.dispose();
+      cinematicMat.dispose();
+      realisticMat.dispose();
+      outlineMat.dispose();
     },
   };
 }

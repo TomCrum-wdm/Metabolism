@@ -4575,7 +4575,7 @@ test('AppVersion comparison & remote version manifest parsing handle semver, bui
   });
 
   // 4. Sequential versioning increments patch step by step
-  assert.equal(DEFAULT_APP_VERSION, '0.1.7');
+  assert.equal(DEFAULT_APP_VERSION, '0.2.0');
   assert.equal(getNextSequentialVersion('0.1.6'), '0.1.7');
   assert.equal(getNextSequentialVersion('0.1.5'), '0.1.6');
   assert.equal(getNextSequentialVersion('0.1.4'), '0.1.5');

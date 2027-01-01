@@ -98,15 +98,15 @@ export const RenderStyleControls: React.FC<RenderStyleControlsProps> = ({
         </span>
       </div>
 
-      {/* Unified 4-Mode TSL Visual Style + Macro Shell Switcher */}
+      {/* Unified 4-Pipeline WebGPU Rendering Mode + Macro Shell Switcher */}
       <div className="space-y-1 pb-1.5 border-b border-slate-800/80">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[9.5px] text-slate-300 flex items-center gap-1 whitespace-nowrap">
             <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
-            <span>全局视觉风格</span>
+            <span>WebGPU 渲染管线</span>
           </span>
-          <span className="text-[9px] text-slate-400 truncate">
-            {activeVisualMeta.label}
+          <span className="text-[9px] font-mono-tabular text-amber-300 truncate">
+            {activeVisualMeta.pipelineTag}
           </span>
         </div>
         <div className="grid grid-cols-4 gap-1">
@@ -119,7 +119,7 @@ export const RenderStyleControls: React.FC<RenderStyleControlsProps> = ({
                 tabIndex={-1}
                 data-testid={`${testIdPrefix}-visual-${opt.id}`}
                 aria-pressed={active}
-                title={opt.desc}
+                title={`${opt.label} — ${opt.desc}`}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onUpdateConfig({ visualStyle: opt.id });
@@ -135,6 +135,9 @@ export const RenderStyleControls: React.FC<RenderStyleControlsProps> = ({
             );
           })}
         </div>
+        <p className="text-[8.5px] text-slate-400 leading-snug">
+          {activeVisualMeta.desc}
+        </p>
         <button
           type="button"
           tabIndex={-1}

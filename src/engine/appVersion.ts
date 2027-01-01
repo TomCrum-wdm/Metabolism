@@ -4,7 +4,7 @@ export interface AppVersionInfo {
   buildTime: string;
 }
 
-export const DEFAULT_APP_VERSION = '0.1.7';
+export const DEFAULT_APP_VERSION = '0.2.0';
 
 export const APP_VERSION: string =
   typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : DEFAULT_APP_VERSION;
@@ -134,6 +134,28 @@ export interface VersionReleaseEntry {
  * Built-in chronological release notes displayed directly inside Version Management.
  */
 export const APP_RELEASE_NOTES: ReadonlyArray<VersionReleaseEntry> = [
+  {
+    version: '0.2.0',
+    title: '四套独立 WebGPU 渲染管线与高精宏观行星壳层',
+    date: '2027-01-01',
+    summary: '彻底拆分原版 PBR、卡通 NPR+外扩描边、电影 2.39:1 胶片体渲染与物理 Oren-Nayar 大气散射四套完全独立的 WebGPU 渲染管线，并升级远景单次绘制宏观壳层与分帧流式 LOD。',
+    highlights: [
+      '卡通 NPR 管线：切换独立无光照材质，集成 3 阶硬边赛璐璐、45° 漫画半色调网点、硬切动漫高光与背面外扩墨线描边几何体',
+      '电影史诗管线：岩层微浮雕、青橙高反差戏剧布光、自动 2.39:1 宽银幕黑边遮幅、胶片颗粒、暗角与暖色泛光',
+      '物理真实管线：Oren-Nayar 粗糙行星漫反射 BRDF、Beer-Lambert 大气透射衰减、晨昏散射带与菲涅尔物理海面反射',
+      '新增分帧切片烘焙高精宏观行星壳层与毫秒预算流式 LOD，消除远景突变与缩放卡顿',
+    ],
+  },
+  {
+    version: '0.1.8',
+    title: '跨尺度守恒内核、因果时间轴与物理耦合记账',
+    date: '2026-12-31',
+    summary: '落地守恒审计内核、高级因果时间轴与大气/海洋/撞击/火山严格闭环质量能量耦合记账。',
+    highlights: [
+      '新增双层事件表、严格因果有向无环图与熵增时间线可视化导出',
+      '建立行星挥发物储库与蒸发/降水/撞击/火山跨尺度严格对账矩阵',
+    ],
+  },
   {
     version: '0.1.7',
     title: '版本日志弹窗交互稳固与新手教程优化',

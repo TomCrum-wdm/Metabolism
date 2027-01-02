@@ -88,13 +88,15 @@ import {
   VISUAL_STYLE_OPTIONS,
 } from '../engine/macroPlanetShell';
 import {
-  resolveSseLodPreset,
-  SSE_LOD_PRESETS,
+  DEFAULT_SSE_TARGET_PX,
+  MAX_SSE_TARGET_PX,
+  MIN_SSE_TARGET_PX,
 } from '../engine/asyncChunkMesher';
 import { AppUpdateControl } from './AppUpdateControl';
 import { EDITOR_MATERIALS } from './LeftToolPalette';
 import { NumericCadInput } from './NumericCadInput';
 import { OfflineIndicator } from './OfflineIndicator';
+import { PrecisionLodControls } from './PrecisionLodControls';
 import { PWAInstallButton } from './PWAInstallButton';
 import { RenderStyleControls } from './RenderStyleControls';
 import { RightInspectorTab } from './RightInspectorDock';
@@ -124,8 +126,17 @@ export const MobileRenderQuickStrip: React.FC<MobileRenderQuickStripProps> = ({
   onUpdateConfig,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
+  const [lodPopoverOpen, setLodPopoverOpen] = useState(false);
   const visualStyle = resolveVisualStyleMode(config.visualStyle);
-  const ssePreset = resolveSseLodPreset(config.sseLodPreset);
+  const sseTargetPx = Math.max(
+    MIN_SSE_TARGET_PX,
+    Math.min(
+      MAX_SSE_TARGET_PX,
+      typeof config.sseTargetPx === 'number' && Number.isFinite(config.sseTargetPx)
+        ? config.sseTargetPx
+        : DEFAULT_SSE_TARGET_PX,
+    ),
+  );
   const heatmapOn = Boolean(config.lodHeatmapEnabled) || config.terrainOverlay === 'lod';
   const fps = Math.max(0, Math.round(telemetry.fps || 0));
   const kTri = Math.max(0, (telemetry.terrainVertices || 0) / 3000);
@@ -153,6 +164,8 @@ export const MobileRenderQuickStrip: React.FC<MobileRenderQuickStripProps> = ({
           <span>画质·LOD</span>
         </button>
         <span className="font-mono tabular-nums text-[9.5px] text-slate-300 whitespace-nowrap truncate">
+          <span className="text-cyan-300">SSE {sseTargetPx.toFixed(1)}px</span>
+          <span className="text-slate-600 mx-1">·</span>
           <span className={fpsTone}>{fps} FPS</span>
           <span className="text-slate-600 mx-1">·</span>
           <span>{kTri.toFixed(kTri >= 100 ? 0 : 1)}K tri</span>
@@ -164,116 +177,182 @@ export const MobileRenderQuickStrip: React.FC<MobileRenderQuickStripProps> = ({
   }
 
   return (
-    <div
-      data-testid="mobile-render-quick-strip"
-      className="w-full px-2 py-1 bg-[#07090E]/94 border-b border-[#1E293B] flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[10px] shrink-0 select-none z-30"
-    >
-      {/* 4 WebGPU Rendering Pipelines */}
-      <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="渲染管线">
-        {VISUAL_STYLE_OPTIONS.map((opt) => {
-          const active = visualStyle === opt.id;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              tabIndex={-1}
-              data-testid={`mobile-quick-style-${opt.id}`}
-              aria-pressed={active}
-              title={opt.label}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onUpdateConfig({ visualStyle: opt.id });
-              }}
-              className={`h-6 px-1.5 rounded-xs border text-[9.5px] leading-none cursor-pointer whitespace-nowrap transition-colors ${
-                active
-                  ? 'border-amber-400 bg-amber-950/75 text-amber-100 font-semibold'
-                  : 'border-[#1E293B] bg-[#0B0E17] text-slate-300 hover:border-slate-600'
-              }`}
-            >
-              {opt.shortLabel}
-            </button>
-          );
-        })}
+    <div className="relative w-full shrink-0 z-30 select-none">
+      <div
+        data-testid="mobile-render-quick-strip"
+        className="w-full px-2 py-1 bg-[#07090E]/94 border-b border-[#1E293B] flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[10px]"
+      >
+        {/* 4 WebGPU Rendering Pipelines */}
+        <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="渲染管线">
+          {VISUAL_STYLE_OPTIONS.map((opt) => {
+            const active = visualStyle === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                tabIndex={-1}
+                data-testid={`mobile-quick-style-${opt.id}`}
+                aria-pressed={active}
+                title={opt.label}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onUpdateConfig({ visualStyle: opt.id });
+                }}
+                className={`h-6 px-1.5 rounded-xs border text-[9.5px] leading-none cursor-pointer whitespace-nowrap transition-colors ${
+                  active
+                    ? 'border-amber-400 bg-amber-950/75 text-amber-100 font-semibold'
+                    : 'border-[#1E293B] bg-[#0B0E17] text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                {opt.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Continuous SSE Slider + Precision LOD Popover + Heatmap Toggle */}
+        <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label="精密 SSE LOD">
+          <div className="flex items-center gap-1.5 px-1.5 h-6 rounded-xs border border-[#1E293B] bg-[#0B0E17]">
+            <span className="font-mono tabular-nums text-[9.5px] text-cyan-300 whitespace-nowrap">
+              SSE {sseTargetPx.toFixed(1)}px
+            </span>
+            <div className="w-24 sm:w-28 flex items-center">
+              <SmartRangeSlider
+                value={sseTargetPx}
+                min={MIN_SSE_TARGET_PX}
+                max={MAX_SSE_TARGET_PX}
+                step={0.1}
+                unit="px"
+                title="屏幕空间像素误差阈值 (0.5 - 32.0 px)"
+                ariaLabel="屏幕像素误差 SSE"
+                testId="mobile-quick-sse-slider"
+                className="w-full"
+                accentColor="#22d3ee"
+                onChangeValue={(v) =>
+                  onUpdateConfig({
+                    sseTargetPx: Math.max(
+                      MIN_SSE_TARGET_PX,
+                      Math.min(MAX_SSE_TARGET_PX, Number(v.toFixed(2))),
+                    ),
+                  })
+                }
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-quick-precision-lod-btn"
+            aria-expanded={lodPopoverOpen}
+            title="打开底层 16 项精密 LOD 参数面板"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setLodPopoverOpen((v) => !v);
+            }}
+            className={`h-6 px-1.5 rounded-xs border text-[9.5px] leading-none flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+              lodPopoverOpen
+                ? 'border-cyan-400 bg-cyan-950/80 text-cyan-100 font-semibold'
+                : 'border-[#1E293B] bg-[#0B0E17] text-cyan-200 hover:border-cyan-500/70'
+            }`}
+          >
+            <SlidersHorizontal className="w-3 h-3 shrink-0" />
+            <span>精密LOD</span>
+            {lodPopoverOpen ? (
+              <ChevronUp className="w-3 h-3 shrink-0" />
+            ) : (
+              <ChevronDown className="w-3 h-3 shrink-0" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-quick-lod-heatmap-btn"
+            aria-pressed={heatmapOn}
+            title="切换 LOD 八叉树分级热力着色（青1x / 绿2x / 黄4x / 橙8x / 红16x）"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              const next = !heatmapOn;
+              onUpdateConfig({
+                lodHeatmapEnabled: next,
+                ...(config.terrainOverlay === 'lod' && !next
+                  ? { terrainOverlay: 'material' }
+                  : {}),
+              });
+            }}
+            className={`h-6 px-1.5 rounded-xs border text-[9.5px] leading-none cursor-pointer whitespace-nowrap transition-colors ${
+              heatmapOn
+                ? 'border-emerald-400 bg-emerald-950/80 text-emerald-100 font-semibold'
+                : 'border-[#1E293B] bg-[#0B0E17] text-slate-300 hover:border-slate-600'
+            }`}
+          >
+            热力
+          </button>
+        </div>
+
+        {/* Inline Telemetry + Collapse */}
+        <div className="flex items-center gap-1.5 ml-auto shrink-0">
+          <span
+            data-testid="mobile-quick-telemetry"
+            className="font-mono tabular-nums text-[9.5px] text-slate-300 whitespace-nowrap"
+          >
+            <span className={fpsTone}>{fps} FPS</span>
+            <span className="text-slate-600 mx-1">·</span>
+            <span>{kTri.toFixed(kTri >= 100 ? 0 : 1)}K tri</span>
+            <span className="text-slate-600 mx-1">·</span>
+            <span>{chunks}块</span>
+          </span>
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-quick-strip-collapse-btn"
+            title="收起快捷条"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setLodPopoverOpen(false);
+              setCollapsed(true);
+            }}
+            className="h-6 px-1 rounded-xs border border-[#1E293B] bg-[#0B0E17] text-slate-400 hover:text-slate-100 hover:border-slate-600 flex items-center cursor-pointer"
+          >
+            <ChevronUp className="w-3 h-3" />
+          </button>
+        </div>
       </div>
 
-      {/* Uniform SSE LOD Presets + Heatmap Debug Toggle */}
-      <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="LOD 分级">
-        {SSE_LOD_PRESETS.map((p) => {
-          const active = ssePreset === p.id;
-          return (
+      {/* Floating Precision LOD Popover directly under Mobile Quick Strip */}
+      {lodPopoverOpen && (
+        <div
+          data-testid="mobile-quick-precision-lod-popover"
+          data-ui-viewport-shield="true"
+          className="absolute top-full left-1 right-1 sm:left-auto sm:right-2 sm:w-[400px] mt-1 max-h-[68dvh] overflow-y-auto rounded-xs border border-cyan-500/60 bg-[#07090E]/98 p-2.5 shadow-2xl space-y-2 z-40"
+        >
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
+            <span className="text-[10.5px] font-semibold text-cyan-200 flex items-center gap-1.5 whitespace-nowrap">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span>底层精密 LOD 参数控制台</span>
+            </span>
             <button
-              key={p.id}
               type="button"
               tabIndex={-1}
-              data-testid={`mobile-quick-sse-${p.id}`}
-              aria-pressed={active}
-              title={p.desc}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onUpdateConfig({ sseLodPreset: p.id, sseTargetPx: p.targetPx });
-              }}
-              className={`h-6 px-1.5 rounded-xs border text-[9.5px] leading-none cursor-pointer whitespace-nowrap transition-colors ${
-                active
-                  ? 'border-cyan-400 bg-cyan-950/75 text-cyan-100 font-semibold'
-                  : 'border-[#1E293B] bg-[#0B0E17] text-slate-300 hover:border-slate-600'
-              }`}
+              data-testid="mobile-quick-precision-lod-close"
+              onClick={() => setLodPopoverOpen(false)}
+              className="h-6 px-2 rounded-xs border border-[#1E293B] bg-[#0B0E17] text-[10px] text-slate-300 hover:text-white cursor-pointer whitespace-nowrap"
             >
-              {p.label}
+              收起面板
             </button>
-          );
-        })}
-        <button
-          type="button"
-          tabIndex={-1}
-          data-testid="mobile-quick-lod-heatmap-btn"
-          aria-pressed={heatmapOn}
-          title="切换 LOD 八叉树分级热力着色（青1x / 绿2x / 黄4x / 橙8x / 红16x）"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            const next = !heatmapOn;
-            onUpdateConfig({
-              lodHeatmapEnabled: next,
-              ...(config.terrainOverlay === 'lod' && !next
-                ? { terrainOverlay: 'material' }
-                : {}),
-            });
-          }}
-          className={`h-6 px-1.5 ml-0.5 rounded-xs border text-[9.5px] leading-none cursor-pointer whitespace-nowrap transition-colors ${
-            heatmapOn
-              ? 'border-emerald-400 bg-emerald-950/80 text-emerald-100 font-semibold'
-              : 'border-[#1E293B] bg-[#0B0E17] text-slate-300 hover:border-slate-600'
-          }`}
-        >
-          热力
-        </button>
-      </div>
-
-      {/* Inline Telemetry + Collapse */}
-      <div className="flex items-center gap-1.5 ml-auto shrink-0">
-        <span
-          data-testid="mobile-quick-telemetry"
-          className="font-mono tabular-nums text-[9.5px] text-slate-300 whitespace-nowrap"
-        >
-          <span className={fpsTone}>{fps} FPS</span>
-          <span className="text-slate-600 mx-1">·</span>
-          <span>{kTri.toFixed(kTri >= 100 ? 0 : 1)}K tri</span>
-          <span className="text-slate-600 mx-1">·</span>
-          <span>{chunks}块</span>
-        </span>
-        <button
-          type="button"
-          tabIndex={-1}
-          data-testid="mobile-quick-strip-collapse-btn"
-          title="收起快捷条"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            setCollapsed(true);
-          }}
-          className="h-6 px-1 rounded-xs border border-[#1E293B] bg-[#0B0E17] text-slate-400 hover:text-slate-100 hover:border-slate-600 flex items-center cursor-pointer"
-        >
-          <ChevronUp className="w-3 h-3" />
-        </button>
-      </div>
+          </div>
+          <PrecisionLodControls
+            config={config}
+            onUpdateConfig={onUpdateConfig}
+            planetRadius={telemetry.planetRadius}
+            compact
+            defaultExpanded
+            requireInputUnlock
+            testIdPrefix="mobile-top-lod"
+          />
+        </div>
+      )}
     </div>
   );
 };
@@ -1258,6 +1337,7 @@ export const MobileCompactBottomDock: React.FC<
             <RenderStyleControls
               config={config}
               onUpdateConfig={onUpdateConfig}
+              requireInputUnlock
               compact
               testIdPrefix="mobile-dock-render"
             />
@@ -2501,6 +2581,8 @@ export const MobileWorkspaceSheets: React.FC<MobileWorkspaceShellProps> = ({
                     <RenderStyleControls
                       config={config}
                       onUpdateConfig={onUpdateConfig}
+                      planetRadius={telemetry.planetRadius}
+                      requireInputUnlock
                       testIdPrefix="mobile-geo-render"
                     />
                   </section>
@@ -4248,6 +4330,19 @@ export const MobileLandscapeLeftDeck: React.FC<MobileLandscapeLeftDeckProps> = (
                   {chip.label}
                 </button>
               ))}
+            </div>
+
+            {/* Precision LOD Controls for Landscape Mobile/Tablet */}
+            <div className="rounded-xs border border-slate-800 bg-[#090e1a] p-2">
+              <PrecisionLodControls
+                config={config}
+                onUpdateConfig={onUpdateConfig}
+                planetRadius={telemetry.planetRadius}
+                compact
+                defaultExpanded={false}
+                requireInputUnlock
+                testIdPrefix="mobile-landscape-lod"
+              />
             </div>
           </div>
         )}

@@ -31,9 +31,11 @@ import {
   computeMacroShellBlend,
   computeSmartLodWithHysteresis,
   computeUniformSsePixelSize,
+  DEFAULT_PRECISION_LOD_SETTINGS,
   FrameBudgetMeshingTracker,
   getLodHeatmapRgb,
   resolveSseTargetPx,
+  sanitizePrecisionLodSettings,
   scoreChunkWorkPriority,
   shouldChunkCastShadow,
 } from './asyncChunkMesher';
@@ -4588,7 +4590,8 @@ test('AppVersion comparison & remote version manifest parsing handle semver, bui
   });
 
   // 4. Sequential versioning increments patch step by step
-  assert.equal(DEFAULT_APP_VERSION, '0.2.1');
+  assert.equal(DEFAULT_APP_VERSION, '0.2.2');
+  assert.equal(getNextSequentialVersion('0.2.1'), '0.2.2');
   assert.equal(getNextSequentialVersion('0.1.6'), '0.1.7');
   assert.equal(getNextSequentialVersion('0.1.5'), '0.1.6');
   assert.equal(getNextSequentialVersion('0.1.4'), '0.1.5');
@@ -12980,6 +12983,171 @@ test('GpuMacroShellBaker allocates 384x192 NoColorSpace StorageTextures and bake
     voxelPipeline.dispose();
   }
 });
+
+test('Precision LOD: resolveSseTargetPx & sanitizePrecisionLodSettings support continuous bounds', () => {
+  assert.equal(resolveSseTargetPx(0.5), 0.5);
+  assert.equal(resolveSseTargetPx(0.1), 0.5);
+  assert.equal(resolveSseTargetPx(32.0), 32.0);
+  assert.equal(resolveSseTargetPx(48.0), 32.0);
+  assert.equal(resolveSseTargetPx(13.75), 13.75);
+
+  const sanitized = sanitizePrecisionLodSettings({
+    sseTargetPx: 0.25,
+    macroFadeStartRatio: 4.5,
+    macroFadeEndRatio: 4.0, // smaller than start -> clamped to start + 0.05
+    macroBlendCurvePower: 9.0,
+    sseHysteresisRatio: 0.2,
+    lodHysteresisMeters: 50,
+    frustumFovPadScale: 4.0,
+    frustumNearExemptSpans: 0.1,
+    minLodDepth: 99,
+    maxLodDepth: 42,
+    streamMaxBuildPerFrame: 999,
+    streamTimeBudgetMs: 100,
+    geoCacheMaxEntries: 100,
+    shadowCastMaxDistRatio: 0.1,
+    shadowMaxLodLevel: 2,
+  });
+
+  assert.equal(sanitized.sseTargetPx, 0.5);
+  assert.equal(sanitized.macroFadeStartRatio, 4.5);
+  assert.ok(Math.abs(sanitized.macroFadeEndRatio - 4.55) < 1e-6);
+  assert.equal(sanitized.macroBlendCurvePower, 4.0);
+  assert.equal(sanitized.sseHysteresisRatio, 0.5);
+  assert.equal(sanitized.lodHysteresisMeters, 20.0);
+  assert.equal(sanitized.frustumFovPadScale, 2.5);
+  assert.equal(sanitized.frustumNearExemptSpans, 0.5);
+  assert.equal(sanitized.minLodDepth, 8);
+  assert.equal(sanitized.maxLodDepth, 20);
+  assert.equal(sanitized.streamMaxBuildPerFrame, 256);
+  assert.equal(sanitized.streamTimeBudgetMs, 33.3);
+  assert.equal(sanitized.geoCacheMaxEntries, 256);
+  assert.equal(sanitized.shadowCastMaxDistRatio, 0.5);
+  assert.equal(sanitized.shadowMaxLodLevel, 2);
+
+  const def = sanitizePrecisionLodSettings();
+  assert.deepEqual(def, DEFAULT_PRECISION_LOD_SETTINGS);
+});
+
+test('Precision LOD: computeMacroShellBlend, hysteresisMeters, and shouldChunkCastShadow honor precision options', () => {
+  const linearMid = computeMacroShellBlend(45, 18, true, true, false, {
+    fadeStartRatio: 2.0,
+    fadeEndRatio: 3.0,
+    blendCurvePower: 1.0,
+  });
+  const steepCurveMid = computeMacroShellBlend(45, 18, true, true, false, {
+    fadeStartRatio: 2.0,
+    fadeEndRatio: 3.0,
+    blendCurvePower: 2.5,
+  });
+  assert.ok(Math.abs(linearMid.macroOpacity - 0.5) < 1e-6);
+  assert.ok(steepCurveMid.macroOpacity < linearMid.macroOpacity);
+
+  // Explicit 0m hysteresis eliminates stickiness across lod0Dist
+  assert.equal(
+    computeSmartLodWithHysteresis({
+      dist: 38.5,
+      prevLod: 0,
+      lod0Dist: 38,
+      lod1Dist: 56,
+      planetScale: 1,
+      hysteresisMeters: 0,
+    }),
+    1,
+  );
+  assert.equal(
+    computeSmartLodWithHysteresis({
+      dist: 38.5,
+      prevLod: 0,
+      lod0Dist: 38,
+      lod1Dist: 56,
+      planetScale: 1,
+      hysteresisMeters: 4.0,
+    }),
+    0,
+  );
+
+  // Shadow culling honors custom maxLodLevel and maxDistRatio
+  assert.equal(
+    shouldChunkCastShadow(1, 30, 18, false, { maxLodLevel: 0, maxDistRatio: 3.0 }),
+    false,
+  );
+  assert.equal(
+    shouldChunkCastShadow(1, 30, 18, false, { maxLodLevel: 1, maxDistRatio: 3.0 }),
+    true,
+  );
+  assert.equal(
+    shouldChunkCastShadow(1, 60, 18, false, { maxLodLevel: 1, maxDistRatio: 2.5 }),
+    false,
+  );
+});
+
+test('Precision LOD: VoxelPlanet.streamHighResAround honors minLodDepth, maxLodDepth, and frustum options', () => {
+  const planet = new VoxelPlanet({
+    ...DEFAULT_SEED_CONFIG,
+    seed: 9102,
+    radius: 18,
+    voxelRadius: 512,
+  });
+  assert.equal(planet.isHighResStreaming, true);
+  const surfR = planet.findSurfaceRadiusAlongRay(0, 1, 0);
+
+  // kRoot = log2(512/32) = 4. maxLodDepth = 2 -> effectiveMinK >= 4 - 2 = 2 (scaleMult >= 4)
+  const depthLimited = planet.streamHighResAround(
+    0,
+    surfR,
+    0,
+    'smooth',
+    16,
+    10,
+    [0, surfR + 8, 0],
+    [0, -1, 0],
+    {
+      lodMode: 'auto',
+      sseTargetPx: 0.5,
+      sseHysteresisRatio: 0.9,
+      frustumFovPadScale: 1.15,
+      frustumNearExemptSpans: 1.2,
+      minLodDepth: 1,
+      maxLodDepth: 2,
+      timeBudgetMs: 12,
+    },
+  );
+  assert.equal(depthLimited.active, true);
+  assert.ok(depthLimited.retainKeys.size > 0);
+  for (const key of depthLimited.retainKeys) {
+    const scaleMult = Number(key.split(':')[0]);
+    const kVal = Math.round(Math.log2(scaleMult));
+    assert.ok(kVal >= 2 && kVal <= 4, `Expected octree k in [2,4] when maxLodDepth=2, got k=${kVal} (${key})`);
+  }
+
+  // minLodDepth = 3 -> effectiveMinK >= 3 (scaleMult >= 8)
+  const minDepthLimited = planet.streamHighResAround(
+    0,
+    surfR,
+    0,
+    'smooth',
+    16,
+    10,
+    [0, surfR + 8, 0],
+    [0, -1, 0],
+    {
+      lodMode: 'auto',
+      sseTargetPx: 0.5,
+      minLodDepth: 3,
+      maxLodDepth: 0,
+      timeBudgetMs: 12,
+    },
+  );
+  assert.equal(minDepthLimited.active, true);
+  assert.ok(minDepthLimited.retainKeys.size > 0);
+  for (const key of minDepthLimited.retainKeys) {
+    const scaleMult = Number(key.split(':')[0]);
+    const kVal = Math.round(Math.log2(scaleMult));
+    assert.ok(kVal >= 3 && kVal <= 4, `Expected octree k in [3,4] when minLodDepth=3, got k=${kVal} (${key})`);
+  }
+});
+
 
 
 

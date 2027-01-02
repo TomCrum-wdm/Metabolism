@@ -909,11 +909,12 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           {renderStyleMenuOpen && (
             <div
               data-testid="hud-render-style-menu"
-              className="absolute right-0 top-8 z-30 w-80 max-w-[92vw] rounded-sm border border-cyan-500/50 bg-[#090d18] p-2.5 shadow-2xl space-y-2"
+              className="absolute right-0 top-8 z-30 w-80 max-w-[92vw] max-h-[78vh] overflow-y-auto rounded-sm border border-cyan-500/50 bg-[#090d18] p-2.5 shadow-2xl space-y-2"
             >
               <RenderStyleControls
                 config={config}
                 onUpdateConfig={onUpdateConfig}
+                planetRadius={telemetry.planetRadius}
                 compact
                 testIdPrefix="hud-render"
               />

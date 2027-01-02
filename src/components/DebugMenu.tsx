@@ -1,11 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { VoxelFormatStats } from '../engine/voxelPlanet';
 import {
-  LodMode,
   SandboxConfig,
   SandboxTelemetry,
 } from '../engine/webgpuScene';
-import { NumericCadInput } from './NumericCadInput';
+import { PrecisionLodControls } from './PrecisionLodControls';
 import { SmartRangeSlider } from './SmartRangeSlider';
 import { MaterialDonutChart } from './MaterialDonutChart';
 import { PagedScrollContainer } from './PagedScrollbar';
@@ -404,63 +403,13 @@ export const DebugMenu: React.FC<DebugMenuProps> = ({
                 </div>
               </div>
 
-              {/* LOD Mode Selector */}
-              <div className="grid grid-cols-4 gap-1 pt-0.5">
-                {(['auto', 0, 1, 2] as LodMode[]).map((mode) => (
-                  <button
-                    key={String(mode)}
-                    type="button"
-                    tabIndex={-1}
-                    title={
-                      mode === 0
-                        ? '关闭距离降级：当前视野/全星均匀显示最小体素'
-                        : mode === 'auto'
-                          ? '根据视角与距离自适应细节'
-                          : `强制限制在 LOD ${mode}`
-                    }
-                    onClick={() => onUpdateConfig({ lodMode: mode })}
-                    className={`py-1 rounded-xs border text-[11px] font-medium cursor-pointer transition-colors ${
-                      config.lodMode === mode
-                        ? 'border-sky-400 bg-sky-900/50 text-white'
-                        : 'border-slate-800 bg-[#090d18] text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {mode === 'auto' ? 'Auto' : mode === 0 ? 'LOD 0 全精' : `LOD ${mode}`}
-                  </button>
-                ))}
-              </div>
-
-              {/* Unrestricted LOD Distance Thresholds */}
-              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
-                <label className="flex flex-col gap-1">
-                  <span className="text-slate-400">LOD0 → LOD1 距离</span>
-                  <NumericCadInput
-                    value={config.lod0Dist}
-                    minValid={0.1}
-                    unit="m"
-                    ariaLabel="LOD0 切换距离"
-                    testId="debug-lod0-dist-input"
-                    sliderMin={1}
-                    sliderMax={Math.max(100, Math.round(telemetry.planetRadius * 5))}
-                    sliderStep={0.5}
-                    onChangeValue={(v) => onUpdateConfig({ lod0Dist: v })}
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-slate-400">LOD1 → LOD2 距离</span>
-                  <NumericCadInput
-                    value={config.lod1Dist}
-                    minValid={0.1}
-                    unit="m"
-                    ariaLabel="LOD1 切换距离"
-                    testId="debug-lod1-dist-input"
-                    sliderMin={2}
-                    sliderMax={Math.max(150, Math.round(telemetry.planetRadius * 8))}
-                    sliderStep={0.5}
-                    onChangeValue={(v) => onUpdateConfig({ lod1Dist: v })}
-                  />
-                </label>
-              </div>
+              <PrecisionLodControls
+                config={config}
+                onUpdateConfig={onUpdateConfig}
+                planetRadius={telemetry.planetRadius}
+                defaultExpanded
+                testIdPrefix="debug-lod"
+              />
             </div>
 
             {/* Visual Debug Toggles */}

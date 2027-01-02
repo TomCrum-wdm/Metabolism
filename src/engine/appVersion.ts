@@ -4,7 +4,7 @@ export interface AppVersionInfo {
   buildTime: string;
 }
 
-export const DEFAULT_APP_VERSION = '0.2.1';
+export const DEFAULT_APP_VERSION = '0.2.2';
 
 export const APP_VERSION: string =
   typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : DEFAULT_APP_VERSION;
@@ -134,6 +134,20 @@ export interface VersionReleaseEntry {
  * Built-in chronological release notes displayed directly inside Version Management.
  */
 export const APP_RELEASE_NOTES: ReadonlyArray<VersionReleaseEntry> = [
+  {
+    version: '0.2.2',
+    title: '16 项真实精密 LOD 参数开放与预设彻底移除',
+    date: '2027-01-01',
+    summary: '彻底移除旧版“极清 / 均匀 / 省电”黑盒预设按钮，开放 5 大类共 16 项真实底层 LOD 参数的连续数值与滑块控制——既有精确工程数值，也能直观掌握每一项对画质、闪烁与帧率的实际影响。',
+    highlights: [
+      '屏幕像素误差连续调节 (SSE 0.5–32.0 px)：数值越小画面越细腻（0.5 px 为亚像素级极细），数值越大越流畅省电；全屏按投影像素均匀分级，告别视野中心细、四周突然粗糙的“靶心圈”',
+      '远景宏观壳层过渡与曲线 (起始 1.05–12.0×R / 结束 1.1–16.0×R / 曲线幂次 0.25–4.0)：可随时开关远景烘焙球壳，并精确调节拉远镜头时“体素块 ↔ 远景球面”的淡入范围与平滑曲线',
+      '防抖滞回与视锥外扩容 (SSE 滞回 0.50–1.00 / 分块滞回 0–20 m / 视锥倍率 1.00–2.50× / 近景豁免 0.50–6.00×)：相当于给 LOD 切换加缓冲带，移动或缩放视角不闪烁不抖动，并预先留住屏幕边缘附近的地形',
+      '八叉树深度与流式缓存预算 (最小深度 0–8 / 最大深度 0–20 / 单帧 1–256 块 / 预算 0.5–33.3 ms / 几何缓存 256–16384 项)：自主决定地形最多细到哪一层、每帧允许花几毫秒建块，以及缓存多少地形块让转回视角秒开',
+      '分块距离与阴影投射裁剪 (Auto / LOD0 / LOD1 / LOD2 · 距离阈值 · 阴影距离 0.5–12.0×R · 最高阴影等级 0/1/2)：精准控制各档分块切换距离，并可只让近处精细地形投射阴影，兼顾观感与帧率',
+      '全端同步与防误触：渲染风格、调试面板、底部状态弹窗、系统设置及手机/平板顶栏悬浮面板全部开放，支持实时热力着色查看分层、一键“重置 LOD 默认值”，参数自动持久化保存，移动端支持键盘锁防误触拖动',
+    ],
+  },
   {
     version: '0.2.1',
     title: '零损耗多级几何缓存与实时视距切换提速',

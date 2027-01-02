@@ -105,7 +105,7 @@ import {
   PlayerLocomotionMode,
   UiLayoutMode,
 } from '../engine/locomotion';
-import { LodMode, SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
+import { SandboxConfig, SandboxTelemetry } from '../engine/webgpuScene';
 import { NumericCadInput } from './NumericCadInput';
 import {
   POINTER_PRESETS,
@@ -2821,6 +2821,27 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     onChangeValue={(v) => onUpdateConfig({ playerScale: v })}
                   />
                 </div>
+              </div>
+              <div
+                data-scrub-section="02·渲染与精密LOD"
+                className="rounded-xs border border-slate-800 bg-[#0c111d] p-2 space-y-1.5"
+              >
+                <div className="flex items-center gap-1.5 border-b border-slate-800/80 pb-1 font-semibold text-white">
+                  <span
+                    data-jump-left-anchor="true"
+                    className="font-mono-tabular text-xs font-bold px-1.5 py-0.5 rounded-xs border border-sky-400/60 bg-sky-950/80 text-sky-200 shadow-xs shrink-0"
+                  >
+                    02
+                  </span>
+                  <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>WebGPU 渲染管线与 16 项精密 LOD 参数</span>
+                </div>
+                <RenderStyleControls
+                  config={config}
+                  onUpdateConfig={onUpdateConfig}
+                  planetRadius={telemetry.planetRadius}
+                  testIdPrefix="settings-render"
+                />
               </div>
             </div>
           )}

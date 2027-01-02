@@ -428,6 +428,23 @@ export interface StoredUserPrefs {
   ddaDensityThreshold?: number;
   voxelEdgeWidth?: number;
   surfaceNetsRelaxation?: number;
+  sseTargetPx?: number;
+  macroShellEnabled?: boolean;
+  macroFadeStartRatio?: number;
+  macroFadeEndRatio?: number;
+  macroBlendCurvePower?: number;
+  sseHysteresisRatio?: number;
+  lodHysteresisMeters?: number;
+  frustumFovPadScale?: number;
+  frustumNearExemptSpans?: number;
+  minLodDepth?: number;
+  maxLodDepth?: number;
+  streamMaxBuildPerFrame?: number;
+  streamTimeBudgetMs?: number;
+  geoCacheMaxEntries?: number;
+  shadowCastMaxDistRatio?: number;
+  shadowMaxLodLevel?: 0 | 1 | 2;
+  lodHeatmapEnabled?: boolean;
   isoSurfaceLevel?: number;
   ssfrBlurRadius?: number;
   metaballIsoLevel?: number;
@@ -641,6 +658,23 @@ export function loadStoredPrefs(): StoredUserPrefs {
       ddaDensityThreshold: parsed.ddaDensityThreshold,
       voxelEdgeWidth: parsed.voxelEdgeWidth,
       surfaceNetsRelaxation: parsed.surfaceNetsRelaxation,
+      sseTargetPx: parsed.sseTargetPx,
+      macroShellEnabled: parsed.macroShellEnabled,
+      macroFadeStartRatio: parsed.macroFadeStartRatio,
+      macroFadeEndRatio: parsed.macroFadeEndRatio,
+      macroBlendCurvePower: parsed.macroBlendCurvePower,
+      sseHysteresisRatio: parsed.sseHysteresisRatio,
+      lodHysteresisMeters: parsed.lodHysteresisMeters,
+      frustumFovPadScale: parsed.frustumFovPadScale,
+      frustumNearExemptSpans: parsed.frustumNearExemptSpans,
+      minLodDepth: parsed.minLodDepth,
+      maxLodDepth: parsed.maxLodDepth,
+      streamMaxBuildPerFrame: parsed.streamMaxBuildPerFrame,
+      streamTimeBudgetMs: parsed.streamTimeBudgetMs,
+      geoCacheMaxEntries: parsed.geoCacheMaxEntries,
+      shadowCastMaxDistRatio: parsed.shadowCastMaxDistRatio,
+      shadowMaxLodLevel: parsed.shadowMaxLodLevel,
+      lodHeatmapEnabled: parsed.lodHeatmapEnabled,
       isoSurfaceLevel: parsed.isoSurfaceLevel,
       ssfrBlurRadius: parsed.ssfrBlurRadius,
       metaballIsoLevel: parsed.metaballIsoLevel,

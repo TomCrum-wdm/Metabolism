@@ -5841,6 +5841,11 @@ export class VoxelPlanet {
       fovDeg?: number;
       viewportHeightPx?: number;
       sseTargetPx?: number;
+      sseHysteresisRatio?: number;
+      frustumFovPadScale?: number;
+      frustumNearExemptSpans?: number;
+      minLodDepth?: number;
+      maxLodDepth?: number;
       hasCachedMesh?: (key: string, seamMask: number) => boolean;
     },
   ): HighResStreamBatch {
@@ -5855,8 +5860,13 @@ export class VoxelPlanet {
     };
     const sseFovDeg = Math.max(25, Math.min(135, lodOptions?.fovDeg ?? 65));
     const sseViewportH = Math.max(240, lodOptions?.viewportHeightPx ?? 720);
-    const sseTargetPx = Math.max(2.5, Math.min(32, lodOptions?.sseTargetPx ?? 9.0));
-    const wideFrustumCos = Math.cos(Math.min(Math.PI * 0.48, ((sseFovDeg * 0.5) * Math.PI) / 180 * 1.42));
+    const sseTargetPx = Math.max(0.5, Math.min(32.0, lodOptions?.sseTargetPx ?? 9.0));
+    const sseHystRatio = Math.max(0.5, Math.min(1.0, lodOptions?.sseHysteresisRatio ?? 0.85));
+    const frustumPadScale = Math.max(1.0, Math.min(2.5, lodOptions?.frustumFovPadScale ?? 1.42));
+    const frustumNearExempt = Math.max(0.5, Math.min(6.0, lodOptions?.frustumNearExemptSpans ?? 1.85));
+    const minLodDepthOpt = Math.max(0, Math.min(8, Math.round(lodOptions?.minLodDepth ?? 0)));
+    const maxLodDepthOpt = Math.max(0, Math.min(20, Math.round(lodOptions?.maxLodDepth ?? 0)));
+    const wideFrustumCos = Math.cos(Math.min(Math.PI * 0.48, ((sseFovDeg * 0.5) * Math.PI) / 180 * frustumPadScale));
     const hasCachedMesh = lodOptions?.hasCachedMesh;
     const desiredKeys = new Set<string>();
     const retainKeys = new Set<string>();
@@ -6290,7 +6300,12 @@ export class VoxelPlanet {
         }
       }
     }
-    const effectiveMinK = isForcedLod0 ? uniformLod0TargetK : minLeafK;
+    const depthLimitedMinK = maxLodDepthOpt > 0 ? Math.max(0, kRoot - maxLodDepthOpt) : 0;
+    const effectiveMinK = Math.max(
+      minLodDepthOpt > 0 ? Math.min(kRoot, minLodDepthOpt) : 0,
+      depthLimitedMinK,
+      isForcedLod0 ? uniformLod0TargetK : minLeafK,
+    );
 
     const hemiDotThresh = isForcedLod0
       ? fullPlanetLod0
@@ -6465,7 +6480,7 @@ export class VoxelPlanet {
         useDistantHorizon &&
         !isOrbitalView &&
         camFwdArg &&
-        dCam > span * 1.85 &&
+        dCam > span * frustumNearExempt &&
         viewDirDot < wideFrustumCos - angPad
       ) {
         return false;
@@ -6478,8 +6493,7 @@ export class VoxelPlanet {
         const voxelStep = span / CHUNK_CELLS;
         const ssePx = computeUniformSsePixelSize(voxelStep, dCam, sseViewportH, sseFovDeg);
         const effTargetPx = sseTargetPx / Math.sqrt(Math.max(1, lod0Boost));
-        // Slight hysteresis (0.85x) for nodes whose children are already built so tiny camera moves don't thrash
-        if (ssePx > (hasBuiltChild ? effTargetPx * 0.85 : effTargetPx)) {
+        if (ssePx > (hasBuiltChild ? effTargetPx * sseHystRatio : effTargetPx)) {
           return true;
         }
         return false;

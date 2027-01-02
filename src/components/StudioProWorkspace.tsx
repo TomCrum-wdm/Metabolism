@@ -8632,6 +8632,7 @@ export const StudioProRightDock: React.FC<{
           <RenderStyleControls
             config={config}
             onUpdateConfig={onUpdateConfig}
+            planetRadius={telemetry.planetRadius}
             testIdPrefix="studio-prop-render"
           />
 

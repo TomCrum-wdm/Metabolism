@@ -11,6 +11,7 @@ export interface SmartLodParams {
   readonly lod1Dist: number;
   readonly planetScale: number;
   readonly fovFactor?: number;
+  readonly hysteresisMeters?: number;
 }
 
 /**
@@ -20,7 +21,11 @@ export interface SmartLodParams {
 export function computeSmartLodWithHysteresis(p: SmartLodParams): SmartChunkLod {
   const fovMul = Math.max(0.5, Math.min(2.0, p.fovFactor ?? 1.0));
   const effDist = p.dist * fovMul;
-  const h = Math.max(0.6, 2.2 * Math.max(0.25, p.planetScale));
+  const hBase =
+    p.hysteresisMeters !== undefined && Number.isFinite(p.hysteresisMeters)
+      ? Math.max(0, p.hysteresisMeters) * Math.max(0.25, p.planetScale)
+      : Math.max(0.6, 2.2 * Math.max(0.25, p.planetScale));
+  const h = hBase;
   const t0 = p.prevLod === 0 ? p.lod0Dist + h : p.lod0Dist - h * 0.25;
   const t1 = p.prevLod === 2 ? p.lod1Dist - h : p.prevLod === 1 ? p.lod1Dist + h * 0.6 : p.lod1Dist;
 
@@ -29,20 +34,36 @@ export function computeSmartLodWithHysteresis(p: SmartLodParams): SmartChunkLod 
   return 2;
 }
 
+export interface ShadowCullOptions {
+  readonly maxDistRatio?: number;
+  readonly maxLodLevel?: SmartChunkLod;
+}
+
 /**
  * Decides whether a chunk should incur expensive real-time shadow-map draw cost.
- * Only close-up LOD0 chunks (or focused hero chunks) cast shadows; far LOD chunks and
- * the macro planet shell skip shadow casting to cut frame time drastically.
+ * Respects user-configured max LOD level and distance ratio relative to planet radius.
  */
 export function shouldChunkCastShadow(
   lod: SmartChunkLod,
   dist: number,
   planetRadius: number,
   macroBlendActive: boolean,
+  opts?: ShadowCullOptions,
 ): boolean {
   if (macroBlendActive) return false;
-  if (lod !== 0) return false;
+  const maxLod = opts?.maxLodLevel ?? 0;
+  if (lod > maxLod) return false;
+  if (opts?.maxDistRatio !== undefined && Number.isFinite(opts.maxDistRatio)) {
+    const ratio = Math.max(0.5, Math.min(12.0, opts.maxDistRatio));
+    return dist < Math.max(0.5, planetRadius * ratio);
+  }
   return dist < Math.max(18, planetRadius * 3.4);
+}
+
+export interface MacroShellBlendOptions {
+  readonly fadeStartRatio?: number;
+  readonly fadeEndRatio?: number;
+  readonly blendCurvePower?: number;
 }
 
 /**
@@ -55,6 +76,7 @@ export function computeMacroShellBlend(
   macroShellEnabled: boolean,
   hasBakedShell: boolean,
   cutawayActive: boolean,
+  opts?: MacroShellBlendOptions,
 ): {
   readonly macroOpacity: number;
   readonly showMacroShell: boolean;
@@ -64,16 +86,31 @@ export function computeMacroShellBlend(
     return { macroOpacity: 0, showMacroShell: false, showVoxelChunks: true };
   }
   const r = Math.max(1, planetRadius);
-  const fadeStart = r * 2.55;
-  const fadeEnd = r * 3.45;
+  const startRatio =
+    opts?.fadeStartRatio !== undefined && Number.isFinite(opts.fadeStartRatio)
+      ? Math.max(1.05, Math.min(12.0, opts.fadeStartRatio))
+      : 2.55;
+  const endRatioRaw =
+    opts?.fadeEndRatio !== undefined && Number.isFinite(opts.fadeEndRatio)
+      ? Math.max(1.1, Math.min(16.0, opts.fadeEndRatio))
+      : 3.45;
+  const endRatio = Math.max(startRatio + 0.05, endRatioRaw);
+  const curvePower =
+    opts?.blendCurvePower !== undefined && Number.isFinite(opts.blendCurvePower)
+      ? Math.max(0.25, Math.min(4.0, opts.blendCurvePower))
+      : 1.0;
+
+  const fadeStart = r * startRatio;
+  const fadeEnd = r * endRatio;
   if (cameraDistFromCenter <= fadeStart) {
     return { macroOpacity: 0, showMacroShell: false, showVoxelChunks: true };
   }
   if (cameraDistFromCenter >= fadeEnd) {
     return { macroOpacity: 1, showMacroShell: true, showVoxelChunks: false };
   }
-  const t = (cameraDistFromCenter - fadeStart) / (fadeEnd - fadeStart);
-  const smooth = t * t * (3 - 2 * t);
+  const t = Math.max(0, Math.min(1, (cameraDistFromCenter - fadeStart) / (fadeEnd - fadeStart)));
+  const tPow = curvePower === 1.0 ? t : Math.pow(t, curvePower);
+  const smooth = tPow * tPow * (3 - 2 * tPow);
   return {
     macroOpacity: smooth,
     showMacroShell: smooth > 0.02,
@@ -107,8 +144,6 @@ export function scoreChunkWorkPriority(opts: {
 
 /**
  * Lightweight frame-time-budgeted executor that prevents synchronous LOD rebuild spikes.
- * Tracks EWMA build duration to expose clean telemetry and automatically throttle work
- * during fast camera zoom bursts.
  */
 export class FrameBudgetMeshingTracker {
   public ewmaMsPerChunk = 0.6;
@@ -164,6 +199,96 @@ export const SSE_LOD_PRESETS: ReadonlyArray<SseLodPresetMeta> = [
   },
 ];
 
+export const MIN_SSE_TARGET_PX = 0.5;
+export const MAX_SSE_TARGET_PX = 32.0;
+export const DEFAULT_SSE_TARGET_PX = 9.0;
+
+export interface PrecisionLodSettings {
+  readonly sseTargetPx: number;
+  readonly macroShellEnabled: boolean;
+  readonly macroFadeStartRatio: number;
+  readonly macroFadeEndRatio: number;
+  readonly macroBlendCurvePower: number;
+  readonly sseHysteresisRatio: number;
+  readonly lodHysteresisMeters: number;
+  readonly frustumFovPadScale: number;
+  readonly frustumNearExemptSpans: number;
+  readonly minLodDepth: number;
+  readonly maxLodDepth: number;
+  readonly streamMaxBuildPerFrame: number;
+  readonly streamTimeBudgetMs: number;
+  readonly geoCacheMaxEntries: number;
+  readonly shadowCastMaxDistRatio: number;
+  readonly shadowMaxLodLevel: SmartChunkLod;
+}
+
+export const DEFAULT_PRECISION_LOD_SETTINGS: PrecisionLodSettings = {
+  sseTargetPx: DEFAULT_SSE_TARGET_PX,
+  macroShellEnabled: true,
+  macroFadeStartRatio: 2.55,
+  macroFadeEndRatio: 3.45,
+  macroBlendCurvePower: 1.0,
+  sseHysteresisRatio: 0.85,
+  lodHysteresisMeters: 2.2,
+  frustumFovPadScale: 1.42,
+  frustumNearExemptSpans: 1.85,
+  minLodDepth: 0,
+  maxLodDepth: 0,
+  streamMaxBuildPerFrame: 48,
+  streamTimeBudgetMs: 8.5,
+  geoCacheMaxEntries: 2800,
+  shadowCastMaxDistRatio: 3.4,
+  shadowMaxLodLevel: 0,
+};
+
+function clampFinite(raw: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+export function sanitizePrecisionLodSettings(
+  partial?: Partial<PrecisionLodSettings>,
+): PrecisionLodSettings {
+  const d = DEFAULT_PRECISION_LOD_SETTINGS;
+  const startRatio = clampFinite(partial?.macroFadeStartRatio, d.macroFadeStartRatio, 1.05, 12.0);
+  const endRatioRaw = clampFinite(partial?.macroFadeEndRatio, d.macroFadeEndRatio, 1.1, 16.0);
+  const endRatio = Math.max(startRatio + 0.05, endRatioRaw);
+  const rawMaxShadowLod =
+    typeof partial?.shadowMaxLodLevel === 'number' && Number.isFinite(partial.shadowMaxLodLevel)
+      ? Math.round(partial.shadowMaxLodLevel)
+      : d.shadowMaxLodLevel;
+  const shadowMaxLodLevel: SmartChunkLod =
+    rawMaxShadowLod <= 0 ? 0 : rawMaxShadowLod >= 2 ? 2 : 1;
+
+  return {
+    sseTargetPx: clampFinite(partial?.sseTargetPx, d.sseTargetPx, MIN_SSE_TARGET_PX, MAX_SSE_TARGET_PX),
+    macroShellEnabled: partial?.macroShellEnabled ?? d.macroShellEnabled,
+    macroFadeStartRatio: startRatio,
+    macroFadeEndRatio: endRatio,
+    macroBlendCurvePower: clampFinite(partial?.macroBlendCurvePower, d.macroBlendCurvePower, 0.25, 4.0),
+    sseHysteresisRatio: clampFinite(partial?.sseHysteresisRatio, d.sseHysteresisRatio, 0.5, 1.0),
+    lodHysteresisMeters: clampFinite(partial?.lodHysteresisMeters, d.lodHysteresisMeters, 0.0, 20.0),
+    frustumFovPadScale: clampFinite(partial?.frustumFovPadScale, d.frustumFovPadScale, 1.0, 2.5),
+    frustumNearExemptSpans: clampFinite(partial?.frustumNearExemptSpans, d.frustumNearExemptSpans, 0.5, 6.0),
+    minLodDepth: Math.round(clampFinite(partial?.minLodDepth, d.minLodDepth, 0, 8)),
+    maxLodDepth: Math.round(clampFinite(partial?.maxLodDepth, d.maxLodDepth, 0, 20)),
+    streamMaxBuildPerFrame: Math.round(
+      clampFinite(partial?.streamMaxBuildPerFrame, d.streamMaxBuildPerFrame, 1, 256),
+    ),
+    streamTimeBudgetMs: clampFinite(partial?.streamTimeBudgetMs, d.streamTimeBudgetMs, 0.5, 33.3),
+    geoCacheMaxEntries: Math.round(
+      clampFinite(partial?.geoCacheMaxEntries, d.geoCacheMaxEntries, 256, 16384),
+    ),
+    shadowCastMaxDistRatio: clampFinite(
+      partial?.shadowCastMaxDistRatio,
+      d.shadowCastMaxDistRatio,
+      0.5,
+      12.0,
+    ),
+    shadowMaxLodLevel,
+  };
+}
+
 export function resolveSseLodPreset(raw: unknown): SseLodPresetId {
   if (raw === 'ultra' || raw === 'eco' || raw === 'uniform') return raw;
   return 'uniform';
@@ -171,10 +296,10 @@ export function resolveSseLodPreset(raw: unknown): SseLodPresetId {
 
 export function resolveSseTargetPx(presetOrPx?: SseLodPresetId | number): number {
   if (typeof presetOrPx === 'number' && Number.isFinite(presetOrPx)) {
-    return Math.max(2.5, Math.min(32, presetOrPx));
+    return Math.max(MIN_SSE_TARGET_PX, Math.min(MAX_SSE_TARGET_PX, presetOrPx));
   }
   const id = resolveSseLodPreset(presetOrPx);
-  return SSE_LOD_PRESETS.find((p) => p.id === id)?.targetPx ?? 9.0;
+  return SSE_LOD_PRESETS.find((p) => p.id === id)?.targetPx ?? DEFAULT_SSE_TARGET_PX;
 }
 
 /**

@@ -50,11 +50,11 @@ import {
 } from '../engine/renderStyle';
 import {
   CameraMode,
-  LodMode,
   SandboxConfig,
   SandboxTelemetry,
 } from '../engine/webgpuScene';
 import { NumericCadInput } from './NumericCadInput';
+import { PrecisionLodControls } from './PrecisionLodControls';
 import { SmartRangeSlider } from './SmartRangeSlider';
 
 export type BottomStatusPopoverId =
@@ -174,13 +174,6 @@ const CAMERA_MODES: ReadonlyArray<{ id: CameraMode; label: string }> = [
   { id: 'fps', label: 'FPS自由' },
   { id: 'detail', label: '微距细节' },
   { id: 'perspective', label: '透视全景' },
-];
-
-const LOD_MODES: ReadonlyArray<{ id: LodMode; label: string }> = [
-  { id: 'auto', label: '自动' },
-  { id: 0, label: 'LOD0' },
-  { id: 1, label: 'LOD1' },
-  { id: 2, label: 'LOD2' },
 ];
 
 const STATUS_RES_PRESETS = RENDER_RESOLUTION_PRESETS.filter((p) => p.scale >= 0.1);
@@ -969,25 +962,15 @@ export const StudioProBottomPopover: React.FC<StudioProBottomPopoverProps> = ({
               </div>
             </div>
 
-            <div className="space-y-1">
-              <div className="text-[10px] text-slate-400">LOD 细节层级</div>
-              <div className="grid grid-cols-4 gap-1">
-                {LOD_MODES.map((l) => (
-                  <button
-                    key={String(l.id)}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => onUpdateConfig({ lodMode: l.id })}
-                    className={`h-5 rounded-xs border font-mono-tabular text-[9.5px] cursor-pointer ${
-                      config.lodMode === l.id
-                        ? 'border-sky-400 bg-sky-950/75 text-sky-100 font-semibold'
-                        : 'border-slate-800 bg-[#0d1322] text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {l.label}
-                  </button>
-                ))}
-              </div>
+            <div className="pt-1 border-t border-slate-800/80">
+              <PrecisionLodControls
+                config={config}
+                onUpdateConfig={onUpdateConfig}
+                planetRadius={telemetry.planetRadius}
+                compact
+                defaultExpanded={false}
+                testIdPrefix="studio-popover-lod"
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-1 pt-1 border-t border-slate-800/80">

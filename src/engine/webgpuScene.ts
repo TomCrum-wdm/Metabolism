@@ -292,12 +292,15 @@ import {
 import {
   computeMacroShellBlend,
   computeSmartLodWithHysteresis,
+  DEFAULT_PRECISION_LOD_SETTINGS,
   FrameBudgetMeshingTracker,
   getLodHeatmapRgb,
   resolveSseLodPreset,
   resolveSseTargetPx,
+  sanitizePrecisionLodSettings,
   scoreChunkWorkPriority,
   shouldChunkCastShadow,
+  SmartChunkLod,
   SseLodPresetId,
 } from './asyncChunkMesher';
 
@@ -741,8 +744,22 @@ export interface SandboxConfig {
   cosmosMoveWithChildren?: boolean;
   visualStyle?: VisualStyleMode;
   macroShellEnabled?: boolean;
+  macroFadeStartRatio?: number;
+  macroFadeEndRatio?: number;
+  macroBlendCurvePower?: number;
   sseLodPreset?: SseLodPresetId;
   sseTargetPx?: number;
+  sseHysteresisRatio?: number;
+  lodHysteresisMeters?: number;
+  frustumFovPadScale?: number;
+  frustumNearExemptSpans?: number;
+  minLodDepth?: number;
+  maxLodDepth?: number;
+  streamMaxBuildPerFrame?: number;
+  streamTimeBudgetMs?: number;
+  geoCacheMaxEntries?: number;
+  shadowCastMaxDistRatio?: number;
+  shadowMaxLodLevel?: SmartChunkLod;
   lodHeatmapEnabled?: boolean;
   gravityTimeScale?: number;
   gravitySubsteps?: number;
@@ -995,6 +1012,7 @@ export class PlanetarySandboxEngine {
   private lastStreamLodMode: LodMode | null = null;
   private lastStreamLod0Dist = -1;
   private lastStreamSseTargetPx = -1;
+  private lastStreamPrecisionSig = '';
   private lastStreamFovDeg = -1;
   private lastStreamViewportH = -1;
   private lastLodHeatmapActive = false;
@@ -1794,8 +1812,23 @@ export class PlanetarySandboxEngine {
     showOrbitTrails: true,
     showKeplerOrbits: true,
     visualStyle: 'original',
-    macroShellEnabled: true,
+    macroShellEnabled: DEFAULT_PRECISION_LOD_SETTINGS.macroShellEnabled,
+    macroFadeStartRatio: DEFAULT_PRECISION_LOD_SETTINGS.macroFadeStartRatio,
+    macroFadeEndRatio: DEFAULT_PRECISION_LOD_SETTINGS.macroFadeEndRatio,
+    macroBlendCurvePower: DEFAULT_PRECISION_LOD_SETTINGS.macroBlendCurvePower,
     sseLodPreset: 'uniform',
+    sseTargetPx: DEFAULT_PRECISION_LOD_SETTINGS.sseTargetPx,
+    sseHysteresisRatio: DEFAULT_PRECISION_LOD_SETTINGS.sseHysteresisRatio,
+    lodHysteresisMeters: DEFAULT_PRECISION_LOD_SETTINGS.lodHysteresisMeters,
+    frustumFovPadScale: DEFAULT_PRECISION_LOD_SETTINGS.frustumFovPadScale,
+    frustumNearExemptSpans: DEFAULT_PRECISION_LOD_SETTINGS.frustumNearExemptSpans,
+    minLodDepth: DEFAULT_PRECISION_LOD_SETTINGS.minLodDepth,
+    maxLodDepth: DEFAULT_PRECISION_LOD_SETTINGS.maxLodDepth,
+    streamMaxBuildPerFrame: DEFAULT_PRECISION_LOD_SETTINGS.streamMaxBuildPerFrame,
+    streamTimeBudgetMs: DEFAULT_PRECISION_LOD_SETTINGS.streamTimeBudgetMs,
+    geoCacheMaxEntries: DEFAULT_PRECISION_LOD_SETTINGS.geoCacheMaxEntries,
+    shadowCastMaxDistRatio: DEFAULT_PRECISION_LOD_SETTINGS.shadowCastMaxDistRatio,
+    shadowMaxLodLevel: DEFAULT_PRECISION_LOD_SETTINGS.shadowMaxLodLevel,
     lodHeatmapEnabled: false,
     gravityTimeScale: 1.0,
     gravitySubsteps: 2,
@@ -4938,6 +4971,7 @@ export class PlanetarySandboxEngine {
       lod0Dist: this.config.lod0Dist,
       lod1Dist: this.config.lod1Dist,
       planetScale: this.getPlanetScale(),
+      hysteresisMeters: this.config.lodHysteresisMeters,
     });
   }
 
@@ -5258,9 +5292,11 @@ export class PlanetarySandboxEngine {
           : this.planet.baseRadius * 2.0;
 
     const activeLodMode = explicitOverride?.lodModeOverride ?? this.config.lodMode;
+    const precLod = sanitizePrecisionLodSettings(this.config);
     const activeSseTargetPx = resolveSseTargetPx(
       this.config.sseTargetPx ?? resolveSseLodPreset(this.config.sseLodPreset),
     );
+    const precisionSig = `${precLod.sseHysteresisRatio.toFixed(3)}:${precLod.frustumFovPadScale.toFixed(3)}:${precLod.frustumNearExemptSpans.toFixed(3)}:${precLod.minLodDepth}:${precLod.maxLodDepth}`;
     const activeFovDeg = this.camera ? this.camera.fov : this.config.perspectiveFov;
     const activeViewportH = Math.max(
       240,
@@ -5283,7 +5319,8 @@ export class PlanetarySandboxEngine {
       this.highResMeshes.size > 0 &&
       this.lastStreamLodMode === activeLodMode &&
       this.lastStreamLod0Dist === this.config.lod0Dist &&
-      Math.abs(this.lastStreamSseTargetPx - activeSseTargetPx) < 0.05 &&
+      Math.abs(this.lastStreamSseTargetPx - activeSseTargetPx) < 0.02 &&
+      this.lastStreamPrecisionSig === precisionSig &&
       Math.abs(this.lastStreamFovDeg - activeFovDeg) < 0.5 &&
       Math.abs(this.lastStreamViewportH - activeViewportH) < 4 &&
       this.lastStreamRenderMode === this.config.terrainRenderMode &&
@@ -5321,6 +5358,11 @@ export class PlanetarySandboxEngine {
         fovDeg: activeFovDeg,
         viewportHeightPx: activeViewportH,
         sseTargetPx: activeSseTargetPx,
+        sseHysteresisRatio: precLod.sseHysteresisRatio,
+        frustumFovPadScale: precLod.frustumFovPadScale,
+        frustumNearExemptSpans: precLod.frustumNearExemptSpans,
+        minLodDepth: precLod.minLodDepth,
+        maxLodDepth: precLod.maxLodDepth,
         hasCachedMesh: (key, seamMask) => this.highResGeoCache.has(`${key}|${seamMask}`),
       },
     );
@@ -5338,6 +5380,7 @@ export class PlanetarySandboxEngine {
     this.lastStreamLodMode = activeLodMode;
     this.lastStreamLod0Dist = this.config.lod0Dist;
     this.lastStreamSseTargetPx = activeSseTargetPx;
+    this.lastStreamPrecisionSig = precisionSig;
     this.lastStreamFovDeg = activeFovDeg;
     this.lastStreamViewportH = activeViewportH;
     this.lastStreamRenderMode = this.config.terrainRenderMode;
@@ -5382,6 +5425,10 @@ export class PlanetarySandboxEngine {
           camDistToFocus,
           this.planet.baseRadius,
           this.macroShellBlendActive,
+          {
+            maxDistRatio: precLod.shadowCastMaxDistRatio,
+            maxLodLevel: precLod.shadowMaxLodLevel,
+          },
         );
         const existing = this.highResMeshes.get(hit.key);
         if (existing) {
@@ -5449,6 +5496,10 @@ export class PlanetarySandboxEngine {
         camDistToFocus,
         this.planet.baseRadius,
         this.macroShellBlendActive,
+        {
+          maxDistRatio: precLod.shadowCastMaxDistRatio,
+          maxLodLevel: precLod.shadowMaxLodLevel,
+        },
       );
 
       if (existing) {
@@ -5478,7 +5529,13 @@ export class PlanetarySandboxEngine {
         this.highResMeshes.set(item.key, mesh);
       }
     }
-    this.evictHighResGeoCache(this.config.lodMode === 0 ? 4800 : 2800);
+    const cacheCap =
+      this.config.geoCacheMaxEntries !== undefined
+        ? precLod.geoCacheMaxEntries
+        : this.config.lodMode === 0
+          ? Math.max(4800, precLod.geoCacheMaxEntries)
+          : precLod.geoCacheMaxEntries;
+    this.evictHighResGeoCache(cacheCap);
     this.syncLodHeatmapOverlayIfChanged();
 
     const gpuVoxelMeshOn = this.isAnyGpuVoxelMeshActive();
@@ -5751,6 +5808,10 @@ export class PlanetarySandboxEngine {
           dist,
           this.planet.baseRadius,
           this.macroShellBlendActive,
+          {
+            maxDistRatio: this.config.shadowCastMaxDistRatio,
+            maxLodLevel: this.config.shadowMaxLodLevel,
+          },
         );
         if (existing) {
           existing.geometry.dispose();
@@ -11989,10 +12050,25 @@ export class PlanetarySandboxEngine {
     if (
       partial.sseLodPreset !== undefined ||
       partial.sseTargetPx !== undefined ||
+      partial.sseHysteresisRatio !== undefined ||
+      partial.frustumFovPadScale !== undefined ||
+      partial.frustumNearExemptSpans !== undefined ||
+      partial.minLodDepth !== undefined ||
+      partial.maxLodDepth !== undefined ||
+      partial.streamMaxBuildPerFrame !== undefined ||
+      partial.streamTimeBudgetMs !== undefined ||
+      partial.geoCacheMaxEntries !== undefined ||
+      partial.macroShellEnabled !== undefined ||
+      partial.macroFadeStartRatio !== undefined ||
+      partial.macroFadeEndRatio !== undefined ||
+      partial.macroBlendCurvePower !== undefined ||
       partial.perspectiveFov !== undefined
     ) {
       this.highResStreamDirty = true;
       this.lastStreamPendingTotal = Math.max(this.lastStreamPendingTotal, 1);
+    }
+    if (partial.geoCacheMaxEntries !== undefined) {
+      this.evictHighResGeoCache(sanitizePrecisionLodSettings(this.config).geoCacheMaxEntries);
     }
 
     if (this.terrainMaterial && this.config.wireframe !== prevWireframe) {
@@ -12152,10 +12228,14 @@ export class PlanetarySandboxEngine {
     } else if (
       (this.config.lodMode !== prevLodMode ||
         this.config.lod0Dist !== prevLod0Dist ||
-        this.config.lod1Dist !== prevLod1Dist) &&
+        this.config.lod1Dist !== prevLod1Dist ||
+        partial.lodHysteresisMeters !== undefined ||
+        partial.shadowCastMaxDistRatio !== undefined ||
+        partial.shadowMaxLodLevel !== undefined) &&
       this.scene
     ) {
       this.terrainMeshForceDirty = true;
+      this.highResStreamDirty = true;
       this.updateChunksWithLod(this.planet.totalChunks);
       if (this.planet.isHighResStreaming) {
         for (let pass = 0; pass < 16; pass++) {
@@ -22373,15 +22453,21 @@ export class PlanetarySandboxEngine {
         const camDistFromOrigin = this.camera.position.length();
         this.lastCamPosForLod.copy(this.camera.position);
 
+        const precLod = sanitizePrecisionLodSettings(this.config);
         const macroShellReady =
           (this.gpuMacroShellBaker?.lastBakedRevision ?? -1) >= 0 ||
           this.macroShellBaker.lastBakedRevision >= 0;
         const blend = computeMacroShellBlend(
           camDistFromOrigin,
           this.planet.baseRadius,
-          this.config.macroShellEnabled !== false,
+          precLod.macroShellEnabled,
           macroShellReady,
           this.cutawayActiveNode.value > 0.5,
+          {
+            fadeStartRatio: precLod.macroFadeStartRatio,
+            fadeEndRatio: precLod.macroFadeEndRatio,
+            blendCurvePower: precLod.macroBlendCurvePower,
+          },
         );
         const macroTakeover = blend.showMacroShell && !blend.showVoxelChunks;
         if (macroTakeover !== this.macroShellBlendActive) {
@@ -22413,20 +22499,35 @@ export class PlanetarySandboxEngine {
           }
         }
 
+        const streamScale = clamp(this.config.horizonStreamBudget ?? 1.0, 0.25, 3.0);
         if (
           !macroTakeover &&
           (!this.planet.isHighResStreaming ||
             !this.lastHighResHideMacro ||
             this.highResActiveCount === 0)
         ) {
-          const effBudget = this.chunkMeshingTracker.computeEffectiveBudget(24, 6.5, false);
-          this.updateChunksWithLod(effBudget, 6.5);
+          const chunkMax = clamp(Math.round(precLod.streamMaxBuildPerFrame * 0.5), 4, 128);
+          const effBudget = this.chunkMeshingTracker.computeEffectiveBudget(
+            chunkMax,
+            precLod.streamTimeBudgetMs,
+            false,
+          );
+          this.updateChunksWithLod(effBudget, precLod.streamTimeBudgetMs);
         }
-        const streamScale = clamp(this.config.horizonStreamBudget ?? 1.0, 0.25, 3.0);
-        const baseStreamBudget = this.config.lodMode === 0 ? 56 : 40;
-        const streamBudget = clamp(Math.round(baseStreamBudget * streamScale), 12, 128);
-        const baseTimeBudgetMs = this.config.lodMode === 0 ? 11.0 : 8.5;
-        const streamTimeBudgetMs = clamp(baseTimeBudgetMs * streamScale, 4.0, 20.0);
+        const baseStreamBudget =
+          this.config.streamMaxBuildPerFrame !== undefined
+            ? precLod.streamMaxBuildPerFrame
+            : this.config.lodMode === 0
+              ? 56
+              : precLod.streamMaxBuildPerFrame;
+        const streamBudget = clamp(Math.round(baseStreamBudget * streamScale), 1, 512);
+        const baseTimeBudgetMs =
+          this.config.streamTimeBudgetMs !== undefined
+            ? precLod.streamTimeBudgetMs
+            : this.config.lodMode === 0
+              ? 11.0
+              : precLod.streamTimeBudgetMs;
+        const streamTimeBudgetMs = clamp(baseTimeBudgetMs * streamScale, 0.5, 45.0);
         let previewStreamOverride:
           | {
               focus: readonly [number, number, number];
